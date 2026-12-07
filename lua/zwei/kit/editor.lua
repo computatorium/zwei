@@ -1,0 +1,117 @@
+-- Shared builders for editor and IDE kits (not a kit itself).
+local u = require("zwei.kit").util
+local B = require("zwei.kit.browser")
+
+local M = {}
+
+local function support(p) return zwei.path.expand("~/Library/Application Support/" .. p) end
+
+function M.bundled(id, rel, cli)
+  if cli and zwei.proc.which(cli) then return cli end
+  local a = zwei.app.find(id)
+  local path = a and a.path and (a.path .. "/" .. rel)
+  return path and zwei.fs.exists(path) and path or nil
+end
+
+function M.item(open)
+  return function(r)
+    return {
+      title = zwei.path.base(r.path), subtitle = zwei.path.short(r.path), file = r.path,
+      icon = r.dir == false and ("file:" .. r.path) or "symbol:folder", run = function() open(r.path) end,
+      actions = {
+        { "Reveal in Finder", key = "cmd+enter", icon = "symbol:folder", run = function() zwei.open(r.path, { reveal = true }) end },
+        { "Copy Path", key = "cmd+shift+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(r.path) end },
+      },
+    }
+  end
+end
+
+local function existing(list)
+  return zwei.tbl.filter(list, function(r) return zwei.fs.exists(r.path) end)
+end
+
+local function base(o, open, file, recent, extra)
+  local actions = {
+    { "open", "Open", params = { { "path", "file", hint = "file or folder" } }, run = function(p) open(p.path) end },
+    { "file", "Open File at Line", params = { { "path", "file" }, { "line", "number", default = 1 } },
+      run = function(p) file(p.path, math.floor(p.line)) end },
+  }
+  for _, a in ipairs(extra or {}) do actions[#actions + 1] = a end
+  return {
+    name = o.name, title = o.title, app = o.id, cli = o.cli, url = o.url,
+    summary = o.summary or "Recent projects, open folders and files at a line", actions = actions,
+    sources = recent and {
+      { "recent", "Recent Projects", returns = "{path, dir}", ttl = 60, run = function() return existing(recent()) end,
+        item = M.item(open) },
+    } or nil,
+  }
+end
+
+local function uri(s)
+  local path = s:match("^file://(.*)$")
+  return path and zwei.url.decode(path) or nil
+end
+
+-- VS Code and forks: Code, Cursor, Windsurf, …
+function M.vscode(o)
+  local function cli() return M.bundled(o.id, "Contents/Resources/app/bin/" .. o.cli, o.cli) end
+  local function open(path)
+    local c = cli()
+    if c then u.sh { c, path } else u.open(o.id, path) end
+  end
+  local function file(path, line) zwei.open(o.scheme .. "://file" .. path .. ":" .. line) end
+  local function recent()
+    local rows = B.sql(support(o.dir .. "/User/globalStorage/state.vscdb"),
+                       "SELECT value FROM ItemTable WHERE key = 'history.recentlyOpenedPathsList'")
+    local data = rows[1] and zwei.json.decode(rows[1].value) or {}
+    local out = {}
+    for _, e in ipairs(data.entries or {}) do
+      local folder = e.folderUri and uri(e.folderUri)
+      local ws = e.workspace and e.workspace.configPath and uri(e.workspace.configPath)
+      local f = e.fileUri and uri(e.fileUri)
+      if folder or ws then out[#out + 1] = { path = folder or ws, dir = true }
+      elseif f then out[#out + 1] = { path = f, dir = false } end
+    end
+    return out
+  end
+  return base(o, open, file, recent, {
+    { "window", "New Window", run = function()
+      local c = cli()
+      if c then u.sh { c, "-n" } else u.open(o.id) end
+    end },
+    { "diff", "Compare Files", params = { { "a", "file", "Left" }, { "b", "file", "Right" } },
+      run = function(p) u.sh { u.need(cli(), o.title .. " command line tool not found"), "--diff", p.a, p.b } end },
+  })
+end
+
+-- JetBrains IDEs, recent projects from recentProjects.xml.
+function M.jetbrains(o)
+  local function open(path) u.open(o.id, path) end
+  local function file(path, line)
+    if o.scheme then zwei.open(o.scheme .. "://open?file=" .. u.enc(path) .. "&line=" .. line)
+    else u.sh { "open", "-b", o.id, "--args", "--line", tostring(line), path } end
+  end
+  local function recent()
+    local out, seen, home = {}, {}, zwei.path.home
+    for _, f in ipairs(zwei.fs.glob(support("JetBrains/" .. o.dir .. "*/options/recentProjects.xml"))) do
+      for key, body in (zwei.fs.read(f) or ""):gmatch('<entry key="([^"]+)">(.-)</entry>') do
+        if not key:find("^%$APPLICATION") and not body:find('hidden="true"') then
+          local path = key:gsub("%$USER_HOME%$", home)
+          local time = tonumber(body:match('activationTimestamp" value="(%d+)')) or 0
+          if not seen[path] or seen[path].time < time then
+            if not seen[path] then out[#out + 1] = { path = path, dir = true } end
+            seen[path] = seen[path] or out[#out]
+            seen[path].time = time
+          end
+        end
+      end
+    end
+    table.sort(out, function(a, b) return a.time > b.time end)
+    return out
+  end
+  return base(o, open, file, recent)
+end
+
+function M.simple(o, open, file, recent, extra) return base(o, open, file, recent, extra) end
+
+return M

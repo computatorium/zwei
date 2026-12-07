@@ -1,0 +1,375 @@
+import AppKit
+import SwiftUI
+import ImageIO
+import UniformTypeIdentifiers
+
+enum Icons {
+    private final class Artwork {
+        let image: NSImage?
+        let cachedAt = CACurrentMediaTime()
+
+        init(_ image: NSImage?) { self.image = image }
+    }
+
+    private static let cache: NSCache<NSString, Artwork> = {
+        let c = NSCache<NSString, Artwork>()
+        c.countLimit = 400
+        c.totalCostLimit = 24 * 1024 * 1024
+        return c
+    }()
+
+    private static func cacheKey(_ spec: String, _ size: CGFloat) -> NSString {
+        "\(spec)@\(size)@\(scale)" as NSString
+    }
+
+    private static func iconSize(_ size: CGFloat) -> CGFloat { size.isFinite ? min(max(size, 1), 1024) : 16 }
+
+    private static func store(_ image: NSImage?, for key: NSString) {
+        let bytes = image.map { $0.size.width * $0.size.height * scale * scale * 4 } ?? 0
+        guard bytes.isFinite, bytes >= 0, bytes <= CGFloat(cache.totalCostLimit) else { return }
+        cache.setObject(Artwork(image), forKey: key, cost: Int(bytes))
+    }
+
+    static func image(_ spec: String, size: CGFloat) -> NSImage? {
+        guard !spec.isEmpty else { return nil }
+        let size = iconSize(size)
+        let key = cacheKey(spec, size)
+        if let hit = cache.object(forKey: key) { return hit.image }
+        let tt = CACurrentMediaTime()
+        let made = make(spec, size: size)
+        if Trace.on { let d = (CACurrentMediaTime() - tt) * 1000; if d > 0.5 { Trace.log(String(format: "icon %@ %.2f ms", spec, d)) } }
+        store(made, for: key)
+        return made
+    }
+
+    static func purge() {
+        cancelQueued()
+        cache.removeAllObjects()
+        tiles.removeAllObjects()
+    }
+
+    private static let loader: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "zwei.icons"
+        q.qualityOfService = .userInitiated
+        q.maxConcurrentOperationCount = 4
+        return q
+    }()
+    private static var lock = os_unfair_lock()
+    private static var loading: [NSString: BlockOperation] = [:]
+    private static var epoch = 0
+    private static var notify = false
+    static var onLoad: (() -> Void)?
+    nonisolated(unsafe) static var scale: CGFloat = 2
+
+    static let didLoad = Notification.Name("zwei.icons.didLoad")
+
+    fileprivate static func slow(_ spec: String) -> Bool {
+        ["app:", "file:", "folder:", "bundle:", "type:", "image:", "/", "~/"].contains { spec.hasPrefix($0) }
+    }
+
+    /// Like `image`, but loads Workspace icons off the main thread; nil until ready, then `onLoad` fires.
+    static func cached(_ spec: String, size: CGFloat) -> NSImage? {
+        guard slow(spec) else { return image(spec, size: size) }
+        let size = iconSize(size)
+        let key = cacheKey(spec, size)
+        let hit = cache.object(forKey: key)
+        if hit == nil || CACurrentMediaTime() - (hit?.cachedAt ?? 0) > 5 { load(spec, size, key) }
+        return hit?.image
+    }
+
+    static func artwork(_ spec: String, size: CGFloat, fallback: String) -> NSImage? {
+        if let image = cached(spec, size: size) { return image }
+        let name: String
+        switch split(spec).0 {
+        case "app", "bundle": name = "app"
+        case "folder": name = "folder"
+        case "file", "type": name = "doc"
+        default: name = fallback
+        }
+        return image("symbol:" + name, size: size)
+    }
+
+    static func resolve(_ spec: String, size: CGFloat, fallback: String, set: @escaping (NSImage?) -> Void) {
+        let size = iconSize(size)
+        if !slow(spec) || cache.object(forKey: cacheKey(spec, size)) != nil {
+            set(artwork(spec, size: size, fallback: fallback))
+            return
+        }
+        set(image("symbol:" + fallback, size: size))
+        loader.addOperation {
+            let image = image(spec, size: size)
+            DispatchQueue.main.async { set(image ?? artwork(spec, size: size, fallback: fallback)) }
+        }
+    }
+
+    static func prefetch(_ specs: [String], size: CGFloat) {
+        let size = iconSize(size)
+        for spec in specs where slow(spec) {
+            let key = cacheKey(spec, size)
+            if cache.object(forKey: key) == nil { load(spec, size, key) }
+        }
+    }
+
+    static func cancelQueued() {
+        os_unfair_lock_lock(&lock)
+        epoch += 1
+        loading.values.forEach { $0.cancel() }
+        loading.removeAll(keepingCapacity: true)
+        os_unfair_lock_unlock(&lock)
+    }
+
+    /// Wakes IconServices off the main thread so the first real lookup is fast.
+    static func warm() {
+        scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        loader.addOperation { _ = raster(NSWorkspace.shared.icon(for: .application), 26) }
+    }
+
+    private static func load(_ spec: String, _ size: CGFloat, _ key: NSString) {
+        os_unfair_lock_lock(&lock)
+        guard loading.count < 64, loading[key] == nil else {
+            os_unfair_lock_unlock(&lock)
+            return
+        }
+        let ticket = epoch
+        let operation = BlockOperation {
+            let tt = CACurrentMediaTime()
+            let img = make(spec, size: size)
+            if Trace.on { Trace.log(String(format: "iconbg %@ %.2f ms%@", spec, (CACurrentMediaTime() - tt) * 1000, img == nil ? " NIL" : "")) }
+            os_unfair_lock_lock(&lock)
+            guard ticket == epoch else {
+                os_unfair_lock_unlock(&lock)
+                return
+            }
+            store(img, for: key)
+            loading.removeValue(forKey: key)
+            let fire = !notify
+            if fire { notify = true }
+            os_unfair_lock_unlock(&lock)
+            guard fire else { return }
+            DispatchQueue.main.async {
+                os_unfair_lock_lock(&lock)
+                notify = false
+                os_unfair_lock_unlock(&lock)
+                onLoad?()
+                NotificationCenter.default.post(name: didLoad, object: nil)
+            }
+        }
+        loading[key] = operation
+        loader.addOperation(operation)
+        os_unfair_lock_unlock(&lock)
+    }
+
+    private static func raster(_ img: NSImage, _ size: CGFloat) -> NSImage {
+        let px = Int((size * scale).rounded())
+        guard px > 0, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4,
+                                                 hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+            img.size = NSSize(width: size, height: size)
+            return img
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        ctx.imageInterpolation = .high
+        img.draw(in: NSRect(x: 0, y: 0, width: px, height: px), from: .zero, operation: .copy, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        rep.size = NSSize(width: size, height: size)
+        let out = NSImage(size: NSSize(width: size, height: size))
+        out.addRepresentation(rep)
+        return out
+    }
+
+    private static let tiles: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 300
+        return c
+    }()
+
+    static let palette: [NSColor] = [.systemBlue, .systemIndigo, .systemPurple, .systemPink, .systemRed, .systemOrange,
+                                     .systemYellow, .systemGreen, .systemMint, .systemTeal, .systemCyan, .systemBrown, .systemGray]
+
+    static func color(for name: String) -> NSColor {
+        var h: UInt32 = 2166136261
+        for b in name.utf8 { h = (h ^ UInt32(b)) &* 16777619 }
+        return palette[Int(h % UInt32(palette.count))]
+    }
+
+    /// A white symbol on a tinted rounded square.
+    static func tile(_ symbolName: String, size: CGFloat, color: NSColor? = nil) -> NSImage? {
+        let key = "\(symbolName)@\(Int(size))|\(color?.description ?? "")" as NSString
+        if let hit = tiles.object(forKey: key) { return hit }
+        let config = NSImage.SymbolConfiguration(pointSize: size * 0.5, weight: .semibold)
+            .applying(.init(paletteColors: [.white]))
+        guard let glyph = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return nil }
+        let base = color ?? Self.color(for: symbolName)
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            let r = rect.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: r, xRadius: size * 0.24, yRadius: size * 0.24)
+            let top = base.blended(withFraction: 0.18, of: .white) ?? base
+            let bottom = base.blended(withFraction: 0.12, of: .black) ?? base
+            NSGradient(starting: top, ending: bottom)?.draw(in: path, angle: -90)
+            NSColor.white.withAlphaComponent(0.18).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+            let s = glyph.size
+            glyph.draw(in: NSRect(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2, width: s.width, height: s.height))
+            return true
+        }
+        tiles.setObject(img, forKey: key)
+        return img
+    }
+
+    private static func make(_ spec: String, size: CGFloat) -> NSImage? {
+        let (kind, rest) = split(spec)
+        switch kind {
+        case "app", "file", "folder":
+            return fileArtwork(rest, size: size, thumbnail: kind == "file", folder: kind == "folder")
+        case "bundle":
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: rest) else { return nil }
+            return make("app:" + url.path, size: size)
+        case "type":
+            let type = UTType(filenameExtension: rest) ?? UTType(rest) ?? .data
+            return raster(NSWorkspace.shared.icon(for: type), size)
+        case "symbol":
+            return symbol(rest, size)
+        case "zwei":
+            return Logo.image(size: size * 0.86)
+        case "color":
+            return swatch(NSColor(hex: rest) ?? .gray, size)
+        case "emoji":
+            return glyph(rest, size)
+        case "image":
+            return customImage(rest, size: size)
+        default:
+            if spec.hasPrefix("/") || spec.hasPrefix("~") {
+                return customImage(spec, size: size)
+            }
+            return symbol(spec, size)
+        }
+    }
+
+    private static func customImage(_ path: String, size: CGFloat) -> NSImage? {
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        return imageThumbnail(at: url, size: size) ?? NSImage(contentsOf: url).map { raster($0, size) }
+    }
+
+    private static func fileArtwork(_ path: String, size: CGFloat, thumbnail: Bool, folder: Bool) -> NSImage? {
+        let original = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
+        let keys: Set<URLResourceKey> = [.isAliasFileKey, .isDirectoryKey, .contentTypeKey]
+        guard let metadata = try? original.resourceValues(forKeys: keys) else {
+            return folder ? raster(NSWorkspace.shared.icon(for: .folder), size) : symbol("questionmark.app.dashed", size)
+        }
+        if thumbnail && metadata.isDirectory != true {
+            let resolved = metadata.isAliasFile == true
+                ? (try? URL(resolvingAliasFileAt: original, options: [.withoutUI, .withoutMounting])) ?? original
+                : original.resolvingSymlinksInPath()
+            let type = (try? resolved.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            if type?.conforms(to: .image) == true, let image = imageThumbnail(at: resolved, size: size) { return image }
+            if metadata.isAliasFile == true,
+               (try? resolved.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                return raster(NSWorkspace.shared.icon(forFile: resolved.path), size)
+            }
+        }
+        return raster(NSWorkspace.shared.icon(forFile: original.path), size)
+    }
+
+    private static func imageThumbnail(at url: URL, size: CGFloat) -> NSImage? {
+        let scale = Self.scale
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(1, Int((size * scale).rounded())),
+              ] as CFDictionary) else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale))
+    }
+
+    private static func split(_ spec: String) -> (String, String) {
+        guard let i = spec.firstIndex(of: ":") else { return ("", spec) }
+        return (String(spec[..<i]), String(spec[spec.index(after: i)...]))
+    }
+
+    private static let tinted: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 300
+        return c
+    }()
+
+    static func tint(_ img: NSImage, _ color: NSColor) -> NSImage {
+        let c = color.usingColorSpace(.sRGB) ?? color
+        let key = "\(ObjectIdentifier(img).hashValue)|\(c.redComponent),\(c.greenComponent),\(c.blueComponent),\(c.alphaComponent)" as NSString
+        if let hit = tinted.object(forKey: key) { return hit }
+        let out = NSImage(size: img.size, flipped: false) { rect in
+            img.draw(in: rect)
+            c.set()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        tinted.setObject(out, forKey: key)
+        return out
+    }
+
+    static func draw(_ img: NSImage, in r: NSRect, tint color: NSColor?, alpha: CGFloat) {
+        let fit = img.size.width > 0 ? min(r.width / img.size.width, r.height / img.size.height) : 1
+        let scale = img.isTemplate ? min(fit, 1) : fit
+        let size = NSSize(width: img.size.width * scale, height: img.size.height * scale)
+        let target = NSRect(x: (r.midX - size.width / 2).rounded(), y: (r.midY - size.height / 2).rounded(), width: size.width, height: size.height)
+        let source = color.map { tint(img, $0) } ?? img
+        source.draw(in: target, from: .zero, operation: .sourceOver, fraction: alpha, respectFlipped: true, hints: nil)
+    }
+
+    static func symbol(_ name: String, _ size: CGFloat) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: size * 0.62, weight: .medium)
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) else { return nil }
+        img.isTemplate = true
+        return img
+    }
+
+    private static func glyph(_ text: String, _ size: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size * 0.78)]
+            let s = NSAttributedString(string: text, attributes: attrs)
+            let b = s.size()
+            s.draw(at: NSPoint(x: rect.midX - b.width / 2, y: rect.midY - b.height / 2))
+            return true
+        }
+    }
+
+    private static func swatch(_ color: NSColor, _ size: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            let r = rect.insetBy(dx: size * 0.14, dy: size * 0.14)
+            color.setFill()
+            NSBezierPath(roundedRect: r, xRadius: size * 0.2, yRadius: size * 0.2).fill()
+            return true
+        }
+    }
+}
+
+struct ArtworkIcon: View {
+    let spec: String
+    let size: CGFloat
+    var fallback = "command"
+    @State private var loaded: (spec: String, size: CGFloat, image: NSImage)?
+
+    private var image: some View {
+        let artwork = loaded?.spec == spec && loaded?.size == size ? loaded?.image : Icons.artwork(spec, size: size, fallback: fallback)
+        return Group {
+            if let artwork {
+                Image(nsImage: artwork).resizable().renderingMode(artwork.isTemplate ? .template : .original)
+                    .scaledToFit().padding(artwork.isTemplate ? size * 0.14 : 0)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    var body: some View {
+        if Icons.slow(spec) {
+            image.onReceive(NotificationCenter.default.publisher(for: Icons.didLoad)) { _ in
+                let next = Icons.cached(spec, size: size)
+                if let next, next !== loaded?.image { loaded = (spec, size, next) }
+                else if next == nil, loaded != nil { loaded = nil }
+            }
+        } else { image }
+    }
+}

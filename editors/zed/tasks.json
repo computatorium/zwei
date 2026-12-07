@@ -1,0 +1,5 @@
+[
+  { "label": "Zwei: Reload", "command": "zwei", "args": ["reload"], "reveal": "never", "hide": "on_success" },
+  { "label": "Zwei: Evaluate File", "command": "zwei", "args": ["eval", "-f", "$ZED_FILE"], "reveal": "always" },
+  { "label": "Zwei: Log", "command": "zwei", "args": ["log", "-f"], "reveal": "always" }
+]

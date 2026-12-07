@@ -1,0 +1,129 @@
+---
+icon: shippingbox
+summary: Install, turn on and off, update and remove packages, and write your own.
+---
+# Packages
+
+Almost everything in Zwei is a package: apps search, files, the clipboard, windows, the switcher's commands, Pomodoro, the games. A package is a folder with an `init.lua` that returns a table describing its commands, sources, settings and menu bar items. Builtin packages ship inside Zwei; you can install more and write your own.
+
+## See your packages
+
+- Open Settings › **Packages**. The list shows every package with a switch. Click ⋯ on a row for its options, its source, **Open in Editor**, **Reveal in Finder** and **Uninstall**.
+- Or run **Packages** (alias `pkg`) in the launcher. Return turns the selected package on or off.
+- Or run `zwei pkg list` in Terminal.
+
+A package that can't run on your Mac, for example because an app it needs isn't installed, shows a warning with the reason. Its commands appear dimmed with the reason, and often with a fix such as **Copy Install Command** or **Open Privacy Settings**.
+
+### Browsers
+
+Open **Browsers** in Settings › Packages to choose Safari, Google Chrome, Arc, Brave, Microsoft Edge, Orion or Firefox. Zwei detects installed browsers. **Browser Actions** lists the available actions for each enabled browser. **Search Tabs** searches running browsers that expose their tabs. The Browsers package owns Chrome bookmarks and history too. Your Web search engines and links are available in Search settings.
+
+Existing package-disable settings still apply. If an older configuration disabled Chrome, run `zwei pkg enable chrome` to clear that restriction. Chrome also needs to be on in Browsers. The same enable command works with `nowplaying`, `clipmenu`, or `flowmenu` to restore the corresponding feature. Its owner and menu bar switch control when it appears.
+
+## Install a package
+
+Packages are installed from GitHub, any git address, or a folder on your Mac:
+
+| Source | Example |
+| --- | --- |
+| GitHub | `user/repo` |
+| Git | `https://example.com/me/zwei-notes.git` |
+| Folder | `~/Projects/my-package` |
+
+Type the source into the field at the top of Settings › Packages, run **Install Package** in the launcher, or use Terminal:
+
+```sh
+zwei pkg add user/repo
+zwei pkg add ~/Projects/my-package
+```
+
+- A git package is cloned into `~/.local/share/zwei/plugins/<name>`.
+- A folder is linked, not copied, so your edits take effect when you reload. This is the way to develop a package.
+- The package needs an `init.lua` at its top level.
+- The name comes from the repository or folder, without a `zwei-` prefix or `-zwei` suffix.
+
+## Turn packages on and off
+
+Use the switch in Settings › Packages, Return in the **Packages** list, or:
+
+```sh
+zwei pkg disable pomodoro
+zwei pkg enable pomodoro
+```
+
+Turned-off packages are listed in `packages.disabled`. Turning off a package removes its commands, sources, shortcuts and menu bar items.
+
+## Update and remove
+
+```sh
+zwei pkg update          # update every git package
+zwei pkg update notes    # update one
+zwei pkg rm notes        # remove it
+```
+
+Updating runs `git pull --ff-only`. Removing a linked folder only removes the link; your folder stays. Builtin packages can be turned off but not removed.
+
+## Write your own
+
+1. Create a package:
+
+   ```sh
+   zwei pkg new hello
+   ```
+
+   This writes `~/.local/share/zwei/plugins/hello/init.lua`, with a command, a small panel, a source, an action and a menu bar item to start from, and a `.luarc.json` so your editor completes the Zwei API. **New Package…** in Settings › Packages does the same.
+
+2. Open the folder in your editor. Run `zwei editor install vscode` (or `nvim`, `zed`) once for completion and type checking.
+
+3. Edit `init.lua`, save, and run `zwei reload`. It prints any errors and exits with an error code if there are some.
+
+4. Try it in the launcher, or from Terminal with `zwei query hello` and `zwei run "Hello: Say Hello"`.
+
+A minimal package:
+
+```lua
+---@type zwei.Package
+return {
+  name = "hello",
+  title = "Hello",
+  icon = "symbol:hand.wave",
+  options = {
+    { "greeting", "Hello", title = "Greeting" },
+  },
+  commands = {
+    { "Say Hello", run = function() zwei.toast(zwei.opt.hello.greeting) end },
+  },
+}
+```
+
+The option appears in Settings automatically, as `hello.greeting`.
+
+You don't need a package for small things. The same table works in `init.lua` with `zwei.package { … }`, and single commands with `zwei.command { … }`.
+
+The [Lua Guide](lua.md) explains every part of a package, and the [Lua API Reference](api.md) lists every function.
+
+## Requirements
+
+A package or a command can say what it needs with `needs`. Zwei checks it and shows the reason when something is missing, so your code doesn't have to:
+
+```lua
+needs = { "app:Music", "cli:ffmpeg", "perm:accessibility" }
+needs = { any = { "app:Safari", "app:Google Chrome" } }
+```
+
+| Kind | Example | Met when |
+| --- | --- | --- |
+| `app:` | `app:Music`, `app:com.apple.Music` | The app is installed |
+| `cli:` | `cli:jq` | The command is on your PATH |
+| `perm:` | `perm:accessibility`, `perm:screen`, `perm:automation`, `perm:disk` | Zwei has the permission |
+| `hw:` | `hw:battery`, `hw:lid` | The Mac has it |
+| `os:` | `os:26` | macOS is at least that version |
+| `host` | `host` | The app is running, not a headless engine |
+| `pkg:` | `pkg:clipboard` | That package is on |
+| `opt:` | `opt:files.root` | That setting is on |
+| `shortcut:` | `shortcut:Resize Image` | That Shortcut exists |
+| `kit:` | `kit:music` | That app kit is available |
+
+## Share a package
+
+Push the folder to a git repository with `init.lua` at its root. Others install it with `zwei pkg add you/repo`.

@@ -1,0 +1,20 @@
+[package]
+name = "zwei-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zwei launcher engine: Lua runtime, fuzzy index, config, plugins, IPC"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
+nucleo-matcher = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"
+unicode-segmentation = "1"
+
+[build-dependencies]
+mlua = { version = "0.12", features = ["lua54", "vendored"] }

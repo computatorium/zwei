@@ -1,0 +1,201 @@
+import AppKit
+
+final class WorkflowPane: NSObject, NSWindowDelegate {
+    enum Position: String, CaseIterable { case left, right, floating, hidden }
+    let title: String
+    var moved: ((Position) -> Void)?
+    private let name: String
+    private let width: CGFloat
+    private let split: NSSplitViewController
+    private weak var owner: NSWindow?
+    private let controller = NSViewController()
+    private let header: PaneHeader
+    private var item: NSSplitViewItem?
+    private var panel: NSPanel?
+    private var monitor: Any?
+    private var available = false
+    private(set) var position: Position
+
+    init(_ title: String, _ view: NSView, width: CGFloat, initial: Position, split: NSSplitViewController, owner: NSWindow) {
+        self.title = title
+        self.name = "zwei.flows.pane." + title.lowercased()
+        self.width = width
+        self.split = split
+        self.owner = owner
+        self.position = UserDefaults.standard.string(forKey: name).flatMap(Position.init(rawValue:)) ?? initial
+        header = PaneHeader(title)
+        super.init()
+        let host = NSView()
+        controller.view = host
+        host.addSubview(header)
+        host.addSubview(view)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: host.leadingAnchor), header.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            header.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor), header.heightAnchor.constraint(equalToConstant: 30),
+            view.topAnchor.constraint(equalTo: header.bottomAnchor), view.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: host.leadingAnchor), view.trailingAnchor.constraint(equalTo: host.trailingAnchor)
+        ])
+        header.pane = self
+    }
+
+    var menu: NSMenu {
+        let m = NSMenu(title: title)
+        for (p, label) in [(Position.left, "Dock Left"), (.right, "Dock Right"), (.floating, "Float"), (.hidden, "Hide")] {
+            let i = m.addItem(withTitle: label, action: #selector(choose(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = p.rawValue
+            i.state = p == position ? .on : .off
+        }
+        return m
+    }
+
+    @objc private func choose(_ sender: NSMenuItem) {
+        if let s = sender.representedObject as? String, let p = Position(rawValue: s) { move(p) }
+    }
+
+    func setAvailable(_ value: Bool) {
+        guard available != value else { return }
+        available = value
+        place()
+    }
+
+    func move(_ p: Position) {
+        guard p != position else { return }
+        position = p
+        moved?(p)
+        UserDefaults.standard.set(p.rawValue, forKey: name)
+        place()
+    }
+
+    private func place() {
+        if let item {
+            let w = controller.view.bounds.width
+            if w > 120 { UserDefaults.standard.set(Double(w), forKey: name + ".width") }
+            split.removeSplitViewItem(item)
+            self.item = nil
+        }
+        let restoreKey = panel?.isKeyWindow == true && NSApp.isActive
+        let responder = panel?.firstResponder as? NSView
+        if let panel {
+            owner?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            panel.contentViewController = nil
+        }
+        guard let owner else { return }
+        defer {
+            if restoreKey, position != .floating || !available {
+                owner.makeKey()
+                if let responder, responder.window === owner { owner.makeFirstResponder(responder) }
+                else if let initial = owner.initialFirstResponder { owner.makeFirstResponder(initial) }
+            }
+        }
+        guard available else { return }
+        switch position {
+        case .hidden: break
+        case .floating:
+            let p = panel ?? NSPanel(contentRect: NSRect(x: owner.frame.minX + 60, y: owner.frame.midY - 160, width: width, height: 360),
+                                     styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+            if panel == nil {
+                p.title = title
+                p.delegate = self
+                p.isReleasedWhenClosed = false
+                p.minSize = NSSize(width: 155, height: 135)
+                p.setFrameAutosaveName(name)
+                panel = p
+            }
+            p.contentViewController = controller
+            owner.addChildWindow(p, ordered: .above)
+            p.orderFront(nil)
+        case .left, .right:
+            let i = NSSplitViewItem(viewController: controller)
+            i.minimumThickness = 154
+            i.maximumThickness = 420
+            let saved = UserDefaults.standard.double(forKey: name + ".width")
+            i.preferredThicknessFraction = min(0.45, (saved > 0 ? saved : width) / max(480, split.splitView.bounds.width))
+            item = i
+            let index = position == .left ? min(1, split.splitViewItems.count) : split.splitViewItems.count
+            split.insertSplitViewItem(i, at: index)
+        }
+        header.refresh()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        move(.hidden)
+        return false
+    }
+
+    func drag() {
+        guard monitor == nil, let owner else { return }
+        let current = NSEvent.mouseLocation
+        if position != .floating {
+            move(.floating)
+            panel?.setFrameTopLeftPoint(NSPoint(x: current.x - 50, y: current.y + 35))
+        }
+        guard let panel else { return }
+        let origin = panel.frame.origin
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self, weak panel, weak owner] e in
+            guard let self, let panel, let owner else { return e }
+            let pt = NSEvent.mouseLocation
+            if e.type == .leftMouseUp {
+                self.stopDrag()
+                let frame = owner.frame
+                if pt.y >= frame.minY, pt.y <= frame.maxY {
+                    if abs(pt.x - frame.minX) < min(72, frame.width * 0.12) { self.move(.left) }
+                    else if abs(pt.x - frame.maxX) < min(72, frame.width * 0.12) { self.move(.right) }
+                }
+            } else {
+                panel.setFrameOrigin(NSPoint(x: origin.x + pt.x - current.x, y: origin.y + pt.y - current.y))
+            }
+            return nil
+        }
+    }
+
+    func stopDrag() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+}
+
+private final class PaneHeader: NSView {
+    weak var pane: WorkflowPane?
+    let label: NSTextField
+    let options = NSPopUpButton(frame: .zero, pullsDown: true)
+    private var down: NSPoint?
+
+    init(_ title: String) {
+        label = NSTextField(labelWithString: title)
+        super.init(frame: .zero)
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        options.isBordered = false
+        options.setAccessibilityLabel(title + " placement")
+        addSubview(label)
+        addSubview(options)
+        toolTip = "Drag to float. Drop at an editor edge to dock."
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layout() {
+        super.layout()
+        label.frame = NSRect(x: 10, y: 7, width: max(0, bounds.width - 47), height: 17)
+        options.frame = NSRect(x: bounds.width - 35, y: 3, width: 29, height: 24)
+    }
+    func refresh() {
+        guard let menu = pane?.menu else { return }
+        let title = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        title.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
+        menu.insertItem(title, at: 0)
+        options.menu = menu
+    }
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        let hit = super.hitTest(p)
+        return hit === label ? self : hit
+    }
+    override func mouseDown(with event: NSEvent) { down = NSEvent.mouseLocation }
+    override func mouseDragged(with event: NSEvent) {
+        guard let down, hypot(NSEvent.mouseLocation.x - down.x, NSEvent.mouseLocation.y - down.y) >= 4 else { return }
+        self.down = nil
+        pane?.drag()
+    }
+    override func mouseUp(with event: NSEvent) { down = nil }
+}

@@ -1,0 +1,679 @@
+import AppKit
+import CZwei
+import IOKit
+import IOKit.ps
+
+final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
+    static let shared = MenuBar()
+    private var items: [String: NSStatusItem] = [:]
+    private var specs: [String: [String: Any]] = [:]
+    private var shots: [String: [Int: NSImage]] = [:]
+    private var loops: [String: [Int: NSImage]] = [:]
+    private var more: [String: Bool] = [:]
+    private var anim: [String: CFTimeInterval] = [:]
+    private var ticker: Timer?
+    private var rate = 0.0
+    private var kvo: [String: NSKeyValueObservation] = [:]
+    private var quiet = false
+    private var monitor: Any?
+    private var popover: NSPopover?
+    private var popID = ""
+    private var panel: StageView?
+    private var closed: (String, CFTimeInterval) = ("", 0)
+    private var stages: [StageView] = []
+    private var menuID = ""
+    private weak var menu: NSMenu?
+
+    static var fontSize: CGFloat { NSFont.menuBarFont(ofSize: 0).pointSize }
+
+    // MARK: items
+
+    func add(_ a: [String: Any]) {
+        let id = a.str("id")
+        specs[id] = a
+        if items[id] == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.autosaveName = "zwei.\(id)"
+            item.behavior = .removalAllowed
+            if let b = item.button {
+                b.target = self
+                b.action = #selector(clicked(_:))
+                b.sendAction(on: [.leftMouseDown, .rightMouseDown])
+                b.identifier = NSUserInterfaceItemIdentifier(id)
+            }
+            kvo[id] = item.observe(\.isVisible, options: [.new]) { [weak self] it, _ in
+                guard let self, !self.quiet, !it.isVisible else { return }
+                DispatchQueue.main.async { Core.call("bar.visible", ["id": id, "on": false]) }
+            }
+            items[id] = item
+        }
+        apply(id, redraw: true)
+        installScroll()
+    }
+
+    func set(_ a: [String: Any]) {
+        let id = a.str("id")
+        guard var s = specs[id] else { return }
+        for (k, v) in a { s[k] = v }
+        specs[id] = s
+        let shape = ["w", "template", "frames", "drawn"].contains { a[$0] != nil }
+        if shape {
+            shots[id] = nil
+            loops[id] = nil
+        }
+        apply(id, redraw: shape || a["hidden"] as? Bool == false)
+        if menuID == id { refreshMenu() }
+    }
+
+    func remove(_ id: String) {
+        kvo[id] = nil
+        if let item = items.removeValue(forKey: id) {
+            quiet = true
+            NSStatusBar.system.removeStatusItem(item)
+            quiet = false
+        }
+        specs[id] = nil
+        shots[id] = nil
+        loops[id] = nil
+        animate(id, false)
+    }
+
+    func reset() {
+        popover?.close()
+        Array(items.keys).forEach(remove)
+        Sensors.reset()
+    }
+
+    private func apply(_ id: String, redraw: Bool) {
+        guard let item = items[id], let s = specs[id], let b = item.button else { return }
+        let hidden = s.bool("hidden")
+        if item.isVisible == hidden {
+            quiet = true
+            item.isVisible = !hidden
+            quiet = false
+        }
+        if hidden { return animate(id, false) }
+        let tip = s.str("tooltip")
+        b.toolTip = tip.isEmpty ? nil : tip
+        b.setAccessibilityLabel([s.str("name"), s.str("title")].filter { !$0.isEmpty }.joined(separator: ", "))
+        if s.bool("drawn") {
+            if redraw || b.image == nil { draw(id, frame: nil) }
+        } else {
+            b.image = Self.symbol(s.str("icon"))
+        }
+        title(id)
+    }
+
+    private func title(_ id: String) {
+        guard let s = specs[id], let b = items[id]?.button else { return }
+        let text = s.str("title")
+        let img = (b.image?.size.width ?? 0) > 0
+        let font = s.bool("mono", true)
+            ? NSFont.monospacedDigitSystemFont(ofSize: Self.fontSize, weight: .regular) : NSFont.menuBarFont(ofSize: 0)
+        let shown = text.isEmpty ? "" : (img ? " " : "") + text
+        let old = b.attributedTitle
+        if old.string != shown || (old.length > 0 && old.attribute(.font, at: 0, effectiveRange: nil) as? NSFont != font) {
+            b.attributedTitle = NSAttributedString(string: shown, attributes: [.font: font])
+        }
+        b.imagePosition = text.isEmpty ? .imageOnly : img ? .imageLeading : .noImage
+    }
+
+    // MARK: drawing
+
+    func redraw(_ id: String) { draw(id, frame: nil) }
+
+    func redrawAll() { specs.keys.forEach(redraw) }
+
+    private func phase(_ s: [String: Any]) -> Int {
+        Int(CACurrentMediaTime() * s.num("fps", 30)) % max(1, s.int("frames"))
+    }
+
+    private func draw(_ id: String, frame: Int?) {
+        guard let item = items[id], item.isVisible, let s = specs[id], s.bool("drawn"), let b = item.button else { return }
+        let w = CGFloat(min(max(s.num("w", 22), 0), 400)), h = NSStatusBar.system.thickness
+        let loop = s.int("frames") > 0
+        var img: NSImage?
+        if loop, let f = frame, let hit = loops[id]?[f] {
+            img = hit
+        } else {
+            if frame == nil { loops[id] = nil }
+            let f = loop ? frame ?? phase(s) : -1
+            var len = 0
+            var m = false
+            let p = zwei_draw(loop ? "bar:\(id):\(f)" : "bar:\(id)", Double(max(w, 1)), Double(h), 0, &len, &m)
+            more[id] = m
+            if w >= 1, let p, len > 0 {
+                img = image(id, Data(bytes: p, count: len), w, h, s.bool("template", true))
+                if loop { loops[id, default: [:]][f] = img }
+            }
+        }
+        if b.image !== img {
+            let had = b.image != nil
+            b.image = img
+            if had != (img != nil) { title(id) }
+        }
+        animate(id, more[id] ?? false)
+    }
+
+    private func image(_ id: String, _ data: Data, _ w: CGFloat, _ h: CGFloat, _ template: Bool) -> NSImage {
+        var hs = Hasher()
+        hs.combine(data)
+        hs.combine(w)
+        hs.combine(h)
+        hs.combine(template)
+        let key = hs.finalize()
+        if let hit = shots[id]?[key] { return hit }
+        let img = NSImage(size: NSSize(width: w, height: h), flipped: true) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var list = DisplayList(base, raw.count)
+                _ = list.draw(in: ctx, theme: Theme.current)
+            }
+            return true
+        }
+        img.isTemplate = template
+        img.cacheMode = .never
+        if (shots[id]?.count ?? 0) >= 96 { shots[id] = [:] }
+        shots[id, default: [:]][key] = img
+        return img
+    }
+
+    private func animate(_ id: String, _ on: Bool) {
+        if on {
+            if anim[id] == nil { anim[id] = CACurrentMediaTime() }
+        } else {
+            anim[id] = nil
+        }
+        let r = anim.keys.compactMap { specs[$0]?.num("fps", 30) }.max() ?? 0
+        guard r != rate else { return }
+        rate = r
+        ticker?.invalidate()
+        ticker = nil
+        guard r > 0 else { return }
+        let t = Timer(timeInterval: 1 / r, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 0.2 / r
+        RunLoop.main.add(t, forMode: .common)
+        ticker = t
+    }
+
+    private func tick() {
+        let now = CACurrentMediaTime()
+        for (id, last) in anim {
+            guard let s = specs[id] else { continue }
+            let fps = s.num("fps", 30)
+            guard now - last >= 1 / fps - 0.008 else { continue }
+            anim[id] = now
+            draw(id, frame: s.int("frames") > 0 ? phase(s) : nil)
+        }
+    }
+
+    private static var symbols: [String: NSImage] = [:]
+
+    static func symbol(_ spec: String) -> NSImage? {
+        guard !spec.isEmpty else { return nil }
+        if let hit = symbols[spec] { return hit }
+        let bare = !spec.contains(":") && !spec.hasPrefix("/") && !spec.hasPrefix("~")
+        let name = spec.hasPrefix("symbol:") ? String(spec.dropFirst(7)) : bare ? spec : nil
+        var img: NSImage?
+        if let name {
+            img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+            img?.isTemplate = true
+        } else {
+            img = Icons.image(spec, size: 18)
+        }
+        symbols[spec] = img
+        return img
+    }
+
+    // MARK: clicks
+
+    @objc private func clicked(_ sender: NSStatusBarButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        let e = NSApp.currentEvent
+        let right = e?.type == .rightMouseDown || e?.modifierFlags.contains(.control) == true
+        if popover?.isShown == true {
+            let same = popID == id
+            popover?.performClose(nil)
+            if same && !right { return }
+        } else if closed.0 == id, CACurrentMediaTime() - closed.1 < 0.25, !right {
+            return
+        }
+        route(id, Core.dict("bar.click", ["id": id, "button": right ? "right" : "left",
+                                          "alt": e?.modifierFlags.contains(.option) == true]))
+    }
+
+    func open(_ id: String) { route(id, Core.dict("bar.click", ["id": id, "force": true])) }
+
+    private func route(_ id: String, _ r: [String: Any]) {
+        if let m = r["menu"] as? [[String: Any]], !m.isEmpty {
+            show(id, m)
+        } else if let app = (r["panel"] as? NSNumber)?.intValue {
+            pop(id, app)
+        }
+    }
+
+    // MARK: menus
+
+    private func show(_ id: String, _ list: [[String: Any]]) {
+        guard let item = items[id] else { return }
+        let m = NSMenu()
+        fill(m, list, id)
+        m.delegate = self
+        menuID = id
+        menu = m
+        item.menu = m
+        item.button?.performClick(nil)
+        item.menu = nil
+    }
+
+    func menuDidClose(_ m: NSMenu) {
+        guard m === menu else { return }
+        let id = menuID
+        menuID = ""
+        menu = nil
+        DispatchQueue.main.async {
+            self.stages.removeAll()
+            Core.call("bar.closed", ["id": id, "menu": true])
+        }
+    }
+
+    private func fill(_ m: NSMenu, _ list: [[String: Any]], _ id: String) {
+        m.autoenablesItems = false
+        for a in list {
+            if a.bool("separator") {
+                m.addItem(.separator())
+            } else if !a.str("header").isEmpty {
+                m.addItem(.sectionHeader(title: a.str("header")))
+            } else if let app = (a["view"] as? NSNumber)?.intValue {
+                m.addItem(viewItem(app, a.num("w")))
+            } else if a["slider"] != nil {
+                let it = NSMenuItem()
+                it.view = BarSlider(a) { v in Core.call("bar.slide", ["id": id, "ref": a.str("ref"), "value": v]) }
+                m.addItem(it)
+            } else {
+                let (mods, key) = Keys.split(a.str("key"))
+                let it = NSMenuItem(title: a.str("name"), action: #selector(picked(_:)),
+                                    keyEquivalent: key == "enter" ? "" : Keys.equivalent(key))
+                it.keyEquivalentModifierMask = Keys.modifiers(mods)
+                it.target = self
+                it.representedObject = [id, a.str("ref")]
+                update(it, a)
+                let kids = a.list("children")
+                if !kids.isEmpty {
+                    let sub = NSMenu()
+                    fill(sub, kids, id)
+                    it.submenu = sub
+                }
+                m.addItem(it)
+            }
+        }
+    }
+
+    private func update(_ it: NSMenuItem, _ a: [String: Any]) {
+        if it.title != a.str("name") { it.title = a.str("name") }
+        it.state = a.bool("checked") ? .on : a.bool("mixed") ? .mixed : .off
+        let reason = a.str("disabled")
+        it.isEnabled = reason.isEmpty
+        let sub = a.str("detail").isEmpty ? reason : a.str("detail")
+        if it.subtitle != (sub.isEmpty ? nil : sub) { it.subtitle = sub.isEmpty ? nil : sub }
+        it.badge = a.str("badge").isEmpty ? nil : NSMenuItemBadge(string: a.str("badge"))
+        it.image = Icons.image(a.str("icon"), size: 18)
+    }
+
+    private func refreshMenu() {
+        guard let m = menu else { return }
+        let r = Core.dict("bar.menu", ["id": menuID])
+        guard let list = r["menu"] as? [[String: Any]] else { return }
+        patch(m, list)
+    }
+
+    private func patch(_ m: NSMenu, _ list: [[String: Any]]) {
+        guard m.items.count == list.count else { return }
+        for (it, a) in zip(m.items, list) where !it.isSeparatorItem && it.view == nil && a["ref"] != nil {
+            update(it, a)
+            if let sub = it.submenu { patch(sub, a.list("children")) }
+        }
+    }
+
+    @objc private func picked(_ sender: NSMenuItem) {
+        guard let r = sender.representedObject as? [String], r.count == 2 else { return }
+        Core.call("bar.pick", ["id": r[0], "ref": r[1]])
+    }
+
+    private func viewItem(_ app: Int, _ w: Double) -> NSMenuItem {
+        let st = StageView(frame: .zero)
+        st.show(app: app)
+        var size = st.preferredSize(view: [:])
+        if w > 0 { size.width = CGFloat(w) }
+        st.frame = NSRect(origin: .zero, size: size)
+        stages.append(st)
+        let it = NSMenuItem()
+        it.view = st
+        return it
+    }
+
+    // MARK: popover
+
+    private func pop(_ id: String, _ app: Int) {
+        guard let b = items[id]?.button else { return }
+        let st = StageView(frame: .zero)
+        st.show(app: app)
+        let size = st.preferredSize(view: [:])
+        st.frame = NSRect(origin: .zero, size: size)
+        let vc = NSViewController()
+        vc.view = st
+        let p = NSPopover()
+        p.contentViewController = vc
+        p.contentSize = size
+        p.behavior = .transient
+        p.animates = true
+        p.delegate = self
+        st.onClose = { [weak p] in p?.performClose(nil) }
+        popover = p
+        popID = id
+        panel = st
+        NSApp.activate()
+        p.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        b.highlight(true)
+    }
+
+    func popoverDidClose(_ n: Notification) {
+        let id = popID
+        items[id]?.button?.highlight(false)
+        popover = nil
+        panel = nil
+        popID = ""
+        closed = (id, CACurrentMediaTime())
+        Core.call("bar.closed", ["id": id, "panel": true])
+    }
+
+    func repaint(tree: Bool) {
+        for st in stages + [panel].compactMap({ $0 }) { tree ? st.redraw() : st.repaint() }
+        if tree, let p = popover, let st = panel {
+            let size = st.preferredSize(view: [:])
+            if p.contentSize != size { p.contentSize = size }
+        }
+    }
+
+    // MARK: ops
+
+    func op(_ a: [String: Any]) -> Any? {
+        switch a.str("op") {
+        case "clock": return Date().timeIntervalSince1970
+        case "open": DispatchQueue.main.async { self.open(a.str("id")) }
+        case "close": DispatchQueue.main.async { if self.popID == a.str("id") { self.popover?.performClose(nil) } }
+        case "stats": return Sensors.stats()
+        case "battery": return Sensors.battery()
+        case "focus": return Sensors.focus()
+        case "zones": return Sensors.zones(a["ids"] as? [String] ?? [])
+        default: break
+        }
+        return nil
+    }
+
+    private func installScroll() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+            guard let self else { return e }
+            for (id, item) in self.items where item.button?.window === e.window {
+                let dy = e.scrollingDeltaY
+                if abs(dy) > 0.5 { Core.call("bar.scroll", ["id": id, "dy": dy]) }
+                return nil
+            }
+            return e
+        }
+    }
+}
+
+final class BarSlider: NSView {
+    private let slider = NSSlider()
+    private let change: (Double) -> Void
+    private let step: Double
+
+    init(_ a: [String: Any], change: @escaping (Double) -> Void) {
+        self.change = change
+        step = a.num("step")
+        let label = a.str("name")
+        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: label.isEmpty ? 30 : 50))
+        slider.minValue = a.num("min")
+        slider.maxValue = a.num("max", 1)
+        slider.doubleValue = a.num("slider")
+        slider.isContinuous = true
+        slider.controlSize = .small
+        slider.target = self
+        slider.action = #selector(moved)
+        if step > 0, (slider.maxValue - slider.minValue) / step <= 12 {
+            slider.numberOfTickMarks = Int((slider.maxValue - slider.minValue) / step) + 1
+            slider.allowsTickMarkValuesOnly = true
+        }
+        var row: [NSView] = []
+        if let img = Icons.image(a.str("icon"), size: 18) {
+            let iv = NSImageView(image: img)
+            iv.contentTintColor = .secondaryLabelColor
+            row.append(iv)
+        }
+        row.append(slider)
+        let h = NSStackView(views: row)
+        h.spacing = 8
+        let v = NSStackView(views: label.isEmpty ? [h] : [Self.text(label), h])
+        v.orientation = .vertical
+        v.alignment = .leading
+        v.spacing = 4
+        v.edgeInsets = NSEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
+        v.frame = bounds
+        v.autoresizingMask = [.width, .height]
+        h.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(v)
+        h.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -28).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private static func text(_ s: String) -> NSTextField {
+        let t = NSTextField(labelWithString: s)
+        t.font = .menuFont(ofSize: 0)
+        t.textColor = .secondaryLabelColor
+        return t
+    }
+
+    @objc private func moved() {
+        var v = slider.doubleValue
+        if step > 0 { v = (v / step).rounded() * step }
+        change(v)
+    }
+}
+
+enum Sensors {
+    private static var started: Set<String> = []
+    private static var tokens: [NSObjectProtocol] = []
+    private static var power: CFRunLoopSource?
+    private static var focusWatch: DispatchSourceFileSystemObject?
+    private static var cpu: (UInt64, UInt64)?
+    private static var net: (UInt64, UInt64, CFTimeInterval)?
+
+    static func reset() {
+        tokens.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        tokens = []
+        if let power { CFRunLoopRemoveSource(CFRunLoopGetMain(), power, .commonModes) }
+        power = nil
+        focusWatch?.cancel()
+        focusWatch = nil
+        started = []
+    }
+
+    static func start(_ name: String) {
+        guard !started.contains(name) else { return }
+        switch name {
+        case "media.change":
+            let dist = DistributedNotificationCenter.default()
+            for (n, app) in [("com.apple.Music.playerInfo", "Music"), ("com.spotify.client.PlaybackStateChanged", "Spotify")] {
+                tokens.append(dist.addObserver(forName: .init(n), object: nil, queue: .main) { note in
+                    Host.emit("media.change", media(note.userInfo ?? [:], app))
+                })
+            }
+        case "power.change":
+            guard let src = IOPSNotificationCreateRunLoopSource({ _ in Host.emit("power.change") }, nil)?.takeRetainedValue()
+            else { return }
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+            power = src
+        case "focus.change":
+            let fd = open(NSHomeDirectory() + "/Library/DoNotDisturb/DB", O_EVTONLY)
+            guard fd >= 0 else { return }
+            let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete, .extend], queue: .main)
+            src.setEventHandler { Host.emit("focus.change") }
+            src.setCancelHandler { close(fd) }
+            src.resume()
+            focusWatch = src
+        default:
+            if !Events.start(name) { return }
+        }
+        started.insert(name)
+    }
+
+    private static func media(_ u: [AnyHashable: Any], _ app: String) -> [String: Any] {
+        func s(_ k: String) -> String { u[k] as? String ?? "" }
+        let state = s("Player State")
+        var d: [String: Any] = ["app": app, "title": s("Name"), "artist": s("Artist"), "album": s("Album"),
+                                "state": state.lowercased(), "playing": state == "Playing"]
+        if let ms = (u["Total Time"] as? NSNumber) ?? (u["Duration"] as? NSNumber) { d["len"] = ms.doubleValue / 1000 }
+        if let pos = u["Playback Position"] as? NSNumber { d["pos"] = pos.doubleValue }
+        if let id = (u["Track ID"] as? String) ?? (u["PersistentID"] as? NSNumber)?.stringValue { d["id"] = id }
+        return d
+    }
+
+    static func stats() -> [String: Any] {
+        var out: [String: Any] = [:]
+        var load = host_cpu_load_info()
+        var n = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.stride / MemoryLayout<integer_t>.stride)
+        let ok = withUnsafeMutablePointer(to: &load) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &n) }
+        }
+        if ok == KERN_SUCCESS {
+            let t = load.cpu_ticks
+            let busy = UInt64(t.0) + UInt64(t.1) + UInt64(t.3), total = busy + UInt64(t.2)
+            if let (b0, t0) = cpu, total > t0, busy >= b0 { out["cpu"] = Double(busy - b0) / Double(total - t0) }
+            cpu = (busy, total)
+        }
+        var vm = vm_statistics64()
+        var m = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
+        let ok2 = withUnsafeMutablePointer(to: &vm) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(m)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &m) }
+        }
+        if ok2 == KERN_SUCCESS {
+            let page = Double(vm_kernel_page_size)
+            let app = Double(vm.internal_page_count) - Double(vm.purgeable_count)
+            let used = (app + Double(vm.wire_count) + Double(vm.compressor_page_count)) * page
+            let total = Double(ProcessInfo.processInfo.physicalMemory)
+            out["mem"] = min(1, used / total)
+            out["used"] = used
+            out["total"] = total
+        }
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+        var len = 0
+        if sysctl(&mib, 6, nil, &len, nil, 0) == 0, len > 0 {
+            var buf = [UInt8](repeating: 0, count: len)
+            if sysctl(&mib, 6, &buf, &len, nil, 0) == 0 {
+                var rx: UInt64 = 0, tx: UInt64 = 0, off = 0
+                buf.withUnsafeBytes { raw in
+                    while off + MemoryLayout<if_msghdr>.size <= len {
+                        let h = raw.loadUnaligned(fromByteOffset: off, as: if_msghdr.self)
+                        if Int32(h.ifm_type) == RTM_IFINFO2, off + MemoryLayout<if_msghdr2>.size <= len {
+                            let h2 = raw.loadUnaligned(fromByteOffset: off, as: if_msghdr2.self)
+                            if h2.ifm_data.ifi_type != 0x18 {
+                                rx += h2.ifm_data.ifi_ibytes
+                                tx += h2.ifm_data.ifi_obytes
+                            }
+                        }
+                        guard h.ifm_msglen > 0 else { break }
+                        off += Int(h.ifm_msglen)
+                    }
+                }
+                let now = CACurrentMediaTime()
+                if let (r0, t0, n0) = net, now > n0 {
+                    out["rx"] = Double(rx >= r0 ? rx - r0 : 0) / (now - n0)
+                    out["tx"] = Double(tx >= t0 ? tx - t0 : 0) / (now - n0)
+                }
+                net = (rx, tx, now)
+            }
+        }
+        return out
+    }
+
+    static func battery() -> [String: Any]? {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        for ps in list {
+            guard let d = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any],
+                  d[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
+            let cur = d[kIOPSCurrentCapacityKey] as? Int ?? 0, cap = d[kIOPSMaxCapacityKey] as? Int ?? 100
+            var out: [String: Any] = [
+                "percent": cap > 0 ? Int((Double(cur) / Double(cap) * 100).rounded()) : cur,
+                "charging": d[kIOPSIsChargingKey] as? Bool ?? false,
+                "charged": d[kIOPSIsChargedKey] as? Bool ?? false,
+                "plugged": d[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue,
+            ]
+            if let t = d[kIOPSTimeToEmptyKey] as? Int, t > 0 { out["empty"] = t }
+            if let t = d[kIOPSTimeToFullChargeKey] as? Int, t > 0 { out["full"] = t }
+            if let c = d[kIOPSBatteryHealthConditionKey] as? String { out["condition"] = c }
+            let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+            if svc != 0 {
+                defer { IOObjectRelease(svc) }
+                func reg(_ k: String) -> Int? {
+                    (IORegistryEntryCreateCFProperty(svc, k as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue
+                }
+                if let c = reg("CycleCount") { out["cycles"] = c }
+                if let design = reg("DesignCapacity"), let full = reg("AppleRawMaxCapacity") ?? reg("NominalChargeCapacity"), design > 0 {
+                    out["health"] = min(1, Double(full) / Double(design))
+                }
+                if let t = reg("Temperature") { out["temp"] = Double(t) / 100 }
+            }
+            return out
+        }
+        return nil
+    }
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        f.dateStyle = .none
+        return f
+    }()
+
+    static func zones(_ ids: [String]) -> [[String: Any]] {
+        let now = Date()
+        let here = Calendar.current.dateComponents([.year, .month, .day], from: now)
+        return ids.compactMap { id in
+            guard let tz = TimeZone(identifier: id) else { return nil }
+            clock.timeZone = tz
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = tz
+            let c = cal.dateComponents([.year, .month, .day, .hour], from: now)
+            let there = (c.year ?? 0, c.month ?? 0, c.day ?? 0), mine = (here.year ?? 0, here.month ?? 0, here.day ?? 0)
+            let day = there == mine ? 0 : there > mine ? 1 : -1
+            let city = id.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? id
+            return ["id": id, "city": city, "time": clock.string(from: now), "abbr": tz.abbreviation(for: now) ?? "",
+                    "offset": tz.secondsFromGMT(for: now) - TimeZone.current.secondsFromGMT(for: now),
+                    "day": day, "hour": c.hour ?? 0]
+        }
+    }
+
+    static func focus() -> [String: Any] {
+        let dir = NSHomeDirectory() + "/Library/DoNotDisturb/DB/"
+        guard let data = FileManager.default.contents(atPath: dir + "Assertions.json") else { return ["error": "Needs Full Disk Access"] }
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let recs = ((json?["data"] as? [[String: Any]])?.first?["storeAssertionRecords"] as? [[String: Any]]) ?? []
+        guard let mode = (recs.first?["assertionDetails"] as? [String: Any])?["assertionDetailsModeIdentifier"] as? String
+        else { return ["on": false] }
+        var out: [String: Any] = ["on": true, "mode": mode, "name": "Focus", "symbol": "moon.fill"]
+        if let cfg = FileManager.default.contents(atPath: dir + "ModeConfigurations.json"),
+           let j = (try? JSONSerialization.jsonObject(with: cfg)) as? [String: Any],
+           let modes = (j["data"] as? [[String: Any]])?.first?["modeConfigurations"] as? [String: Any],
+           let m = (modes[mode] as? [String: Any])?["mode"] as? [String: Any] {
+            out["name"] = m["name"] as? String ?? "Focus"
+            out["symbol"] = m["symbolImageName"] as? String ?? "moon.fill"
+        }
+        return out
+    }
+}

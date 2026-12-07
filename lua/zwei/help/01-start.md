@@ -1,0 +1,112 @@
+---
+icon: sparkles
+summary: Open the launcher, search, run actions, and move around with the keyboard.
+---
+# Getting Started
+
+Zwei is a keyboard launcher. Press a hotkey, type a few letters, and press Return to open an app, run a command, find a file or do a calculation. Everything you see in the launcher comes from packages written in Lua, so you can change or add to all of it.
+
+## Open the launcher
+
+Press **⌘Space** (Command-Space). If Spotlight owns it, Zwei tries **⌥Space** (Option-Space). Settings › General › Show Zwei and the Open Zwei menu item show the active shortcut. To give Zwei ⌘Space, change Show Spotlight search under System Settings › Keyboard › Keyboard Shortcuts › Spotlight, then click Try Again in Zwei. Press it again, or press Escape, to put the launcher away. You can also click the Zwei icon in the menu bar and choose **Open Zwei**.
+
+To use another shortcut, open Settings (⌘,) and change **Show Zwei** on the General page, or set it from Terminal:
+
+```sh
+zwei config set launcher.hotkey "cmd+space"
+```
+
+The launcher closes by itself when you click elsewhere. Turn off `launcher.hide_on_blur` to keep it open.
+
+## Search for anything
+
+Start typing. Zwei matches what you type against the names of apps, commands, files, windows, clipboard entries and more, and puts the best matches first. Matching is fuzzy, so `sysset` finds System Settings.
+
+- Results you choose often rise to the top. Zwei also learns which result you pick for a given search.
+- When the field is empty, press ↓ or Tab to see **Suggestions**: the things you used most recently.
+- At the bottom of the list, **Use “text” with…** rows search the web for what you typed.
+- Type a sum such as `24*7` or a conversion such as `5 km to mi` to see the answer as the first result. Return copies it.
+
+See [Search and Files](search.md) for prefixes, file search and ranking.
+
+## Run an action
+
+Press **Return** to run the selected result's main action. The footer at the bottom of the launcher shows what Return will do.
+
+Most results have more actions. Press **⌘K** (or right-click the row) to open the actions menu. It lists the main action first, then the others with their shortcuts. You can press those shortcuts directly without opening the menu. For example, on a file:
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘Return | Reveal in Finder |
+| ⌘Y | Quick Look |
+| ⇧⌘C | Copy Path |
+| ⌘Delete | Move to Trash |
+
+Press **⌘1** to **⌘9** to run the first nine results directly.
+
+## Move around
+
+| Key | What it does |
+| --- | --- |
+| ↓ or ⌃N | Next result |
+| ↑ or ⌃P | Previous result |
+| ⌃J and ⌃K | Next and previous, when `keys.vim` is on (the default) |
+| Tab | The result's Tab action, such as opening a folder inside Zwei; otherwise the next result |
+| ⇧Tab | Previous result |
+| Page Up and Page Down | Move a page at a time |
+| Escape | Go back one level, then clear the search, then close |
+| Delete on an empty field | Go back one level |
+| ⌘Escape | Go straight back to the top level and clear the search |
+| ⌘, | Open Settings |
+| ⌘W | Close the launcher |
+
+Some results open a list of their own, such as Clipboard History or Packages. Type to filter it, and press Escape to go back.
+
+Every shortcut in this table is a setting under **Keys** in Settings, so you can change it. The footer and menus show your shortcut.
+
+## Use aliases
+
+An alias is a short word that jumps straight to one command. Type the whole alias and its command comes first. Zwei ships with many, for example:
+
+| Alias | Command |
+| --- | --- |
+| `cb` or `clip` | Clipboard History |
+| `lh`, `rh`, `max` | Left Half, Right Half, Maximize |
+| `tdm` | Toggle Dark Mode |
+| `zs` | Settings |
+| `ec` | Edit Config |
+| `rl` | Reload Config |
+
+To add your own, open Settings › Search › **Aliases & Keywords** and add a row to the Aliases table. Aliases work for commands (by title or id) and for apps (by name).
+
+You can also give a command an alias in Lua:
+
+```lua
+zwei.command { "Open Downloads", alias = "dl", run = function() zwei.open("~/Downloads") end }
+```
+
+## Use keywords
+
+A keyword is a word you type, followed by a space, that switches the search to one source. Keywords are mapped to prefixes:
+
+| Keyword | Becomes | Searches |
+| --- | --- | --- |
+| `f`, `find`, `file`, `open` | `'` | Files |
+| `sh`, `cmd` | `>` | Shell commands |
+| `lua` | `=` | Lua expressions |
+| `google`, `wiki`, `github`… | `g`, `w`, `gh`… | The web |
+
+So `f invoice` searches files for "invoice", and `wiki lua` searches Wikipedia. Edit the Keywords table in Settings › Search › **Aliases & Keywords**.
+
+## Get help
+
+- Type `?` followed by a question or topic, such as `? snippets`, to search this Help from the launcher. A question like `how do I add an alias` also shows Help results at the bottom of the main search.
+- Choose **Zwei Help** from the menu bar icon, or from the Help menu while a Zwei window is open.
+- In Terminal, run `zwei help <topic>`.
+
+## Next steps
+
+- [Search and Files](search.md)
+- [Switcher](switcher.md), which replaces ⌘Tab
+- [Clipboard and Snippets](clipboard.md)
+- [Settings and init.lua](settings.md)

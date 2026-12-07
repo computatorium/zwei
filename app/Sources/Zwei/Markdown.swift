@@ -1,0 +1,231 @@
+import AppKit
+
+enum Markdown {
+    static func frontMatter(_ t: String) -> ([(String, String)], String) {
+        guard t.hasPrefix("---\n"), let r = t.range(of: "\n---", range: t.index(t.startIndex, offsetBy: 4)..<t.endIndex) else { return ([], t) }
+        let head = t[t.index(t.startIndex, offsetBy: 4)..<r.lowerBound]
+        var out: [(String, String)] = []
+        for l in head.split(separator: "\n") {
+            guard let c = l.firstIndex(of: ":"), !l.hasPrefix(" "), !l.hasPrefix("-") else { continue }
+            let v = l[l.index(after: c)...].trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+            if !v.isEmpty { out.append((String(l[..<c]), v)) }
+        }
+        var rest = t[r.upperBound...]
+        if let nl = rest.firstIndex(of: "\n") { rest = rest[rest.index(after: nl)...] } else { rest = "" }
+        return (out, String(rest))
+    }
+
+    static func round(_ img: NSImage, _ size: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: size, height: size), flipped: false) { r in
+            NSBezierPath(ovalIn: r).addClip()
+            let s = img.size
+            let scale = max(r.width / max(s.width, 1), r.height / max(s.height, 1))
+            let w = s.width * scale, h = s.height * scale
+            img.draw(in: NSRect(x: (r.width - w) / 2, y: (r.height - h) / 2, width: w, height: h))
+            return true
+        }
+    }
+
+    static func monogram(_ name: String, _ size: CGFloat) -> NSImage {
+        let letters = name.split(separator: " ").prefix(2).compactMap { $0.first.map(String.init) }.joined().uppercased()
+        return NSImage(size: NSSize(width: size, height: size), flipped: false) { r in
+            let g = NSGradient(starting: NSColor(white: 0.66, alpha: 1), ending: NSColor(white: 0.5, alpha: 1))
+            g?.draw(in: NSBezierPath(ovalIn: r), angle: -90)
+            let a = NSAttributedString(string: letters.isEmpty ? "?" : letters, attributes: [.font: NSFont.systemFont(ofSize: size * 0.4, weight: .medium),
+                                                                                          .foregroundColor: NSColor.white])
+            let sz = a.size()
+            a.draw(at: NSPoint(x: (r.width - sz.width) / 2, y: (r.height - sz.height) / 2))
+            return true
+        }
+    }
+
+    static func render(_ text: String, size: CGFloat, base: URL? = nil) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let body = NSFont.systemFont(ofSize: size)
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var i = 0
+        var para: [String] = []
+
+        func style(_ spacing: CGFloat = 8, indent: CGFloat = 0, head: CGFloat? = nil, before: CGFloat = 0) -> NSMutableParagraphStyle {
+            let p = NSMutableParagraphStyle()
+            p.paragraphSpacing = spacing
+            p.paragraphSpacingBefore = before
+            p.firstLineHeadIndent = indent
+            p.headIndent = head ?? indent
+            p.lineSpacing = 2
+            return p
+        }
+
+        func inline(_ s: String, font: NSFont, color: NSColor = .labelColor) -> NSMutableAttributedString {
+            let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+            let parsed = (try? NSAttributedString(markdown: s, options: opts, baseURL: base)) ?? NSAttributedString(string: s)
+            let m = NSMutableAttributedString(attributedString: parsed)
+            let full = NSRange(location: 0, length: m.length)
+            m.addAttributes([.font: font, .foregroundColor: color], range: full)
+            m.enumerateAttribute(.inlinePresentationIntent, in: full) { v, r, _ in
+                guard let raw = (v as? NSNumber)?.uintValue else { return }
+                let intent = InlinePresentationIntent(rawValue: raw)
+                var f = font
+                if intent.contains(.code) {
+                    f = Syntax.font(font.pointSize * 0.92)
+                    m.addAttribute(.foregroundColor, value: Syntax.colors[.code]!, range: r)
+                    m.addAttribute(.backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.06), range: r)
+                }
+                if intent.contains(.stronglyEmphasized) { f = NSFontManager.shared.convert(f, toHaveTrait: .boldFontMask) }
+                if intent.contains(.emphasized) { f = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
+                if intent.contains(.strikethrough) { m.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r) }
+                m.addAttribute(.font, value: f, range: r)
+            }
+            m.enumerateAttribute(.link, in: full) { v, r, _ in
+                if v != nil { m.addAttribute(.foregroundColor, value: NSColor.linkColor, range: r) }
+            }
+            return m
+        }
+
+        func flush() {
+            guard !para.isEmpty else { return }
+            let joined = para.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+            let m = inline(joined, font: body)
+            m.append(NSAttributedString(string: "\n"))
+            m.addAttribute(.paragraphStyle, value: style(10), range: NSRange(location: 0, length: m.length))
+            out.append(m)
+            para = []
+        }
+
+        func image(_ line: String) -> Bool {
+            guard line.hasPrefix("!["), let a = line.range(of: "]("), line.hasSuffix(")") else { return false }
+            let src = String(line[a.upperBound..<line.index(before: line.endIndex)]).split(separator: " ").first.map(String.init) ?? ""
+            guard !src.hasPrefix("http"), let base else { return false }
+            let url = src.hasPrefix("/") ? URL(fileURLWithPath: src) : base.appendingPathComponent(src)
+            guard let img = NSImage(contentsOf: url) else { return false }
+            let w = min(img.size.width, 320), h = img.size.height * w / max(img.size.width, 1)
+            let att = NSTextAttachment()
+            att.image = img
+            att.bounds = NSRect(x: 0, y: 0, width: w, height: h)
+            let m = NSMutableAttributedString(attachment: att)
+            m.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style(10)]))
+            out.append(m)
+            return true
+        }
+
+        while i < lines.count {
+            let line = lines[i]
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { flush(); i += 1; continue }
+            if t.hasPrefix("```") || t.hasPrefix("~~~") {
+                flush()
+                let fence = String(t.prefix(3))
+                let lang = String(t.dropFirst(3)).trimmingCharacters(in: CharacterSet(charactersIn: " {}.")).split(separator: " ").first.map(String.init) ?? ""
+                var code: [String] = []
+                i += 1
+                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(fence) { code.append(lines[i]); i += 1 }
+                i += 1
+                let m = NSMutableAttributedString(attributedString: Syntax.highlight(code.joined(separator: "\n"), lang: Syntax.canonical(lang), size: size - 1.5))
+                m.append(NSAttributedString(string: "\n"))
+                let p = style(12, indent: 12)
+                p.tailIndent = -8
+                m.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: m.length))
+                m.addAttribute(.backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.045), range: NSRange(location: 0, length: m.length))
+                out.append(m)
+                continue
+            }
+            if t.hasPrefix("#"), let sp = t.firstIndex(where: { $0 != "#" }), t[sp] == " " {
+                flush()
+                let level = t.distance(from: t.startIndex, to: sp)
+                let sizes: [CGFloat] = [1.75, 1.45, 1.22, 1.1, 1.0, 0.95]
+                let f = NSFont.systemFont(ofSize: size * sizes[min(level, 6) - 1], weight: level <= 2 ? .bold : .semibold)
+                let m = inline(String(t[sp...]).trimmingCharacters(in: CharacterSet(charactersIn: " #")), font: f)
+                m.append(NSAttributedString(string: "\n"))
+                m.addAttribute(.paragraphStyle, value: style(level <= 2 ? 8 : 6, before: out.length == 0 ? 0 : (level <= 2 ? 10 : 6)), range: NSRange(location: 0, length: m.length))
+                out.append(m)
+                if level <= 2 {
+                    out.append(NSAttributedString(string: "\u{00A0}\n", attributes: [.font: NSFont.systemFont(ofSize: 2), .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                                                                                     .strikethroughColor: NSColor.separatorColor, .paragraphStyle: style(10)]))
+                }
+                i += 1
+                continue
+            }
+            if t.count >= 3, Set(t.replacingOccurrences(of: " ", with: "")).count == 1, let c = t.first, "-*_".contains(c), para.isEmpty {
+                out.append(NSAttributedString(string: "\u{00A0}\t\n", attributes: [.font: body, .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                                                                                  .strikethroughColor: NSColor.separatorColor, .paragraphStyle: { let p = style(10); p.tabStops = [NSTextTab(textAlignment: .left, location: 2000)]; return p }()]))
+                i += 1
+                continue
+            }
+            if image(t) { flush(); i += 1; continue }
+            if t.hasPrefix(">") {
+                flush()
+                var q: [String] = []
+                while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
+                    q.append(String(lines[i].trimmingCharacters(in: .whitespaces).dropFirst()).trimmingCharacters(in: .whitespaces))
+                    i += 1
+                }
+                let m = inline(q.joined(separator: " "), font: body, color: .secondaryLabelColor)
+                m.insert(NSAttributedString(string: "┃ ", attributes: [.font: body, .foregroundColor: NSColor.tertiaryLabelColor]), at: 0)
+                m.append(NSAttributedString(string: "\n"))
+                m.addAttribute(.paragraphStyle, value: style(10, indent: 4, head: 18), range: NSRange(location: 0, length: m.length))
+                out.append(m)
+                continue
+            }
+            if t.hasPrefix("|"), i + 1 < lines.count, lines[i + 1].contains("-"), lines[i + 1].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                flush()
+                var rows: [[String]] = []
+                while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                    let cells = lines[i].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "|")).components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+                    if !cells.allSatisfy({ Set($0).isSubset(of: Set("-: ")) }) { rows.append(cells) }
+                    i += 1
+                }
+                let cols = rows.map(\.count).max() ?? 1
+                let table = NSTextTable()
+                table.numberOfColumns = cols
+                table.collapsesBorders = true
+                for (r, row) in rows.enumerated() {
+                    for c in 0..<cols {
+                        let block = NSTextTableBlock(table: table, startingRow: r, rowSpan: 1, startingColumn: c, columnSpan: 1)
+                        block.setWidth(5, type: .absoluteValueType, for: .padding)
+                        block.setWidth(0.5, type: .absoluteValueType, for: .border)
+                        block.setBorderColor(.separatorColor)
+                        if r == 0 { block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05) }
+                        let p = NSMutableParagraphStyle()
+                        p.textBlocks = [block]
+                        let cell = inline(c < row.count ? row[c] : "", font: r == 0 ? NSFont.systemFont(ofSize: size - 1, weight: .semibold) : NSFont.systemFont(ofSize: size - 1))
+                        cell.append(NSAttributedString(string: "\n"))
+                        cell.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: cell.length))
+                        out.append(cell)
+                    }
+                }
+                out.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 4)]))
+                continue
+            }
+            let indent = line.prefix { $0 == " " || $0 == "\t" }.count
+            var marker: String?
+            var rest = t
+            if let f = t.first, "-*+".contains(f), t.dropFirst().first == " " {
+                marker = indent >= 2 ? "◦" : "•"
+                rest = String(t.dropFirst(2))
+                if rest.hasPrefix("[ ] ") { marker = "☐"; rest = String(rest.dropFirst(4)) } else if rest.lowercased().hasPrefix("[x] ") { marker = "☑︎"; rest = String(rest.dropFirst(4)) }
+            } else if let dot = t.firstIndex(where: { !$0.isNumber }), dot != t.startIndex, ".)".contains(t[dot]), t[t.index(after: dot)...].hasPrefix(" ") {
+                marker = String(t[...dot])
+                rest = String(t[t.index(dot, offsetBy: 2)...])
+            }
+            if let marker {
+                flush()
+                let level = CGFloat(min(indent / 2, 4))
+                let m = inline(rest, font: body)
+                m.insert(NSAttributedString(string: marker + "\t", attributes: [.font: body, .foregroundColor: NSColor.secondaryLabelColor]), at: 0)
+                m.append(NSAttributedString(string: "\n"))
+                let p = style(4, indent: 4 + level * 16, head: 22 + level * 16)
+                p.tabStops = [NSTextTab(textAlignment: .left, location: 22 + level * 16)]
+                m.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: m.length))
+                out.append(m)
+                i += 1
+                continue
+            }
+            if t.hasPrefix("<") && t.hasSuffix(">") && para.isEmpty && !t.hasPrefix("<http") { i += 1; continue }
+            para.append(line)
+            i += 1
+        }
+        flush()
+        while out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+        return out
+    }
+}

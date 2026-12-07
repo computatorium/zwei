@@ -1,0 +1,32 @@
+{
+  "name": "zwei-lua",
+  "displayName": "Zwei",
+  "description": "Write Zwei packages and workflows with completions, reload on save and inline eval.",
+  "version": "0.1.0",
+  "publisher": "zwei",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Programming Languages", "Snippets"],
+  "extensionDependencies": ["sumneko.lua"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:lua", "onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "zwei.reload", "title": "Zwei: Reload Config" },
+      { "command": "zwei.eval", "title": "Zwei: Evaluate Selection" },
+      { "command": "zwei.show", "title": "Zwei: Show Launcher" },
+      { "command": "zwei.log", "title": "Zwei: Open Log" },
+      { "command": "zwei.config", "title": "Zwei: Edit init.lua" }
+    ],
+    "keybindings": [
+      { "command": "zwei.eval", "key": "cmd+alt+enter", "when": "editorLangId == lua" }
+    ],
+    "configuration": {
+      "title": "Zwei",
+      "properties": {
+        "zwei.reloadOnSave": { "type": "boolean", "default": true, "description": "Reload Zwei when a config or package file is saved." },
+        "zwei.path": { "type": "string", "default": "zwei", "description": "Path to the zwei command." }
+      }
+    },
+    "snippets": [{ "language": "lua", "path": "./snippets.json" }]
+  }
+}

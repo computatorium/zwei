@@ -1,0 +1,96 @@
+local N <const> = _zwei_native
+
+local M = {}
+local Win = {}
+Win.__index = Win
+
+local function wrap(t) return t and setmetatable(t, Win) end
+
+function M.list(o)
+  local out = {}
+  for i, w in ipairs(N.host("win.list", o or {}) or {}) do out[i] = wrap(w) end
+  return out
+end
+
+function M.front() return wrap(N.host("win.front", {})) end
+
+local function identity(w)
+  return { id = w.id, pid = w.pid, app_id = w.app_id, path = w.path, _started = w._started }
+end
+
+function Win:focus() return N.host("win.focus", identity(self)) end
+function Win:close() return N.host("win.close", identity(self)) end
+function Win:minimize(on)
+  local args = identity(self)
+  args.on = on ~= false
+  return N.host("win.minimize", args)
+end
+function Win:fullscreen(on)
+  local args = identity(self)
+  args.on = on ~= false
+  return N.host("win.fullscreen", args)
+end
+function Win:snapshot() return N.host("win.snapshot", { id = self.id }) end
+
+local units <const> = {
+  left = { 0, 0, 0.5, 1 }, right = { 0.5, 0, 0.5, 1 }, top = { 0, 0, 1, 0.5 }, bottom = { 0, 0.5, 1, 0.5 },
+  ["top-left"] = { 0, 0, 0.5, 0.5 }, ["top-right"] = { 0.5, 0, 0.5, 0.5 },
+  ["bottom-left"] = { 0, 0.5, 0.5, 0.5 }, ["bottom-right"] = { 0.5, 0.5, 0.5, 0.5 },
+  ["left-third"] = { 0, 0, 1 / 3, 1 }, ["center-third"] = { 1 / 3, 0, 1 / 3, 1 }, ["right-third"] = { 2 / 3, 0, 1 / 3, 1 },
+  ["left-two-thirds"] = { 0, 0, 2 / 3, 1 }, ["right-two-thirds"] = { 1 / 3, 0, 2 / 3, 1 },
+  max = { 0, 0, 1, 1 }, center = "center", ["next-screen"] = "next", ["prev-screen"] = "prev",
+}
+
+M.units = units
+
+function Win:move(to, o)
+  o = o or {}
+  local frame = to
+  if type(to) == "string" then
+    frame = units[to]
+    if not frame then error("unknown window position " .. to, 2) end
+  end
+  local args = identity(self)
+  args.frame = type(frame) == "table" and frame or nil
+  args.preset = type(frame) == "string" and frame or nil
+  args.unit = type(to) == "string" or o.unit
+  args.gap, args.animate = o.gap or zwei.opt.windows.gap, o.animate
+  return N.host("win.move", args)
+end
+
+M.wrap = wrap
+
+local S = {}
+
+function S.show(o) return N.host("switcher.show", o or {}) end
+function S.hide() return N.host("switcher.hide", {}) end
+function S.state() return N.host("switcher.state", {}) end
+function S.items(o) return N.host("switcher.items", o or {}) or {} end
+function S.step(n) return N.host("switcher.step", { by = n or 1 }) end
+function S.select(i) return N.host("switcher.step", { to = i }) end
+function S.key(chord) return N.host("switcher.key", { key = chord }) end
+function S.query(text) return N.host("switcher.query", { text = text or "" }) end
+function S.activate(i) return N.host("switcher.activate", { index = i }) end
+function S.reload() return N.host("switcher.reload", {}) end
+function S.snapshot(path) return N.host("switcher.snapshot", { path = path }) end
+
+function S.mru()
+  local out = {}
+  for i, a in ipairs(N.host("switcher.mru", {}) or {}) do out[i] = zwei.app.wrap(a) end
+  return out
+end
+
+function S.enabled()
+  local ok, v = pcall(N.opt_get, "windows.switcher.enabled")
+  return not ok or v ~= false
+end
+
+function S.toggle(on)
+  if on == nil then on = not S.enabled() end
+  zwei.option.set("windows.switcher.enabled", on and true or false)
+  S.reload()
+  return on
+end
+
+M.switcher = S
+return M

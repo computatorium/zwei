@@ -1,0 +1,9 @@
+target/
+app/.build/
+dist/
+*.vsix
+.DS_Store
+/.codex/
+/.claude/
+/CLAUDE.md
+/.zwei-site-*/

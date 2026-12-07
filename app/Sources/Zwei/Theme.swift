@@ -1,0 +1,340 @@
+import AppKit
+
+extension NSColor {
+    convenience init?(hex: String) {
+        var s = hex.trimmingCharacters(in: .whitespaces)
+        guard s.hasPrefix("#") else { return nil }
+        s.removeFirst()
+        if s.count == 3 { s = s.map { "\($0)\($0)" }.joined() }
+        guard s.count == 6 || s.count == 8, let v = UInt64(s, radix: 16) else { return nil }
+        let a = s.count == 8 ? CGFloat(v & 0xff) / 255 : 1
+        let rgb = s.count == 8 ? v >> 8 : v
+        self.init(srgbRed: CGFloat((rgb >> 16) & 0xff) / 255, green: CGFloat((rgb >> 8) & 0xff) / 255,
+                  blue: CGFloat(rgb & 0xff) / 255, alpha: a)
+    }
+}
+
+struct Theme {
+    var material = "glass"
+    var scheme = "auto"
+    var accent = NSColor.controlAccentColor
+    var tint: NSColor?
+    var background: NSColor?
+    var fontName = ""
+    var fontSize: CGFloat = 15
+    var mono = false
+    var width: CGFloat = 640
+    var maxRows = 8
+    var rowHeight: CGFloat = 38
+    var radius: CGFloat = 26
+    var selectionRadius: CGFloat = 12
+    var top: CGFloat = 0.22
+    var layout = "list"
+    var singleLine: Bool { layout == "bar" }
+    var icons = true
+    var searchIcon = "zwei:"
+    var subtitles = true
+    var footer = true
+    var animate = true
+    var density = "compact"
+    var selection = "subtle"
+    var motion: CGFloat = 1
+    var motionStyle = "fluid"
+    var animateResults = true
+    var glide = true
+    var reduceMotion = false
+    var custom: NSColor?
+    var onAccent = NSColor.white
+    var text = NSColor.labelColor
+    var dim = Theme.dimDefault
+    var faint = NSColor.tertiaryLabelColor
+    var line = NSColor.separatorColor
+    var hair = Theme.hairline
+    var opacity: CGFloat = 0
+
+    static let dimDefault = NSColor(name: "zwei.dim") {
+        let dark = $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        return NSColor(white: dark ? 1 : 0, alpha: highContrast ? 0.85 : dark ? 0.72 : 0.70)
+    }
+
+    static let hairline = NSColor(name: "zwei.hairline") {
+        let dark = $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        return NSColor(white: dark ? 1 : 0, alpha: contrast ? 0.3 : 0.12)
+    }
+    var badges = true
+    var highlight = true
+    var preview = "auto"
+    var placeholder = "Search"
+    var iconSize: CGFloat = 34
+    var padding: CGFloat = 16
+    var listInset: CGFloat { density == "comfortable" ? 6 : 4 }
+    var sectionHeight: CGFloat { density == "comfortable" ? 24 : 20 }
+    var footerHeight: CGFloat { density == "comfortable" ? 32 : 28 }
+    var headerHeight: CGFloat {
+        let minimum: CGFloat = density == "comfortable" ? 56 : (density == "dense" ? 42 : 48)
+        return max(minimum, (querySize * 1.25 + 20).rounded())
+    }
+
+    static func clampedRadius(_ radius: CGFloat, for size: CGSize) -> CGFloat {
+        max(0, min(radius, min(size.width, size.height) / 2))
+    }
+    var shadow = true
+    var position = "top"
+    var screen = "mouse"
+    var sections = true
+    var scrollbar = "overlay"
+    var footerHints = true
+    var previewLeft = false
+    var previewWidth: CGFloat = 0.56
+    var querySize: CGFloat = 21
+    var subtitleSize: CGFloat = 13
+    var sectionSize: CGFloat = 11
+    var maxResults = 50
+    var rememberFor: Double = 600
+    var selectOnShow = false
+    var hoverSelect = true
+    var problems = true
+    var keyVim = true
+    var keyNumbers = true
+    /// Rebound chord → the built-in chord it stands for, and back.
+    var keyAlias: [String: String] = [:]
+    var keyShown: [String: String] = [:]
+    var toastSecs: Double = 2
+    var toastPosition = "bottom"
+    var toastSize: CGFloat = 14
+    var largeFont = ""
+    var largeSize: CGFloat = 160
+    var largeSecs: Double = 0
+    var previewHighlight = true
+    var previewArchives = true
+
+    static let keyDefaults: [String: String] = [
+        "next": "ctrl+n", "previous": "ctrl+p", "actions": "cmd+k", "home": "cmd+escape", "settings": "cmd+,",
+        "close": "cmd+w", "open": "enter", "reveal": "cmd+enter", "quicklook": "cmd+y", "copy": "cmd+c",
+        "copy_path": "shift+cmd+c", "trash": "cmd+delete",
+    ]
+
+    func key(_ chord: String) -> String { keyAlias[chord] ?? chord }
+    func shown(_ chord: String) -> String { keyShown[chord] ?? chord }
+
+    static func searchIconSpec(_ value: String) -> String {
+        let spec = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if spec.hasPrefix("symbol:") || spec.hasPrefix("image:") { return spec }
+        if spec.hasPrefix("/") || spec.hasPrefix("~/") { return "image:" + spec }
+        return "symbol:" + spec
+    }
+
+    static var current = Theme()
+
+    static func reload() {
+        fonts = [:]
+        current = make(Core.dict("config.get", ["prefix": ""]))
+    }
+
+    static func make(_ all: [String: Any]) -> Theme {
+        let o = all
+        var t = Theme()
+        func s(_ k: String) -> String { o.str("appearance." + k) }
+        func n(_ k: String, _ d: CGFloat) -> CGFloat { CGFloat(o.num("appearance." + k, Double(d))) }
+        func b(_ k: String, _ d: Bool) -> Bool { o.bool("appearance." + k, d) }
+        if !s("material").isEmpty { t.material = s("material") }
+        if !s("scheme").isEmpty { t.scheme = s("scheme") }
+        t.accent = NSColor(hex: s("accent")) ?? .controlAccentColor
+        t.tint = NSColor(hex: s("tint"))
+        t.background = NSColor(hex: s("background"))
+        t.fontName = s("font")
+        t.fontSize = n("font_size", 15)
+        t.mono = b("mono", false)
+        t.width = n("width", t.width)
+        t.maxRows = Int(n("max_rows", CGFloat(t.maxRows)))
+        if !s("density").isEmpty { t.density = s("density") }
+        let rowDefault: CGFloat = t.density == "dense" ? 30 : t.density == "compact" ? 38 : 46
+        t.rowHeight = n("row_height." + t.density, rowDefault)
+        t.iconSize = min(n("icon_size." + t.density, t.density == "dense" ? 22 : t.density == "compact" ? 28 : 34), t.rowHeight)
+        t.padding = n("padding", t.padding)
+        t.shadow = b("shadow", true)
+        t.position = s("position").isEmpty ? "top" : s("position")
+        t.screen = s("screen").isEmpty ? "mouse" : s("screen")
+        t.sections = b("sections", true)
+        t.scrollbar = s("scrollbar").isEmpty ? "overlay" : s("scrollbar")
+        t.footerHints = b("footer_hints", true)
+        t.previewLeft = s("preview_position") == "left"
+        t.previewWidth = max(0.3, min(0.75, n("preview_width", 56) / 100))
+        t.querySize = n("query_font_size", 21)
+        t.subtitleSize = n("subtitle_font_size", 13)
+        t.sectionSize = n("section_font_size", 11)
+        t.maxResults = max(1, min(500, all.int("launcher.max_results", 50)))
+        t.rememberFor = all.num("launcher.remember_for", 600)
+        t.selectOnShow = all.bool("launcher.select_on_show", false)
+        t.hoverSelect = all.bool("launcher.hover_select", true)
+        t.problems = all.bool("advanced.problems", true)
+        t.keyVim = all.bool("keys.vim", true)
+        t.keyNumbers = all.bool("keys.numbers", true)
+        for (name, builtin) in keyDefaults {
+            let chord = all.str("keys." + name)
+            guard !chord.isEmpty, chord != builtin else { continue }
+            t.keyAlias[chord] = builtin
+            t.keyShown[builtin] = chord
+        }
+        t.toastSecs = all.num("toast.duration", 2)
+        t.toastPosition = all.str("toast.position").isEmpty ? "bottom" : all.str("toast.position")
+        t.toastSize = CGFloat(all.num("toast.font_size", 14))
+        t.largeFont = all.str("largetype.font")
+        t.largeSize = CGFloat(all.num("largetype.size", 160))
+        t.largeSecs = all.num("largetype.duration", 0)
+        t.previewHighlight = all.bool("files.preview.highlight", true)
+        t.previewArchives = all.bool("files.preview.archives", true)
+        t.radius = n("corner_radius", 26)
+        t.selectionRadius = n("selection_radius", t.selectionRadius)
+        t.top = n("top", 0.22)
+        if !s("layout").isEmpty { t.layout = s("layout") }
+        t.icons = b("icons", true)
+        switch s("search_icon") {
+        case "none": t.searchIcon = ""
+        case "magnifying_glass": t.searchIcon = "symbol:magnifyingglass"
+        case "custom": t.searchIcon = searchIconSpec(s("search_icon_custom"))
+        default: break
+        }
+        t.subtitles = b("subtitles", true)
+        t.footer = b("footer", true)
+        t.motion = n("motion", 1)
+        t.animate = t.motion > 0
+        t.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        t.motionStyle = t.reduceMotion ? "subtle" : ["fluid", "snappy", "subtle"].contains(s("motion_style")) ? s("motion_style") : "fluid"
+        t.animateResults = b("animate_results", true)
+        t.glide = b("glide", true) && !t.reduceMotion
+        t.selection = s("selection").isEmpty ? "subtle" : s("selection")
+        t.custom = NSColor(hex: s("accent"))
+        if let c = NSColor(hex: s("text")) { t.text = c; t.faint = c.withAlphaComponent(0.45) }
+        if let c = NSColor(hex: s("text_secondary")) { t.dim = c }
+        if let c = NSColor(hex: s("separator")) { t.line = c; t.hair = c }
+        t.opacity = max(0, min(1, n("opacity", 0)))
+        t.badges = b("badges", true)
+        t.iconStyle = s("icon_style").isEmpty ? "plain" : s("icon_style")
+        t.highlight = b("highlight_matches", true)
+        let l = all
+        t.preview = l.str("launcher.preview").isEmpty ? "auto" : l.str("launcher.preview")
+        t.placeholder = l.str("launcher.placeholder").isEmpty ? "Search" : l.str("launcher.placeholder")
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency, t.material != "solid" { t.material = "solid" }
+        t.onAccent = NSColor(hex: s("selection_text")) ?? t.accentInk
+        return t
+    }
+
+    var iconStyle = "plain"
+
+    private static func lum(_ c: NSColor) -> CGFloat {
+        guard let c = c.usingColorSpace(.sRGB) else { return 0.2 }
+        func f(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * f(c.redComponent) + 0.7152 * f(c.greenComponent) + 0.0722 * f(c.blueComponent)
+    }
+
+    static func glassContentAppearance(over overlay: NSColor) -> NSAppearance? {
+        guard let overlay = overlay.usingColorSpace(.sRGB) else { return nil }
+        let fill = overlay.withAlphaComponent(1)
+        let alpha = overlay.alphaComponent
+        guard let darkest = NSColor.black.blended(withFraction: alpha, of: fill),
+              let lightest = NSColor.white.blended(withFraction: alpha, of: fill) else { return nil }
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if (lum(darkest) + 0.05) / 0.05 >= 4.5 {
+            return NSAppearance(named: highContrast ? .accessibilityHighContrastAqua : .aqua)
+        }
+        if 1.05 / (lum(lightest) + 0.05) >= 4.5 {
+            return NSAppearance(named: highContrast ? .accessibilityHighContrastDarkAqua : .darkAqua)
+        }
+        return nil
+    }
+
+    private var accentInk: NSColor {
+        let custom = custom
+        if let custom, custom.alphaComponent == 1 { return Self.accentPair(custom).1 }
+        let background = background
+        let opacity = material == "solid" ? 1 : opacity
+        return NSColor(name: nil) { appearance in
+            var ink = NSColor.white
+            appearance.performAsCurrentDrawingAppearance {
+                let window = NSColor.windowBackgroundColor
+                let surface = background.flatMap {
+                    window.blended(withFraction: $0.alphaComponent * opacity, of: $0.withAlphaComponent(1))
+                } ?? window
+                ink = Self.accentPair(custom, over: surface).1
+            }
+            return ink
+        }
+    }
+
+    static func accentPair(_ custom: NSColor?, over surface: NSColor = .windowBackgroundColor) -> (NSColor, NSColor) {
+        let color = custom ?? .selectedContentBackgroundColor
+        let alpha = color.alphaComponent
+        let fill = alpha == 1 ? color : surface.blended(withFraction: alpha, of: color.withAlphaComponent(1)) ?? color
+        let l = lum(fill)
+        return (color, 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 ? .white : .black)
+    }
+
+    var appearance: NSAppearance? {
+        switch scheme {
+        case "dark": return NSAppearance(named: .darkAqua)
+        case "light": return NSAppearance(named: .aqua)
+        default:
+            guard material == "solid", let bg = background?.usingColorSpace(.sRGB) else { return nil }
+            let lum = 0.2126 * bg.redComponent + 0.7152 * bg.greenComponent + 0.0722 * bg.blueComponent
+            return NSAppearance(named: lum < 0.5 ? .darkAqua : .aqua)
+        }
+    }
+
+    private static var fonts: [String: NSFont] = [:]
+
+    func font(_ size: CGFloat? = nil, _ weight: NSFont.Weight = .regular) -> NSFont {
+        let size = size ?? fontSize
+        let key = "\(fontName)|\(mono)|\(size)|\(weight.rawValue)"
+        if let f = Theme.fonts[key] { return f }
+        let f = makeFont(size, weight)
+        Theme.fonts[key] = f
+        return f
+    }
+
+    private func makeFont(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        if !fontName.isEmpty, let f = NSFont(name: fontName, size: size) {
+            return weight >= .semibold ? NSFontManager.shared.convert(f, toHaveTrait: .boldFontMask) : f
+        }
+        return mono ? .monospacedSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+    }
+
+    func color(_ token: String) -> NSColor {
+        switch token {
+        case "accent": return accent
+        case "text", "label": return text
+        case "dim", "secondary": return dim
+        case "faint", "tertiary": return faint
+        case "ghost", "quaternary": return text.withAlphaComponent(0.25)
+        case "line", "separator": return line
+        case "fill": return text.withAlphaComponent(0.08)
+        case "surface": return text.withAlphaComponent(0.05)
+        case "panel": return text.withAlphaComponent(0.04)
+        case "sel": return text.withAlphaComponent(0.09)
+        case "sep": return line
+        case "ok": return .systemGreen
+        case "warn": return .systemOrange
+        case "error": return .systemRed
+        case "bg", "background": return background ?? .windowBackgroundColor
+        case "red": return .systemRed
+        case "orange": return .systemOrange
+        case "yellow": return .systemYellow
+        case "green": return .systemGreen
+        case "mint": return .systemMint
+        case "teal": return .systemTeal
+        case "cyan": return .systemCyan
+        case "blue": return .systemBlue
+        case "indigo": return .systemIndigo
+        case "purple": return .systemPurple
+        case "pink": return .systemPink
+        case "brown": return .systemBrown
+        case "gray", "grey": return .systemGray
+        case "white": return .white
+        case "black": return .black
+        case "clear": return .clear
+        default: return NSColor(hex: token) ?? .labelColor
+        }
+    }
+}

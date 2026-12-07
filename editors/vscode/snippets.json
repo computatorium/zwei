@@ -1,0 +1,139 @@
+{
+  "Zwei command": {
+    "prefix": "zcommand",
+    "description": "A launcher command",
+    "body": [
+      "zwei.command {",
+      "  \"${1:Title}\",",
+      "  icon = \"symbol:${2:sparkles}\",",
+      "  run = function()",
+      "    $0",
+      "  end,",
+      "}"
+    ]
+  },
+  "Zwei source": {
+    "prefix": "zsource",
+    "description": "A dynamic source queried as you type",
+    "body": [
+      "{ name = \"${1:name}\", title = \"${2:Title}\", prefix = \"${3:x}\", icon = \"symbol:${4:magnifyingglass}\",",
+      "  query = function(text)",
+      "    return { { title = text, run = function() $0 end } }",
+      "  end },"
+    ]
+  },
+  "Zwei package": {
+    "prefix": "zpackage",
+    "description": "A package spec returned from init.lua",
+    "body": [
+      "---@type zwei.Package",
+      "return {",
+      "  name = \"${1:name}\",",
+      "  title = \"${2:Title}\",",
+      "  icon = \"symbol:${3:shippingbox}\",",
+      "  options = {",
+      "    { \"${4:greeting}\", \"${5:Hello}\", title = \"${6:Greeting}\" },",
+      "  },",
+      "  commands = {",
+      "    { \"${2:Title}: ${7:Do Something}\", run = function() $0 end },",
+      "  },",
+      "}"
+    ]
+  },
+  "Zwei option": {
+    "prefix": "zoption",
+    "description": "An option in a package's options list",
+    "body": [
+      "{ \"${1:key}\", ${2:false}, type = \"${3|bool,int,number,duration,string,text,enum,color,hotkey,list,map,app,sound,font,path|}\", title = \"${4:Title}\" },"
+    ]
+  },
+  "Zwei action": {
+    "prefix": "zaction",
+    "description": "An action offered for dragged or selected text, files, URLs or images",
+    "body": [
+      "{ \"${1:Title}\", accepts = { \"${2|text,files,url,image|}\" }, icon = \"symbol:${3:wand.and.stars}\",",
+      "  run = function(p)",
+      "    $0",
+      "  end },"
+    ]
+  },
+  "Zwei menu bar item": {
+    "prefix": "zbar",
+    "description": "A status item in the menu bar (package `bar` field)",
+    "body": [
+      "bar = {",
+      "  show = \"${1:pkg}.bar\",",
+      "  icon = \"symbol:${2:sparkles}\",",
+      "  every = ${3:60},",
+      "  state = function() return { title = ${4:\"…\"} } end,",
+      "  menu = { { \"${5:Do Something}\", run = function() $0 end } },",
+      "},"
+    ]
+  },
+  "Zwei ui view": {
+    "prefix": "zui",
+    "description": "A mini-app built from ui components",
+    "body": [
+      "local ui = zwei.ui",
+      "",
+      "---@class ${1:Panel}: zwei.View",
+      "local ${1:Panel} = { title = \"${2:Panel}\", size = { 360, 220 } }",
+      "",
+      "function ${1:Panel}:load() self.n = 0 end",
+      "",
+      "function ${1:Panel}:ui()",
+      "  return ui.col { pad = 20, gap = 12,",
+      "    ui.text { \"Count \" .. self.n, style = \"title\" },",
+      "    ui.button { \"Add\", style = \"glass\", on = function() self.n = self.n + 1 end },$0",
+      "  }",
+      "end",
+      "",
+      "zwei.command { \"${2:Panel}\", view = ${1:Panel} }"
+    ]
+  },
+  "Zwei mini-app": {
+    "prefix": "zapp",
+    "description": "A mini-app drawn with zwei.gfx",
+    "body": [
+      "local gfx = zwei.gfx",
+      "",
+      "---@class ${1:App}: zwei.View",
+      "local V = { title = \"${1:App}\", size = { 360, 240 }, live = true }",
+      "",
+      "function V:load() self.t = 0 end",
+      "function V:update(dt) self.t = self.t + dt end",
+      "",
+      "function V:draw(w, h)",
+      "  gfx.color(\"accent\")",
+      "  gfx.circle(\"fill\", w / 2, h / 2, 40 + 10 * math.sin(self.t * 3))$0",
+      "end",
+      "",
+      "zwei.command { \"${1:App}\", view = V }"
+    ]
+  },
+  "Zwei workflow": {
+    "prefix": "zflow",
+    "description": "A workflow file in ~/.config/zwei/flows",
+    "body": [
+      "local flow = require \"zwei.flow\"",
+      "local f = flow.new { name = \"${1:My Flow}\", icon = \"${2:bolt}\" }",
+      "",
+      "local go = f:hotkey { \"${3:cmd+alt+k}\" }",
+      "local text = f:clipboard {}",
+      "local out = f:toast { \"{input}\" }$0",
+      "",
+      "f:wire(go, text, out)",
+      "",
+      "return f"
+    ]
+  },
+  "Zwei task": {
+    "prefix": "zgo",
+    "description": "Run async code in a task",
+    "body": [
+      "zwei.go(function()",
+      "  $0",
+      "end)"
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+Options -Indexes -MultiViews
+ServerSignature Off
+RewriteEngine On
+RewriteRule ^ router.php [END]
+<IfModule php_module>
+    php_flag display_errors Off
+    php_flag display_startup_errors Off
+    php_flag enable_post_data_reading Off
+</IfModule>

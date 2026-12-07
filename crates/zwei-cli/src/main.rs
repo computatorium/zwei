@@ -1,0 +1,1256 @@
+use clap::{CommandFactory, Parser, Subcommand};
+use serde_json::{json, Value as JV};
+use std::io::{BufRead, IsTerminal, Read, Write};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use zwei_core::{ipc, packages, paths::Paths, runtime, Client, Core};
+
+mod install;
+mod mcp;
+
+#[derive(Parser)]
+#[command(
+    name = "zwei",
+    version,
+    about = "Control the Zwei launcher",
+    arg_required_else_help = true,
+    disable_help_subcommand = true
+)]
+struct Cli {
+    /// Print machine-readable JSON
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Show the launcher
+    Show {
+        query: Option<String>,
+        /// Open a named view (e.g. clipboard, emoji)
+        #[arg(short, long)]
+        view: Option<String>,
+    },
+    /// Hide the launcher
+    Hide,
+    /// Show or hide the launcher
+    Toggle,
+    /// Search without opening the launcher
+    Query {
+        text: String,
+        #[arg(short, long, default_value_t = 12)]
+        limit: usize,
+        /// Repeat the query N times and report timing
+        #[arg(long)]
+        bench: Option<u32>,
+    },
+    /// Run a command by name
+    Run { name: Vec<String> },
+    /// Evaluate Lua in the running app
+    Eval {
+        code: Option<String>,
+        #[arg(short, long)]
+        file: Option<PathBuf>,
+    },
+    /// Reload configuration and plugins
+    Reload,
+    /// Read and change settings
+    Config {
+        #[command(subcommand)]
+        cmd: Option<ConfigCmd>,
+    },
+    /// Manage packages
+    #[command(alias = "plugin")]
+    Pkg {
+        #[command(subcommand)]
+        cmd: Option<PkgCmd>,
+    },
+    /// Show or switch the theme
+    Theme { name: Option<String> },
+    /// Pick one line from stdin (dmenu mode)
+    Dmenu {
+        #[arg(short, long, default_value = "")]
+        prompt: String,
+    },
+    /// Editor support
+    Editor {
+        #[command(subcommand)]
+        cmd: EditorCmd,
+    },
+    /// Check installation, permissions and script errors
+    Doctor,
+    /// Show the log
+    Log {
+        #[arg(short, long)]
+        follow: bool,
+    },
+    /// Format, check, or run workflows. Checking executes the file's top-level Lua.
+    Flow {
+        #[arg(value_parser = ["fmt", "check", "run"])]
+        action: String,
+        files: Vec<PathBuf>,
+        /// Print instead of rewriting
+        #[arg(long)]
+        stdout: bool,
+        /// Input for `run`
+        #[arg(long)]
+        input: Option<String>,
+    },
+    /// Install the Zwei app
+    Install {
+        /// Use a locally built Zwei.app instead of downloading a release
+        #[arg(long)]
+        from_app: Option<PathBuf>,
+        /// Folder to install into (default: /Applications, else ~/Applications)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Do not open Zwei afterwards
+        #[arg(long)]
+        no_launch: bool,
+    },
+    /// Update Zwei and this command
+    Update {
+        /// Only report whether an update is available
+        #[arg(long)]
+        check: bool,
+        /// Install even if already up to date
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove Zwei and this command
+    Uninstall {
+        /// Also delete settings, packages and data
+        #[arg(long)]
+        purge: bool,
+        /// Do not ask for confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Start, stop or restart the app
+    App {
+        #[arg(value_parser = ["start", "stop", "restart", "status"])]
+        action: String,
+    },
+    /// Print versions
+    Version,
+    /// Generate shell completions
+    Completions { shell: clap_complete::Shell },
+    /// Serve the Model Context Protocol on stdio for AI agents
+    Mcp,
+    /// Open Zwei Help at a topic, or print it as Markdown when piped
+    Help {
+        /// A page (start, lua, api, cli…), page#section, or a question
+        topic: Vec<String>,
+        /// Print Markdown instead of opening the Help window
+        #[arg(short, long)]
+        print: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// List every setting with its value
+    List {
+        prefix: Option<String>,
+    },
+    Get {
+        key: String,
+    },
+    Set {
+        key: String,
+        value: String,
+    },
+    /// Flip an on/off setting
+    Toggle {
+        key: String,
+    },
+    /// Restore the default
+    Unset {
+        key: String,
+    },
+    /// Open init.lua in $EDITOR
+    Edit,
+    /// Print config locations
+    Path,
+    /// Print the settings schema
+    Schema,
+    /// Print the settings block as Lua
+    Lua,
+}
+
+#[derive(Subcommand)]
+enum PkgCmd {
+    List,
+    /// Install from user/repo, a git URL, or a local folder
+    #[command(alias = "install")]
+    Add {
+        source: String,
+    },
+    #[command(alias = "remove")]
+    Rm {
+        name: String,
+    },
+    Update {
+        name: Option<String>,
+    },
+    Enable {
+        name: String,
+    },
+    Disable {
+        name: String,
+    },
+    /// Scaffold a new package
+    New {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum EditorCmd {
+    /// Write type definitions, runtime source and a workspace .luarc.json
+    Setup { dir: Option<PathBuf> },
+    /// Install editor support, the Zwei skill and the MCP server: nvim, vscode, zed, claude, codex, cursor, pi, gemini, opencode or all
+    Install {
+        editor: String,
+        /// Print what would change without writing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Write a read-only copy of the builtin Lua runtime (default <data>/source)
+    Source { dir: Option<PathBuf> },
+}
+
+struct Ctx {
+    paths: Paths,
+    json: bool,
+    core: Option<std::rc::Rc<Core>>,
+}
+
+impl Ctx {
+    fn running(&self) -> bool {
+        std::os::unix::net::UnixStream::connect(&self.paths.socket).is_ok()
+    }
+
+    fn headless(&mut self) -> std::rc::Rc<Core> {
+        if self.core.is_none() {
+            let core = Core::new(None);
+            core.st.quiet.set(true);
+            core.boot();
+            self.core = Some(core);
+        }
+        self.core.clone().unwrap()
+    }
+
+    fn request(&self, method: &str, args: JV) -> Result<Option<JV>, String> {
+        ipc::request(
+            &self.paths,
+            method,
+            args,
+            Some(Duration::from_secs(10)),
+        )
+    }
+
+    fn rpc(&mut self, method: &str, args: JV) -> Result<JV, String> {
+        if let Some(v) = self.request(method, args.clone())? {
+            return Ok(v);
+        }
+        let core = self.headless();
+        core.call(Client::Remote, method, args)
+            .map(|o| o.into_json())
+    }
+
+    fn query(&mut self, args: JV) -> Result<JV, String> {
+        if let Some(v) = self.request("query", args.clone())? {
+            return Ok(v);
+        }
+        self.headless()
+            .query_wait(args, Duration::from_secs(1))
+            .map(|o| o.into_json())
+    }
+
+    fn app(&mut self, method: &str, args: JV) -> Result<JV, String> {
+        if !self.running() {
+            let app = install::app_path().ok_or("Zwei is not installed")?;
+            let status = std::process::Command::new("open")
+                .arg("-g")
+                .arg(&app)
+                .status()
+                .map_err(|e| format!("Could not open {}: {e}", app.display()))?;
+            if !status.success() {
+                return Err(format!("Could not open {}", app.display()));
+            }
+            let end = Instant::now() + Duration::from_secs(5);
+            while !self.running() {
+                if Instant::now() > end {
+                    return Err("Zwei is not running and could not be started".into());
+                }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+        ipc::request(&self.paths, method, args, None)?
+            .ok_or_else(|| "Zwei is not running".to_string())
+    }
+
+    fn print(&self, v: &JV) {
+        if self.json {
+            println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+        }
+    }
+}
+
+fn show(v: &JV) -> String {
+    match v {
+        JV::String(s) => s.clone(),
+        JV::Null => "nil".into(),
+        other => other.to_string(),
+    }
+}
+
+fn table(rows: &[Vec<String>]) {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..cols)
+        .map(|c| {
+            rows.iter()
+                .filter_map(|r| r.get(c))
+                .map(|s| s.chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    for r in rows {
+        let line: Vec<String> = r
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                if i + 1 == r.len() {
+                    s.clone()
+                } else {
+                    format!("{s:<w$}", w = widths[i])
+                }
+            })
+            .collect();
+        println!("{}", line.join("  ").trim_end());
+    }
+}
+
+fn config(ctx: &mut Ctx, cmd: ConfigCmd) -> Result<(), String> {
+    match cmd {
+        ConfigCmd::List { prefix } => {
+            let schema = ctx.rpc("config.schema", JV::Null)?;
+            if ctx.json {
+                ctx.print(&schema);
+                return Ok(());
+            }
+            let prefix = prefix.unwrap_or_default();
+            let mut rows = Vec::new();
+            for sec in schema["pages"].as_array().into_iter().flatten() {
+                for o in sec["options"].as_array().into_iter().flatten() {
+                    let key = o["key"].as_str().unwrap_or("");
+                    if !key.starts_with(&prefix) {
+                        continue;
+                    }
+                    let origin = o["origin"].as_str().unwrap_or("");
+                    let mark = if origin == "default" {
+                        String::new()
+                    } else {
+                        origin.to_string()
+                    };
+                    rows.push(vec![key.to_string(), show(&o["value"]), mark]);
+                }
+            }
+            table(&rows);
+        }
+        ConfigCmd::Get { key } => {
+            let o = ctx.rpc("config.get", json!({ "key": key }))?;
+            if ctx.json {
+                ctx.print(&o);
+            } else {
+                println!("{}", show(&o["value"]));
+            }
+        }
+        ConfigCmd::Set { key, value } => {
+            let v = serde_json::from_str::<JV>(&value).unwrap_or(JV::String(value));
+            let out = ctx.rpc("config.set", json!({ "key": key, "value": v }))?;
+            if ctx.json {
+                ctx.print(&out);
+            } else {
+                println!("{} = {}", key, show(&out["value"]));
+            }
+        }
+        ConfigCmd::Unset { key } => {
+            let out = ctx.rpc("config.unset", json!({ "key": key }))?;
+            if ctx.json {
+                ctx.print(&out);
+            } else {
+                println!("{} = {}", key, show(&out["value"]));
+            }
+        }
+        ConfigCmd::Edit => {
+            let p = &ctx.paths;
+            p.ensure();
+            runtime::materialize(p, "");
+            if !p.init_lua.exists() {
+                let _ = std::fs::write(
+                    &p.init_lua,
+                    runtime::file("zwei/template.lua")
+                        .unwrap_or_default()
+                        .as_bytes(),
+                );
+            }
+            let editor = std::env::var("VISUAL")
+                .or_else(|_| std::env::var("EDITOR"))
+                .unwrap_or_else(|_| "open".into());
+            let status = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("{editor} \"$1\""))
+                .arg("sh")
+                .arg(&p.init_lua)
+                .status()
+                .map_err(|e| e.to_string())?;
+            if status.success() && ctx.running() {
+                let _ = ipc::request(&ctx.paths, "reload", JV::Null, Some(Duration::from_secs(5)));
+            }
+        }
+        ConfigCmd::Path => {
+            let p = &ctx.paths;
+            let v = json!({
+                "config": p.config, "init": p.init_lua,
+                "data": p.data, "packages": p.plugins, "types": p.types, "log": p.log,
+            });
+            if ctx.json {
+                ctx.print(&v);
+            } else {
+                let rows: Vec<Vec<String>> = v
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(k, v)| vec![k.clone(), show(v)])
+                    .collect();
+                table(&rows);
+            }
+        }
+        ConfigCmd::Toggle { key } => {
+            let cur = ctx.rpc("config.get", json!({ "key": key }))?;
+            let Some(b) = cur["value"].as_bool() else {
+                return Err(format!("`{key}` is not an on/off setting"));
+            };
+            let out = ctx.rpc("config.set", json!({ "key": key, "value": !b }))?;
+            println!("{} = {}", key, show(&out["value"]));
+        }
+        ConfigCmd::Lua => {
+            let out = ctx.rpc("config.render", JV::Null)?;
+            print!("{}", out.as_str().unwrap_or(""));
+        }
+        ConfigCmd::Schema => {
+            let schema = ctx.rpc("config.schema", JV::Null)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&schema).unwrap_or_default()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn pkg(ctx: &mut Ctx, cmd: PkgCmd) -> Result<(), String> {
+    let live = ctx.running();
+    let reload = |ctx: &Ctx| {
+        if live {
+            let _ = ipc::request(&ctx.paths, "reload", JV::Null, Some(Duration::from_secs(5)));
+        }
+    };
+    match cmd {
+        PkgCmd::List => {
+            let list = ctx.rpc("packages", JV::Null)?;
+            if ctx.json {
+                ctx.print(&list);
+                return Ok(());
+            }
+            let rows: Vec<Vec<String>> = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    let state = if p["load_error"] == true {
+                        "unavailable"
+                    } else if p["enabled"] != true {
+                        "off"
+                    } else if p["reason"].is_string() {
+                        "unavailable"
+                    } else {
+                        "on"
+                    };
+                    vec![
+                        show(p.get("install_name").filter(|n| n.is_string()).unwrap_or(&p["name"])),
+                        state.to_string(),
+                        if p["plugin"] == true {
+                            "installed".into()
+                        } else {
+                            "builtin".into()
+                        },
+                        p["reason"]
+                            .as_str()
+                            .or(p["summary"].as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    ]
+                })
+                .collect();
+            table(&rows);
+        }
+        PkgCmd::Add { source } => {
+            let out = packages::install(&ctx.paths, &source)?;
+            reload(ctx);
+            if ctx.json {
+                ctx.print(&out);
+            } else {
+                println!("installed {} → {}", show(&out["name"]), show(&out["path"]));
+            }
+        }
+        PkgCmd::Rm { name } => {
+            let catalog = if packages::is_installed(&ctx.paths, &name)? {
+                JV::Null
+            } else {
+                ctx.rpc("packages", JV::Null)?
+            };
+            let id = packages::installed_alias(&catalog, &name).unwrap_or(&name);
+            let out = packages::remove(&ctx.paths, id)?;
+            reload(ctx);
+            if ctx.json {
+                ctx.print(&out);
+            } else {
+                println!("removed {name}");
+            }
+        }
+        PkgCmd::Update { name } => {
+            let out = packages::update(&ctx.paths, name.as_deref())?;
+            let rows = out.as_array().into_iter().flatten();
+            if rows.clone().any(|p| p["changed"] == true) {
+                reload(ctx);
+            }
+            if ctx.json {
+                ctx.print(&out);
+            }
+            let mut failed = false;
+            for p in rows {
+                if let Some(e) = p["error"].as_str() {
+                    failed = true;
+                    if !ctx.json {
+                        eprintln!("{} failed: {e}", show(&p["name"]));
+                    }
+                } else if !ctx.json && p["changed"] == true {
+                    println!(
+                        "{} {} → {}",
+                        show(&p["name"]),
+                        show(&p["from"]),
+                        show(&p["to"])
+                    );
+                } else if !ctx.json {
+                    println!("{} up to date", show(&p["name"]));
+                }
+            }
+            if failed {
+                return Err(String::new());
+            }
+        }
+        PkgCmd::Enable { name } => {
+            let out = ctx.rpc("packages.enable", json!({ "name": name }))?;
+            ctx.print(&out);
+        }
+        PkgCmd::Disable { name } => {
+            let out = ctx.rpc("packages.disable", json!({ "name": name }))?;
+            ctx.print(&out);
+        }
+        PkgCmd::New { name } => {
+            runtime::materialize(&ctx.paths, "");
+            let out = packages::scaffold(&ctx.paths, &name)?;
+            reload(ctx);
+            if ctx.json {
+                ctx.print(&out);
+            } else {
+                println!("{}", show(&out["path"]));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_tree(prefix: &str, dest: &std::path::Path, keep_existing: bool) -> Result<usize, String> {
+    let mut n = 0;
+    for (name, src) in runtime::EDITORS {
+        if let Some(rel) = name.strip_prefix(prefix) {
+            let target = dest.join(rel);
+            if keep_existing && target.symlink_metadata().is_ok() {
+                continue;
+            }
+            if let Some(d) = target.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&target, src).map_err(|e| format!("{}: {e}", target.display()))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+fn editor(ctx: &mut Ctx, cmd: EditorCmd) -> Result<(), String> {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    if !matches!(cmd, EditorCmd::Install { dry_run: true, .. }) {
+        let types = ctx
+            .rpc("types.options", JV::Null)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from));
+        runtime::materialize(&ctx.paths, types.as_deref().unwrap_or(""));
+    }
+    match cmd {
+        EditorCmd::Source { dir } => {
+            let dir = dir.unwrap_or_else(|| ctx.paths.data.join("source"));
+            mcp::source(&ctx.paths, &dir)?;
+            println!("{}", dir.display());
+        }
+        EditorCmd::Setup { dir } => {
+            let dir = dir.unwrap_or_else(|| ctx.paths.config.clone());
+            let source = ctx.paths.data.join("source");
+            mcp::source(&ctx.paths, &source)?;
+            let rc = runtime::editor_luarc(&ctx.paths, &dir)
+                .map_err(|e| format!("{}: {e}", dir.display()))?;
+            println!("types   {}", ctx.paths.types.display());
+            println!("source  {}", source.display());
+            println!("luarc   {}", rc.display());
+        }
+        EditorCmd::Install { editor, dry_run } => {
+            let all = ["nvim", "vscode", "zed", "claude", "codex", "cursor"];
+            let more = ["pi", "gemini", "opencode", "cursor-agent"];
+            let list: Vec<&str> = match editor.as_str() {
+                "all" => all.to_vec(),
+                "neovim" | "vim" => vec!["nvim"],
+                "code" => vec!["vscode"],
+                "cursor-agent" => vec!["cursor"],
+                e if all.contains(&e) || more.contains(&e) => vec![e],
+                other => {
+                    return Err(format!(
+                        "unknown target `{other}` ({}, {}, all)",
+                        all.join(", "),
+                        more.join(", ")
+                    ))
+                }
+            };
+            for e in list {
+                let tree = match e {
+                    "nvim" => Some(mcp::nvim_pack(&home)),
+                    "vscode" => Some(home.join(".vscode/extensions/zwei.zwei-lua-0.1.0")),
+                    "zed" => Some(ctx.paths.config.join(".zed")),
+                    _ => None,
+                };
+                if let Some(dest) = tree {
+                    if dry_run {
+                        println!("{e}: would copy editor files → {}", dest.display());
+                    } else {
+                        let n = copy_tree(&format!("{e}/"), &dest, e == "zed")?;
+                        println!("{e}: {n} files → {}", dest.display());
+                    }
+                }
+                for line in mcp::install(e, &home, dry_run)? {
+                    println!("{e}: {line}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn doctor(ctx: &mut Ctx) -> Result<(), String> {
+    let live = ctx.running();
+    let st = ctx.rpc("status", JV::Null)?;
+    if ctx.json {
+        ctx.print(&st);
+        return Ok(());
+    }
+    let mut rows = vec![
+        vec!["version".into(), show(&st["version"])],
+        vec![
+            "app".into(),
+            if live {
+                format!("running (pid {})", st["pid"])
+            } else {
+                "not running".into()
+            },
+        ],
+        vec![
+            "sources".into(),
+            format!("{} ({} items)", st["sources"], st["items"]),
+        ],
+        vec!["lua heap".into(), format!("{} KB", st["lua_kb"])],
+    ];
+    if let Some(h) = st["host"].as_object() {
+        for (k, v) in h {
+            rows.push(vec![k.replace('_', " "), show(v)]);
+        }
+    }
+    for (k, v) in st["paths"].as_object().into_iter().flatten() {
+        rows.push(vec![k.clone(), show(v)]);
+    }
+    table(&rows);
+    let errors = st["errors"].as_array().cloned().unwrap_or_default();
+    if errors.is_empty() {
+        println!("\nno script errors");
+    } else {
+        println!("\n{} script error(s):", errors.len());
+        for e in errors {
+            println!("  {}", show(&e));
+        }
+        return Err(String::new());
+    }
+    Ok(())
+}
+
+/// The CLI reference as Markdown, generated from the clap definitions.
+pub(crate) fn cli_markdown() -> String {
+    fn walk(c: &clap::Command, path: &str, out: &mut String) {
+        for s in c.get_subcommands().filter(|s| !s.is_hide_set()) {
+            let name = format!("{path} {}", s.get_name());
+            out.push_str(&format!("\n## {name}\n\n"));
+            if let Some(a) = s.get_long_about().or(s.get_about()) {
+                out.push_str(&format!("{a}.\n\n"));
+            }
+            if s.get_subcommands().next().is_some() {
+                walk(s, &name, out);
+                continue;
+            }
+            let args: Vec<&clap::Arg> = s
+                .get_arguments()
+                .filter(|a| !a.is_hide_set() && !a.is_global_set() && !["help", "version"].contains(&a.get_id().as_str()))
+                .collect();
+            let usage: Vec<String> = args
+                .iter()
+                .map(|a| {
+                    let v = a.get_value_names().and_then(|v| v.first()).map(|v| v.to_string())
+                        .unwrap_or_else(|| a.get_id().as_str().to_uppercase());
+                    let many = matches!(a.get_num_args(), Some(r) if r.max_values() > 1);
+                    let flag = !a.get_action().takes_values();
+                    let body = match (a.get_long(), a.get_short()) {
+                        (Some(l), _) if flag => format!("--{l}"),
+                        (Some(l), _) => format!("--{l} <{v}>"),
+                        (None, Some(s)) => format!("-{s}"),
+                        _ => format!("<{v}>{}", if many { "..." } else { "" }),
+                    };
+                    if a.is_required_set() { body } else { format!("[{body}]") }
+                })
+                .collect();
+            out.push_str(&format!("```sh\n{name} {}\n```\n\n", usage.join(" ")).replace(" \n", "\n"));
+            for a in args {
+                let mut head = String::new();
+                if let Some(s) = a.get_short() {
+                    head.push_str(&format!("-{s}"));
+                }
+                if let Some(l) = a.get_long() {
+                    if !head.is_empty() {
+                        head.push_str(", ");
+                    }
+                    head.push_str(&format!("--{l}"));
+                }
+                if head.is_empty() {
+                    head = a.get_id().as_str().to_uppercase();
+                }
+                let mut line = format!("- `{head}`");
+                if let Some(h) = a.get_help() {
+                    line.push_str(&format!(" — {h}"));
+                }
+                let pv: Vec<String> = a.get_possible_values().iter().filter(|p| !p.is_hide_set()).map(|p| p.get_name().to_string()).collect();
+                if !pv.is_empty() && pv.len() <= 12 {
+                    line.push_str(&format!(" One of: {}.", pv.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ")));
+                }
+                let dv: Vec<String> = a.get_default_values().iter().map(|d| d.to_string_lossy().into_owned()).collect();
+                if !dv.is_empty() && a.get_action().takes_values() {
+                    line.push_str(&format!(" Default: `{}`.", dv.join(" ")));
+                }
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+    }
+    let cmd = Cli::command();
+    let mut out = String::from(
+        "# CLI Reference\n\nEvery command accepts `--json` for machine-readable output. Commands talk to the running app; \
+         when it isn't running, most of them start a headless engine on the same files.\n",
+    );
+    walk(&cmd, "zwei", &mut out);
+    out
+}
+
+fn slug(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.to_ascii_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// The part of `md` under the heading whose slug is `anchor`.
+fn section(md: &str, anchor: &str) -> Option<String> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut level = 0;
+    let mut fenced = false;
+    for line in md.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        let hashes = line.chars().take_while(|c| *c == '#').count();
+        let head = !fenced && hashes > 0 && line[hashes..].starts_with(' ');
+        if level > 0 && head && hashes <= level {
+            break;
+        }
+        if level == 0 && head && slug(&line[hashes..]) == anchor {
+            level = hashes;
+        }
+        if level > 0 {
+            out.push(line);
+        }
+    }
+    (level > 0).then(|| out.join("\n"))
+}
+
+/// Call a `help.*` method, loading the help module when no package has.
+pub(crate) fn help_call(ctx: &mut Ctx, method: &str, args: JV) -> Result<JV, String> {
+    match ctx.rpc(method, args.clone()) {
+        Ok(v) if !v.is_null() || method == "help.page" => Ok(v),
+        _ => {
+            ctx.rpc("eval", json!({ "code": "require('zwei.help') and true" }))?;
+            ctx.rpc(method, args)
+        }
+    }
+}
+
+fn help(ctx: &mut Ctx, topic: &str, print: bool) -> Result<(), String> {
+    let print = print || ctx.json || !std::io::stdout().is_terminal();
+    if !print {
+        ctx.app("help.open", json!({ "topic": topic }))?;
+        return Ok(());
+    }
+    if topic.is_empty() {
+        let pages = help_call(ctx, "help.pages", JV::Null)?;
+        if ctx.json {
+            ctx.print(&pages);
+            return Ok(());
+        }
+        let rows: Vec<Vec<String>> = pages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| vec![show(&p["id"]), show(&p["title"]), p["summary"].as_str().unwrap_or("").to_string()])
+            .collect();
+        table(&rows);
+        return Ok(());
+    }
+    let r = help_call(ctx, "help.resolve", json!({ "topic": topic }))?;
+    let page = r["page"].as_str().ok_or_else(|| format!("no help for `{topic}`"))?.to_string();
+    let text = if page == "cli" {
+        cli_markdown()
+    } else {
+        help_call(ctx, "help.page", json!({ "id": page }))?["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    let text = match r["anchor"].as_str() {
+        Some(a) => section(&text, a).unwrap_or(text),
+        None => text,
+    };
+    if ctx.json {
+        ctx.print(&json!({ "page": page, "anchor": r["anchor"], "text": text }));
+    } else {
+        println!("{}", text.trim_end());
+    }
+    Ok(())
+}
+
+fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
+    match cmd {
+        Cmd::Show { query, view } => {
+            ctx.app("show", json!({ "query": query, "view": view }))?;
+        }
+        Cmd::Hide => {
+            ctx.app("hide", JV::Null)?;
+        }
+        Cmd::Toggle => {
+            ctx.app("toggle", JV::Null)?;
+        }
+        Cmd::Query { text, limit, bench } => {
+            if let Some(n) = bench {
+                let n = n.max(1);
+                let mut times: Vec<u64> = Vec::with_capacity(n as usize);
+                let mut last = JV::Null;
+                for _ in 0..n {
+                    last = ctx.rpc("query", json!({ "text": text, "limit": limit }))?;
+                    times.push(last["took_us"].as_u64().unwrap_or(0));
+                }
+                times.sort_unstable();
+                let pick = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
+                let v = json!({
+                    "runs": n, "scanned": last["scanned"], "matched": last["total"],
+                    "p50_us": pick(0.5), "p99_us": pick(0.99), "max_us": times[times.len() - 1],
+                });
+                if ctx.json {
+                    ctx.print(&v);
+                } else {
+                    println!(
+                        "{} runs over {} items: p50 {} µs, p99 {} µs, max {} µs",
+                        n, v["scanned"], v["p50_us"], v["p99_us"], v["max_us"]
+                    );
+                }
+                return Ok(());
+            }
+            let out = ctx.query(json!({ "text": text, "limit": limit }))?;
+            if ctx.json {
+                ctx.print(&out);
+            } else {
+                let rows: Vec<Vec<String>> = out["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|i| {
+                        vec![
+                            i["title"].as_str().unwrap_or("").to_string(),
+                            i["badge"].as_str().unwrap_or("").to_string(),
+                            i["disabled"]
+                                .as_str()
+                                .or(i["subtitle"].as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                        ]
+                    })
+                    .collect();
+                table(&rows);
+                eprintln!(
+                    "{} of {} in {} µs",
+                    rows.len(),
+                    out["total"],
+                    out["took_us"]
+                );
+            }
+        }
+        Cmd::Run { name } => {
+            let out = ctx.app("run", json!({ "name": name.join(" ") }))?;
+            ctx.print(&out);
+        }
+        Cmd::Eval { code, file } => {
+            let code = match (code, file) {
+                (Some(c), _) => c,
+                (None, Some(f)) => {
+                    std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?
+                }
+                (None, None) => {
+                    let mut s = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut s)
+                        .map_err(|e| e.to_string())?;
+                    s
+                }
+            };
+            let out = ctx.rpc("eval", json!({ "code": code }))?;
+            if ctx.json {
+                ctx.print(&out);
+            } else if !out.is_null() {
+                match &out {
+                    JV::String(s) => println!("{s}"),
+                    other => println!(
+                        "{}",
+                        serde_json::to_string_pretty(other).unwrap_or_default()
+                    ),
+                }
+            }
+        }
+        Cmd::Reload => {
+            if ctx.running() {
+                ipc::request(&ctx.paths, "reload", JV::Null, Some(Duration::from_secs(5)))?;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let st = ctx.rpc("status", JV::Null)?;
+            let errors = st["errors"].as_array().cloned().unwrap_or_default();
+            for e in &errors {
+                eprintln!("{}", show(e));
+            }
+            if !errors.is_empty() {
+                return Err(String::new());
+            }
+        }
+        Cmd::Config { cmd } => config(ctx, cmd.unwrap_or(ConfigCmd::List { prefix: None }))?,
+        Cmd::Pkg { cmd } => pkg(ctx, cmd.unwrap_or(PkgCmd::List))?,
+        Cmd::Theme { name } => match name {
+            Some(n) => config(
+                ctx,
+                ConfigCmd::Set {
+                    key: "appearance.theme".into(),
+                    value: n,
+                },
+            )?,
+            None => {
+                let o = ctx.rpc("config.get", json!({ "key": "appearance.theme" }))?;
+                let cur = o["value"].as_str().unwrap_or("");
+                for c in o["choices"].as_array().into_iter().flatten() {
+                    let c = c.as_str().unwrap_or("");
+                    println!("{} {c}", if c == cur { "●" } else { "○" });
+                }
+            }
+        },
+        Cmd::Dmenu { prompt } => {
+            if std::io::stdin().is_terminal() {
+                return Err("dmenu mode reads choices from stdin".into());
+            }
+            let items: Vec<String> = std::io::stdin()
+                .lock()
+                .lines()
+                .map_while(Result::ok)
+                .filter(|l| !l.is_empty())
+                .collect();
+            let out = ctx.app("pick", json!({ "items": items, "prompt": prompt }))?;
+            match out.as_str() {
+                Some(s) => println!("{s}"),
+                None => return Err(String::new()),
+            }
+        }
+        Cmd::Editor { cmd } => editor(ctx, cmd)?,
+        Cmd::Doctor => doctor(ctx)?,
+        Cmd::Log { follow } => {
+            let path = ctx.paths.log.clone();
+            let mut c = std::process::Command::new("tail");
+            c.args(["-n", "80"]);
+            if follow {
+                c.arg("-f");
+            }
+            c.arg(path).status().map_err(|e| e.to_string())?;
+        }
+        Cmd::Flow {
+            action,
+            files,
+            stdout,
+            input,
+        } => {
+            let mut bad = 0;
+            for f in &files {
+                let src =
+                    std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+                match action.as_str() {
+                    "fmt" => {
+                        let out = zwei_core::flow::formatted(&zwei_core::flow::parse(&src))
+                            .map_err(|err| format!("{}: {err}", f.display()))?;
+                        if stdout {
+                            print!("{out}");
+                        } else if out != src {
+                            std::fs::write(f, &out).map_err(|e| e.to_string())?;
+                            println!("formatted {}", f.display());
+                        }
+                    }
+                    "check" => {
+                        let canon = std::fs::canonicalize(f).map_err(|e| e.to_string())?;
+                        if let Ok(problems) = ctx.rpc("flow.check", json!({ "path": canon })) {
+                            for p in problems.as_array().into_iter().flatten() {
+                                bad += 1;
+                                println!("{}: {}", f.display(), p.as_str().unwrap_or_default());
+                            }
+                        }
+                        let g = zwei_core::flow::parse(&src);
+                        let nodes = g["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
+                        let wires = g["wires"].as_array().map(|a| a.len()).unwrap_or(0);
+                        let out = match zwei_core::flow::formatted(&g) {
+                            Ok(out) => out,
+                            Err(error) => {
+                                bad += 1;
+                                println!("{}: {error}", f.display());
+                                continue;
+                            }
+                        };
+                        if out != src {
+                            bad += 1;
+                            println!(
+                                "{}: needs formatting ({nodes} nodes, {wires} wires)",
+                                f.display()
+                            );
+                        } else {
+                            println!("{}: ok ({nodes} nodes, {wires} wires)", f.display());
+                        }
+                    }
+                    _ => {
+                        let path = std::fs::canonicalize(f).map_err(|e| e.to_string())?;
+                        ctx.rpc("flow.run", json!({ "path": path, "input": input }))?;
+                        if let Some(core) = ctx.core.clone() {
+                            let end = Instant::now() + Duration::from_secs(120);
+                            while Instant::now() < end
+                                && ctx.rpc("flow.busy", JV::Null)?.as_u64().unwrap_or(0) > 0
+                            {
+                                core.pump_for(Duration::from_millis(20));
+                            }
+                            if ctx.rpc("flow.busy", JV::Null)?.as_u64().unwrap_or(0) > 0 {
+                                return Err("Workflow is still running after 120 seconds".into());
+                            }
+                            if let Some(error) = ctx.rpc("flow.run_error", json!({ "path": path }))?.as_str() {
+                                return Err(error.to_owned());
+                            }
+                            let r = ctx.rpc("flow.result", json!({ "path": path }))?;
+                            if !r.is_null() {
+                                match &r {
+                                    JV::String(s) => println!("{s}"),
+                                    other => println!(
+                                        "{}",
+                                        serde_json::to_string_pretty(other).unwrap_or_default()
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if bad > 0 {
+                return Err(String::new());
+            }
+        }
+        Cmd::Install { from_app, dir, no_launch } => {
+            let out = if let Some(app) = &from_app {
+                install::install_local(&ctx.paths, app, dir, !no_launch)?
+            } else {
+                let rel = install::latest(&ctx.paths)?;
+                if rel.source_url().is_none() {
+                    eprintln!("Installing Zwei {}…", rel.version);
+                }
+                install::install(&ctx.paths, &rel, dir, !no_launch)?
+            };
+            if ctx.json {
+                ctx.print(&out)
+            } else {
+                println!("Zwei {} installed at {}", show(&out["version"]), show(&out["app"]));
+                if from_app.is_some() {
+                    if let Some(cli) = out["cli"].as_str() {
+                        println!("To uninstall, run '{}' uninstall", cli.replace('\'', "'\"'\"'"));
+                    }
+                }
+            }
+        }
+        Cmd::Update { check, force } => {
+            let rel = install::latest(&ctx.paths)?;
+            let current = zwei_core::VERSION;
+            let available = install::newer(&rel.version, current);
+            if check {
+                let v = json!({ "current": current, "latest": rel.version, "available": available, "notes": rel.notes, "brew": install::via_brew(), "source_url": rel.source_url() });
+                if ctx.json {
+                    ctx.print(&v)
+                } else if available && rel.source_url().is_some() {
+                    println!("Zwei {} is available to build from source (you have {current})", rel.version)
+                } else if available {
+                    println!("Zwei {} is available (you have {current})", rel.version)
+                } else {
+                    println!("Zwei {current} is up to date")
+                }
+                return Ok(());
+            }
+            if !available && !force {
+                println!("Zwei {current} is up to date");
+                return Ok(());
+            }
+            if rel.source_url().is_none() {
+                eprintln!("Updating Zwei {current} → {}…", rel.version);
+            }
+            let was = std::os::unix::net::UnixStream::connect(&ctx.paths.socket).is_ok();
+            let out = install::install(&ctx.paths, &rel, None, was)?;
+            if ctx.json {
+                ctx.print(&out)
+            } else {
+                println!("Updated to Zwei {}", rel.version)
+            }
+        }
+        Cmd::Uninstall { purge, yes } => {
+            if !yes && std::io::stdin().is_terminal() {
+                eprint!(
+                    "Remove Zwei{}? [y/N] ",
+                    if purge {
+                        " and all of its settings and data"
+                    } else {
+                        ""
+                    }
+                );
+                let mut line = String::new();
+                std::io::stdin()
+                    .read_line(&mut line)
+                    .map_err(|e| e.to_string())?;
+                if !line.trim().eq_ignore_ascii_case("y") {
+                    return Err(String::new());
+                }
+            }
+            let out = install::uninstall(&ctx.paths, purge)?;
+            if ctx.json {
+                ctx.print(&out)
+            } else {
+                for r in out["removed"].as_array().into_iter().flatten() {
+                    println!("removed {}", show(r));
+                }
+            }
+        }
+        Cmd::App { action } => match action.as_str() {
+            "start" => install::launch(&install::app_path().ok_or("Zwei is not installed")?),
+            "stop" => install::quit(&ctx.paths)?,
+            "restart" => {
+                install::quit(&ctx.paths)?;
+                install::launch(&install::app_path().ok_or("Zwei is not installed")?);
+            }
+            _ => {
+                let up = ctx.running();
+                let v = json!({ "running": up, "app": install::app_path(), "brew": install::via_brew() });
+                if ctx.json {
+                    ctx.print(&v)
+                } else {
+                    println!("{}", if up { "running" } else { "not running" });
+                    if let Some(p) = install::app_path() {
+                        println!("{}", p.display())
+                    }
+                }
+            }
+        },
+        Cmd::Version => {
+            let app = install::app_path()
+                .and_then(|p| {
+                    std::process::Command::new("defaults")
+                        .arg("read")
+                        .arg(p.join("Contents/Info"))
+                        .arg("CFBundleShortVersionString")
+                        .output()
+                        .ok()
+                })
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            if ctx.json {
+                ctx.print(&json!({ "cli": zwei_core::VERSION, "app": app }))
+            } else {
+                println!("zwei {}", zwei_core::VERSION);
+                if !app.is_empty() {
+                    println!("Zwei.app {app}")
+                }
+            }
+        }
+        Cmd::Mcp => mcp::serve(ctx.paths.clone())?,
+        Cmd::Help { topic, print } => help(ctx, &topic.join(" "), print)?,
+        Cmd::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "zwei", &mut std::io::stdout());
+        }
+    }
+    Ok(())
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let mut ctx = Ctx {
+        paths: Paths::discover(),
+        json: cli.json,
+        core: None,
+    };
+    if let Err(e) = run(&mut ctx, cli.cmd) {
+        if !e.is_empty() {
+            let _ = writeln!(std::io::stderr(), "zwei: {e}");
+        }
+        std::process::exit(1);
+    }
+}

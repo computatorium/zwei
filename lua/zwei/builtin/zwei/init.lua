@@ -1,0 +1,228 @@
+local N <const> = _zwei_native
+
+local bin
+local function cli()
+  if bin then return bin end
+  local bundle = N.host("app.bundle", {})
+  local helper = bundle and (bundle .. "/Contents/Helpers/zwei")
+  bin = helper and N.fs_exists(helper) and helper or N.which("zwei")
+  return bin
+end
+
+local function check(manual, install)
+  local bin = cli()
+  if not bin then
+    if manual then zwei.toast("Updates need the zwei command", { kind = "warn" }) end
+    return
+  end
+  local out = zwei.sh({ bin, "update", "--check", "--json" }, { timeout = 30 })
+  local info = out and zwei.json.decode(out)
+  if type(info) ~= "table" then
+    if manual then zwei.toast("Could not check for updates", { kind = "warn" }) end
+    return
+  end
+  if not info.available then
+    if manual then zwei.toast("Zwei " .. info.current .. " is up to date") end
+    return
+  end
+  local source = info.source_url
+  if type(source) == "string" and source ~= "" then
+    if install then return zwei.open(source) end
+    zwei.notify { title = "Zwei " .. info.latest .. " is available as source", body = "Open the release instructions to build it",
+                  click = function() zwei.open(source) end }
+    return
+  end
+  if install or (zwei.opt.updates.auto and not manual) then
+    zwei.proc.spawn({ bin, "update" }, { detach = true })
+    return
+  end
+  zwei.notify { title = "Zwei " .. info.latest .. " is available", body = "Run Update Zwei to install it",
+                click = function() zwei.proc.spawn({ bin, "update" }, { detach = true }) end }
+end
+
+local function packages()
+  local out = {}
+  for _, p in ipairs(require("zwei.pkg").list()) do
+    if p.name ~= "user" and p.name ~= "zwei" then
+      local name = p.install_name or p.name
+      local state = p.load_error and p.reason or (not p.enabled and "Off" or p.reason)
+      out[#out + 1] = {
+        title = p.title, subtitle = state or p.summary, icon = p.icon, id = "pkg." .. name,
+        badge = p.plugin and "Installed" or nil, mark = p.enabled and not p.reason and "on" or nil,
+        action = p.enabled and "Disable" or "Enable", keep_open = true,
+        run = function() zwei.call(p.enabled and "packages.disable" or "packages.enable", { name = name }) end,
+        actions = {
+          { "Settings", key = "cmd+,", icon = "symbol:gearshape", disabled = p.load_error and p.reason,
+            keep_open = true, run = function() zwei.settings.open(p.name) end },
+          { "Uninstall", icon = "symbol:trash", disabled = not p.plugin and "Builtin package",
+            run = function() zwei._rpc["pkg.remove"] { name = name } end },
+        },
+      }
+    end
+  end
+  return out
+end
+
+local function console(text)
+  if text == "" then return {} end
+  local f = load("return " .. text, "=console", "t") or load(text, "=console", "t")
+  if not f then return { { title = "Incomplete expression", icon = "symbol:ellipsis", subtitle = text } } end
+  local ok, v = pcall(f)
+  local shown = ok and zwei.inspect(v, 3) or tostring(v)
+  return { { title = zwei.str.truncate(shown:gsub("%s+", " "), 160), subtitle = ok and type(v) or "error",
+             icon = ok and "symbol:chevron.left.forwardslash.chevron.right" or "symbol:exclamationmark.triangle",
+             text = shown, preview = { text = shown, mono = true }, action = "Copy",
+             run = function() zwei.clip.set(shown) end } }
+end
+
+local function themes()
+  local out = {}
+  local cur = zwei.opt.appearance.theme
+  local schema = N.opt_schema()
+  for _, page in ipairs(schema.pages) do
+    for _, o in ipairs(page.options) do
+      if o.key == "appearance.theme" then
+        for _, name in ipairs(o.choices) do
+          out[#out + 1] = { title = zwei.str.title(name), icon = "symbol:" .. (name == cur and "checkmark.circle.fill" or "paintpalette"),
+                            keep_open = true, run = function() zwei.option.set("appearance.theme", name) end }
+        end
+      end
+    end
+  end
+  return out
+end
+
+local Problems = { title = "Problems", icon = "symbol:exclamationmark.triangle", size = { w = 660 } }
+
+local function current_problems(load)
+  local list = N.problems()
+  for _, collision in ipairs(N.alias_conflicts(load)) do
+    list[#list + 1] = "Alias conflict: “" .. collision.alias .. "” belongs to " .. table.concat(collision.owners, ", ")
+  end
+  return list
+end
+
+function Problems:ui()
+  local ui = zwei.ui
+  local list = current_problems()
+  local body = { gap = 8 }
+  if #list == 0 then
+    return ui.row { align = "center", gap = 12, pad = 6,
+      ui.icon { "symbol:checkmark.seal", size = 26, color = "green" },
+      ui.col { gap = 3, ui.text { "No Problems", style = "headline" },
+        ui.text { "Your config, packages and workflows loaded cleanly.", color = "dim" } } }
+  end
+  for _, e in ipairs(list) do
+    local origin, msg = e:match("^([^:]+): (.*)$")
+    msg = msg or e
+    local head, rest = msg:match("^([^\n]*)\n?(.*)$")
+    local file, line = msg:match("([%w_/%.%-]+%.lua):(%d+):")
+    body[#body + 1] = ui.card { gap = 6, pad = 12, align = "fill",
+      ui.row { gap = 10, align = "center",
+        ui.icon { "symbol:exclamationmark.triangle.fill", size = 18, color = "orange" },
+        ui.text { origin or "Error", style = "headline" },
+        ui.spacer { grow = true },
+        ui.button { "Copy", icon = "symbol:doc.on.doc", style = "plain", on = function() zwei.clip.set(e) end },
+        file and ui.button { "Open", icon = "symbol:arrow.up.forward.square", style = "plain",
+                             on = function() zwei.edit(file, tonumber(line)) end } or nil },
+      ui.text { head, lines = 0, selectable = true },
+      rest ~= "" and ui.text { rest, style = "mono", color = "dim", lines = 0, selectable = true } or nil }
+  end
+  return ui.scroll(body)
+end
+
+local function problems()
+  local out = {}
+  for _, e in ipairs(current_problems()) do
+    local origin, msg = e:match("^([^:]+): (.*)$")
+    local file, line = (msg or e):match("([%w_/%.%-]+%.lua):(%d+):")
+    out[#out + 1] = { title = (msg or e):match("^[^\n]*"), subtitle = origin, icon = "symbol:exclamationmark.triangle.fill",
+                      text = e, preview = { text = e, mono = true },
+                      action = file and "Open in Editor" or "Copy",
+                      run = function()
+                        if file then zwei.edit(file, tonumber(line)) else zwei.clip.set(e) end
+                      end }
+  end
+  return out
+end
+
+return {
+  name = "zwei", title = "Zwei", icon = "symbol:command.square", order = 0,
+  sources = {
+    { name = "console", title = "Lua", prefix = "=", root = true, query = console, frecency = false },
+  },
+  commands = {
+    { "Selection Actions", icon = "symbol:wand.and.stars", keywords = { "universal", "selected text", "selected files" },
+      needs = "host", keep_open = true, run = function()
+        local p = zwei.selection()
+        if p then zwei.drag.open(p) else zwei.toast("No text or files selected") end
+      end },
+    { "Clipboard Actions", icon = "symbol:wand.and.stars", keywords = { "universal", "pasteboard" },
+      needs = "host", keep_open = true, run = function()
+        local text, files, url = zwei.clip.get(), zwei.clip.files(), zwei.clip.get("url")
+        if (not text or text == "") and (not files or #files == 0) and not url then
+          local image = zwei.clip.image()
+          if image then zwei.drag.open { image = image } else zwei.toast("The clipboard is empty") end
+          return
+        end
+        zwei.drag.open { text = text, files = files, url = url }
+      end },
+    { "Settings", icon = "symbol:gearshape", keywords = { "preferences", "config" },
+      keep_open = true, run = function() zwei.settings.open() end },
+    { "Edit Config", icon = "symbol:doc.text", keywords = { "init.lua", "config", "lua" }, run = function() zwei.edit(N.paths.init) end },
+    { "Reset Learned Ranking", icon = "symbol:arrow.counterclockwise", keywords = { "clear search history", "usage", "suggestions", "frecency" },
+      keep_open = true, run = function()
+        if not zwei.confirm("Clear learned ranking and recent usage?", { ok = "Reset Ranking", danger = true }) then return end
+        local ok, err = pcall(N.frecency_reset)
+        if ok then
+          zwei.toast("Learned ranking cleared")
+        else
+          N.report("Reset Learned Ranking", tostring(err))
+          zwei.toast("Could not clear learned ranking", { kind = "error" })
+        end
+      end },
+    { "Reload Config", icon = "symbol:arrow.clockwise", keywords = { "refresh", "restart" }, run = function() zwei.reload() end },
+    { "Packages", icon = "symbol:shippingbox", keywords = { "plugins", "extensions" },
+      run = function()
+        zwei.push { title = "Packages", placeholder = "Search packages", items = packages,
+                    empty = { icon = "shippingbox", title = "No Packages" } }
+      end },
+    { "Install Package", icon = "symbol:arrow.down.circle", keywords = { "plugin", "add" }, run = function()
+      local src = zwei.ask("Package", { placeholder = "user/repo, git URL or folder" })
+      if src and src ~= "" then
+        zwei.toast("Installing " .. src)
+        zwei._rpc["pkg.install"] { source = src }
+      end
+    end },
+    { "Themes", icon = "symbol:paintpalette", keywords = { "appearance", "look" },
+      run = function() zwei.push { title = "Themes", items = themes } end },
+    { "Problems", icon = "symbol:exclamationmark.triangle", keywords = { "errors", "log" },
+      state = function() local n = #current_problems(false) return n > 0 and (n .. " problem" .. (n == 1 and "" or "s")) or nil end,
+      run = function() zwei.push(Problems) end },
+    { "Open Log", icon = "symbol:list.bullet.rectangle", run = function() zwei.edit(N.paths.log) end },
+    { "Check for Updates", icon = "symbol:arrow.down.circle", keywords = { "upgrade", "version" },
+      run = function() check(true) end },
+    { "Update Zwei", icon = "symbol:arrow.triangle.2.circlepath", keywords = { "upgrade" },
+      run = function() check(true, true) end },
+    { "Quit Zwei", icon = "symbol:power", run = function() N.host("app.terminate", {}) end },
+  },
+  options = {
+    { "check", true, key = "updates.check", title = "Check for Updates Automatically", group = "Updates" },
+    { "auto", false, key = "updates.auto", title = "Install Updates Automatically", group = "Updates" },
+    { "feed", "", key = "updates.feed", title = "Update Feed", group = "Source" },
+  },
+  setup = function()
+    if zwei.headless then return end
+    local file = N.paths.data .. "/update-url"
+    local function sync()
+      local url = zwei.str.trim(zwei.opt.updates.feed or "")
+      if url ~= "" then N.fs_write(file, url .. "\n") end
+    end
+    sync()
+    zwei.option.watch("updates.feed", function()
+      if zwei.str.trim(zwei.opt.updates.feed or "") == "" then N.fs_remove(file) else sync() end
+    end)
+    zwei.timer.every(6 * 3600, function() if zwei.opt.updates.check then check(false) end end)
+    zwei.timer.after(30, function() if zwei.opt.updates.check then check(false) end end)
+  end,
+}
