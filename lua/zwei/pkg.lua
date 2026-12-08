@@ -53,6 +53,11 @@ local function gate(pkg, needs)
   return zwei.has.all(needs)
 end
 
+function M._action_gate(a)
+  local pkg = packages[a.pkg]
+  return gate(pkg or {}, a.needs)
+end
+
 local function block(item, reason, fix)
   item.disabled = reason
   if fix then
@@ -60,6 +65,7 @@ local function block(item, reason, fix)
   end
   return item
 end
+M._block = block
 
 local function check_command(e)
   local ok, reason, fix = gate(e.pkg, e.spec.needs)
@@ -312,7 +318,20 @@ function M.list()
   return out
 end
 
+-- Command ids from earlier releases, so saved hotkeys, aliases and links keep working.
+local RENAMED <const> = {
+  ["chrome.chrome_search_tabs"] = "kits.search_tabs",
+  ["chrome.chrome_search_history"] = "browsers.search_browser_history",
+  ["chrome.chrome_search_bookmarks"] = "browsers.search_bookmarks",
+  ["chrome.chrome_switch_profile"] = "browsers.switch_browser_profile",
+  ["chrome.chrome_new_incognito_window"] = "browsers.new_private_window",
+  ["chrome.chrome_copy_url"] = "browsers.copy_tab_url",
+  ["chrome.chrome_copy_as_markdown_link"] = "browsers.copy_tab_as_markdown_link",
+  ["chrome.chrome_open_current_tab_in_safari"] = "browsers.open_tab_in_another_browser",
+}
+
 local function find(name)
+  name = RENAMED[name] or name
   local hit = commands[name]
   if hit then return hit end
   local want = name:lower()
@@ -330,19 +349,39 @@ local function find(name)
   end
 end
 
-function M.run(name, args)
-  local e = find(name)
-  if not e then return require("zwei.flow.commands").run(name, args) end
+local function invoke(e, show, ...)
   if not check_command(e) then return false, e.item.disabled end
-  task.go(e.item.run, e.item, args)
+  local run = e.item.run
+  if type(run) ~= "function" then
+    local drill = e.item.drill
+    if type(drill) ~= "function" then return false, "No action for " .. e.item.title end
+    run = function(...)
+      local id = N.view_id()
+      drill(...)
+      if show and N.view_id() ~= id and not zwei.visible() then zwei.show() end
+    end
+  end
+  task.go(run, e.item, ...)
   return true
+end
+
+--- The command's title and a function that runs it, or nil and why not.
+function M.lookup(name, args)
+  local e = find(name)
+  if not e then return require("zwei.flow.commands").lookup(name, args) end
+  return e.item.title, function() return invoke(e, true, args) end
+end
+
+function M.run(name, args)
+  local title, run = M.lookup(name, args)
+  if not title then return false, run end
+  return run()
 end
 
 function M.open(name)
   local e = find(name)
-  if not e or not check_command(e) then return false end
-  task.go(e.item.run, e.item)
-  return true
+  if not e then return false end
+  return invoke(e, false)
 end
 
 function M.commands() return commands end

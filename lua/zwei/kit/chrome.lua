@@ -1,4 +1,5 @@
 return require("zwei.kit.browser").chromium {
-  name = "chrome", title = "Google Chrome", id = "com.google.Chrome", dir = "Google/Chrome",
-  url = "https://www.google.com/chrome/",
+  name = "chrome", title = "Google Chrome", url = "https://www.google.com/chrome/",
+  apps = { { "com.google.Chrome", "Google/Chrome" }, { "com.google.Chrome.beta", "Google/Chrome Beta" },
+           { "com.google.Chrome.dev", "Google/Chrome Dev" }, { "com.google.Chrome.canary", "Google/Chrome Canary" } },
 }

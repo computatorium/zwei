@@ -364,11 +364,17 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         st.frame = NSRect(origin: .zero, size: size)
         let vc = NSViewController()
         vc.view = st
+        let t = Theme.current
+        if t.material == "solid", let bg = t.background {
+            st.wantsLayer = true
+            st.layer?.backgroundColor = bg.withAlphaComponent(1).cgColor
+        }
         let p = NSPopover()
+        p.appearance = t.appearance
         p.contentViewController = vc
         p.contentSize = size
         p.behavior = .transient
-        p.animates = true
+        p.animates = Motion.on && !t.reduceMotion
         p.delegate = self
         st.onClose = { [weak p] in p?.performClose(nil) }
         popover = p

@@ -13,8 +13,8 @@ use crate::conv::{bool_field, num_field, str_field};
 use crate::state::{Client, State, Timer};
 use mlua::{Function, Lua, RegistryKey, Table, Value as LV};
 use nucleo_matcher::Utf32String;
-use std::time::Instant;
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 #[derive(Default)]
 pub struct Item {
@@ -31,8 +31,12 @@ pub struct Item {
 pub(crate) fn alias_key(text: &str) -> String {
     let mut key = String::with_capacity(text.len());
     for word in text.split_whitespace() {
-        if !key.is_empty() { key.push(' '); }
-        for c in word.chars() { key.extend(c.to_lowercase()); }
+        if !key.is_empty() {
+            key.push(' ');
+        }
+        for c in word.chars() {
+            key.extend(c.to_lowercase());
+        }
     }
     key
 }
@@ -264,7 +268,9 @@ fn invalidate(st: &State, name: Option<&str>, refresh_items: bool) {
         .filter(|s| name.is_none_or(|n| n == s.name))
         .filter_map(|s| {
             s.dirty |= refresh_items;
-            if s.dynamic.iter().all(|d| d.request == 0) { return None }
+            if s.dynamic.iter().all(|d| d.request == 0) {
+                return None;
+            }
             s.dynamic = Default::default();
             Some(s.uid)
         })

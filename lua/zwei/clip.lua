@@ -9,7 +9,7 @@ end
 
 function M.set(value, o)
   if zwei.headless and type(value) == "table" and value.image then
-    local s = string.format("set the clipboard to (read (POSIX file %q) as «class PNGf»)", N.expand(value.image))
+    local s = "set the clipboard to (read (POSIX file " .. zwei.str.applescript(N.expand(value.image)) .. ") as «class PNGf»)"
     return N.proc_run_sync({ "osascript", "-e", s }, {}).ok
   end
   if zwei.headless then

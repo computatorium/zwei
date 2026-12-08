@@ -141,7 +141,11 @@ impl Buf<'_> {
     }
     fn f(&mut self, v: f64) -> &mut Self {
         // NaN/inf reach Swift as Int(_:) traps and invalid geometry.
-        let v = if v.is_finite() { v.clamp(-1e7, 1e7) } else { 0.0 };
+        let v = if v.is_finite() {
+            v.clamp(-1e7, 1e7)
+        } else {
+            0.0
+        };
         self.0.extend_from_slice(&(v as f32).to_le_bytes());
         self
     }

@@ -15,10 +15,12 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
         };
         if kind.is_dir() {
             walk(&p, root, out);
-        } else if kind.is_file() && matches!(
-            p.extension().and_then(|e| e.to_str()),
-            Some("lua" | "json" | "md" | "js")
-        ) {
+        } else if kind.is_file()
+            && matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("lua" | "json" | "md" | "js")
+            )
+        {
             let rel = p
                 .strip_prefix(root)
                 .unwrap()
@@ -50,7 +52,12 @@ fn compile(files: &[(String, String)], out: &Path, code: &mut String) {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, f.dump(false)).unwrap();
-        writeln!(code, "    ({rel:?}, include_bytes!({:?})),", path.display().to_string()).unwrap();
+        writeln!(
+            code,
+            "    ({rel:?}, include_bytes!({:?})),",
+            path.display().to_string()
+        )
+        .unwrap();
     }
     writeln!(code, "];").unwrap();
 }

@@ -1,43 +1,57 @@
 local N <const> = _zwei_native
 
-local bin
-local function cli()
-  if bin then return bin end
-  local bundle = N.host("app.bundle", {})
-  local helper = bundle and (bundle .. "/Contents/Helpers/zwei")
-  bin = helper and N.fs_exists(helper) and helper or N.which("zwei")
-  return bin
+local INTERVAL <const> = 6 * 3600
+
+-- Shows why the last update failed, as `zwei update --report` left it.
+local function report()
+  local note = N.paths.data .. "/update-error"
+  local why = N.fs_read(note)
+  if not why then return false end
+  N.fs_remove(note)
+  zwei.notify { title = "Zwei could not update", body = zwei.str.trim(why) }
+  return true
 end
 
 local function check(manual, install)
-  local bin = cli()
+  local bin = zwei.sys.cli()
   if not bin then
     if manual then zwei.toast("Updates need the zwei command", { kind = "warn" }) end
     return
   end
+  local seen = zwei.store("zwei.updates")
+  if not manual and os.time() - (seen.checked or 0) < INTERVAL - 600 then return end
   local out = zwei.sh({ bin, "update", "--check", "--json" }, { timeout = 30 })
   local info = out and zwei.json.decode(out)
   if type(info) ~= "table" then
     if manual then zwei.toast("Could not check for updates", { kind = "warn" }) end
     return
   end
+  if not manual then seen.checked = os.time() end
   if not info.available then
     if manual then zwei.toast("Zwei " .. info.current .. " is up to date") end
     return
   end
-  local source = info.source_url
-  if type(source) == "string" and source ~= "" then
-    if install then return zwei.open(source) end
-    zwei.notify { title = "Zwei " .. info.latest .. " is available as source", body = "Open the release instructions to build it",
-                  click = function() zwei.open(source) end }
-    return
+  local auto <const> = not manual and zwei.opt.updates.auto and not info.unavailable
+  -- Tell about a version once; an automatic install that fails tries again at the next check.
+  if not manual and not install and not auto then
+    if seen.notified == info.latest then return end
+    seen.notified = info.latest
   end
-  if install or (zwei.opt.updates.auto and not manual) then
-    zwei.proc.spawn({ bin, "update" }, { detach = true })
-    return
+  if type(info.unavailable) == "string" then
+    return zwei.notify { title = "Zwei " .. info.latest .. " is available", body = info.unavailable }
   end
-  zwei.notify { title = "Zwei " .. info.latest .. " is available", body = "Run Update Zwei to install it",
-                click = function() zwei.proc.spawn({ bin, "update" }, { detach = true }) end }
+  local built = type(info.source_url) == "string" and info.source_url ~= ""
+  local function update()
+    -- Detached, so it outlives the quit that installing needs; a failure after that is reported by the next launch.
+    zwei.proc.spawn({ bin, "update", "--report" }, { detach = true, on_exit = function(code)
+      if code ~= 0 and not report() then zwei.notify { title = "Zwei could not update", body = "Run zwei update in Terminal to see why." } end
+    end })
+    if built then
+      zwei.notify { title = "Updating Zwei to " .. info.latest, body = "Building takes a few minutes. Zwei restarts when it's done." }
+    end
+  end
+  if install or auto then return update() end
+  zwei.notify { title = "Zwei " .. info.latest .. " is available", body = "Click to update", click = update }
 end
 
 local function packages()
@@ -216,13 +230,13 @@ return {
     local file = N.paths.data .. "/update-url"
     local function sync()
       local url = zwei.str.trim(zwei.opt.updates.feed or "")
-      if url ~= "" then N.fs_write(file, url .. "\n") end
+      if url ~= "" then N.fs_write(file, url .. "\n") elseif N.fs_exists(file) then N.fs_remove(file) end
     end
     sync()
-    zwei.option.watch("updates.feed", function()
-      if zwei.str.trim(zwei.opt.updates.feed or "") == "" then N.fs_remove(file) else sync() end
-    end)
-    zwei.timer.every(6 * 3600, function() if zwei.opt.updates.check then check(false) end end)
-    zwei.timer.after(30, function() if zwei.opt.updates.check then check(false) end end)
+    zwei.option.watch("updates.feed", sync)
+    report()
+    local function auto() if zwei.opt.updates.check then check(false) end end
+    zwei.timer.every(INTERVAL, auto)
+    zwei.timer.after(30, auto)
   end,
 }

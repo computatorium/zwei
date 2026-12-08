@@ -6,8 +6,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::io::{Read, Write};
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
@@ -208,6 +207,21 @@ impl Tree {
         &self.names[e.name as usize..e.name as usize + e.len() as usize]
     }
 
+    fn has_named_ancestor(&self, mut i: u32, names: &std::collections::HashSet<&str>) -> bool {
+        while i != NONE {
+            let e = &self.entries[i as usize];
+            let name = self.name(e);
+            if e.parent == NONE {
+                return name.rsplit('/').any(|part| names.contains(part));
+            }
+            if names.contains(name) {
+                return true;
+            }
+            i = e.parent;
+        }
+        false
+    }
+
     fn path(&self, mut i: u32) -> String {
         let mut parts = Vec::new();
         while i != NONE {
@@ -231,18 +245,16 @@ struct Rules {
     paths: Vec<PathBuf>,
     hidden: bool,
     depth: u8,
+    limit: usize,
 }
 
 impl Rules {
     fn new(opts: &Options) -> Rules {
-        let home = std::env::var("HOME").unwrap_or_default();
         let mut names = std::collections::HashSet::new();
         let mut paths = Vec::new();
         for s in &opts.skip {
-            if let Some(rest) = s.strip_prefix("~/") {
-                paths.push(Path::new(&home).join(rest));
-            } else if s.starts_with('/') {
-                paths.push(PathBuf::from(s));
+            if s == "~" || s.starts_with("~/") || s.starts_with('/') {
+                paths.push(crate::paths::expand(s));
             } else {
                 names.insert(s.clone());
             }
@@ -252,6 +264,7 @@ impl Rules {
             paths,
             hidden: opts.hidden,
             depth: opts.depth,
+            limit: opts.limit,
         }
     }
 
@@ -262,12 +275,67 @@ impl Rules {
     fn skip_path(&self, path: &Path) -> bool {
         self.paths.iter().any(|p| path.starts_with(p))
     }
+}
 
-    fn allows(&self, path: &str) -> bool {
-        !self.skip_path(Path::new(path))
-            && !path
-                .split('/')
-                .any(|seg| !seg.is_empty() && self.skip_name(seg))
+pub(crate) fn bundle(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        [
+            "app",
+            "bundle",
+            "framework",
+            "photoslibrary",
+            "xcodeproj",
+            "pkg",
+        ]
+        .iter()
+        .any(|b| ext.eq_ignore_ascii_case(b))
+    })
+}
+
+/// Folder filter for `folder/needle` queries, lowercase with a trailing `/`.
+enum Scope {
+    Absolute(String),
+    Relative(String),
+}
+
+impl Scope {
+    fn split(query: &str) -> Option<(Option<Self>, &str)> {
+        let Some((folder, needle)) = query.rsplit_once('/') else {
+            return Some((None, query));
+        };
+        let mut dir = PathBuf::new();
+        for part in Path::new(folder).components() {
+            match part {
+                Component::ParentDir => return None,
+                Component::Normal(name) => dir.push(name),
+                _ => {}
+            }
+        }
+        let abs = |p: PathBuf| {
+            let s = p.to_string_lossy().to_lowercase();
+            Self::Absolute(format!("{}/", s.trim_end_matches('/')))
+        };
+        let scope = if folder.is_empty() || folder.starts_with('/') {
+            Some(abs(Path::new("/").join(dir)))
+        } else if folder == "~" || folder.starts_with("~/") {
+            Some(abs(crate::paths::expand(&dir.to_string_lossy())))
+        } else if dir.as_os_str().is_empty() {
+            None
+        } else {
+            Some(Self::Relative(format!(
+                "/{}/",
+                dir.to_string_lossy().to_lowercase()
+            )))
+        };
+        Some((scope, needle))
+    }
+
+    fn matches(&self, parent: &str) -> bool {
+        let p = format!("{}/", parent.to_lowercase());
+        match self {
+            Self::Absolute(dir) => p.starts_with(dir),
+            Self::Relative(scope) => p.contains(scope),
+        }
     }
 }
 
@@ -325,9 +393,9 @@ fn read(
     ids: &AtomicU32,
     more: &mut Vec<(PathBuf, u32, u8)>,
     found: &AtomicUsize,
-    limit: usize,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Chunk {
+    let limit = rules.limit;
     let mut c = Chunk::default();
     let Ok(rd) = std::fs::read_dir(dir) else {
         return c;
@@ -349,15 +417,8 @@ fn read(
             break;
         }
         let is_dir = ft.is_dir();
-        let bundle = is_dir
-            && (name.ends_with(".app")
-                || name.ends_with(".bundle")
-                || name.ends_with(".framework")
-                || name.ends_with(".photoslibrary")
-                || name.ends_with(".xcodeproj")
-                || name.ends_with(".pkg"));
         let mut sub = NONE;
-        if is_dir && !bundle && depth < rules.depth {
+        if is_dir && !bundle(name) && depth < rules.depth {
             sub = ids.fetch_add(1, Ordering::Relaxed);
             more.push((e.path(), sub, depth + 1));
         }
@@ -423,8 +484,7 @@ fn scan(opts: &Options, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
                         let mut more = Vec::new();
                         let halt = found.load(Ordering::Relaxed) >= opts.limit || stop();
                         if !halt {
-                            let c =
-                                read(rules, &dir, depth, ids, &mut more, found, opts.limit, stop);
+                            let c = read(rules, &dir, depth, ids, &mut more, found, stop);
                             done.push((id, c));
                         }
                         w = work.lock().unwrap();
@@ -498,9 +558,31 @@ fn opts_hash(opts: &Options) -> u64 {
 
 const MAGIC: &[u8; 8] = b"ZWEIIDX4";
 
+/// Removes `<path>.<pid>.tmp` files that processes which have since exited left behind.
+fn sweep(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let file = e.file_name();
+        let pid = file.to_str().and_then(|f| {
+            f.strip_prefix(name)?
+                .strip_prefix('.')?
+                .strip_suffix(".tmp")
+        });
+        if pid
+            .and_then(|p| p.parse().ok())
+            .is_some_and(crate::paths::exited)
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn save(path: &Path, key: u64, t: &Tree) -> std::io::Result<()> {
+    sweep(path);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.tmp", std::process::id()));
     let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
     w.write_all(MAGIC)?;
     w.write_all(&key.to_le_bytes())?;
@@ -614,6 +696,12 @@ impl Index {
         self.rebuild();
     }
 
+    /// Stop any scan; the index stays idle until configured again.
+    pub fn stop(&self) {
+        *self.opts.lock().unwrap() = None;
+        self.gen.fetch_add(1, Ordering::AcqRel);
+    }
+
     fn clear_recent(&self, version: u64) {
         let mut recent = self.recent.lock().unwrap();
         if recent.version == version {
@@ -719,11 +807,18 @@ impl Index {
         let mut any = false;
         for p in paths {
             let path = PathBuf::from(p);
-            if !rules.allows(p)
+            if rules.skip_path(&path)
                 || !opts.roots.iter().any(|root| {
-                    path.strip_prefix(root).is_ok_and(|relative| {
-                        (1..=usize::from(opts.depth) + 1).contains(&relative.components().count())
-                    })
+                    let Ok(relative) = path.strip_prefix(root) else {
+                        return false;
+                    };
+                    let depth = relative.components().count();
+                    (1..=usize::from(opts.depth) + 1).contains(&depth)
+                        && relative.components().enumerate().all(|(i, part)| {
+                            part.as_os_str().to_str().is_some_and(|name| {
+                                !rules.skip_name(name) && (i + 1 == depth || !bundle(name))
+                            })
+                        })
                 })
             {
                 continue;
@@ -778,9 +873,8 @@ impl Index {
         if query.is_empty() || limit == 0 || stale() {
             return Vec::new();
         }
-        let (scope, needle) = match query.rsplit_once('/') {
-            Some((a, b)) => (a.to_lowercase(), b),
-            None => (String::new(), query),
+        let Some((scope, needle)) = Scope::split(query) else {
+            return Vec::new();
         };
         if needle.is_empty() {
             return Vec::new();
@@ -823,6 +917,12 @@ impl Index {
             .filter(|(_, exists)| !**exists)
             .filter_map(|(path, _)| path.file_name()?.to_str())
             .collect();
+        let is_deleted = |path: &Path| {
+            !deleted.is_empty()
+                && path
+                    .ancestors()
+                    .any(|p| recent.present.get(p) == Some(&false))
+        };
         let n = tree.entries.len();
         let threads = std::thread::available_parallelism()
             .map(|p| p.get())
@@ -834,8 +934,15 @@ impl Index {
             let handles: Vec<_> = (0..n)
                 .step_by(chunk)
                 .map(|start| {
-                    let (tree, atom, lower, words, scope, stale, recent, deleted) = (
-                        &tree, &atom, &lower, &words, &scope, &stale, &recent, &deleted,
+                    let (tree, atom, lower, words, scope, stale, is_deleted, deleted) = (
+                        &tree,
+                        &atom,
+                        &lower,
+                        &words,
+                        &scope,
+                        &stale,
+                        &is_deleted,
+                        &deleted,
                     );
                     s.spawn(move || {
                         let mut config = Config::DEFAULT;
@@ -857,10 +964,11 @@ impl Index {
                             {
                                 continue;
                             }
-                            if !scope.is_empty() && e.parent != parent {
-                                parent = e.parent;
-                                in_scope =
-                                    tree.path(parent).to_lowercase().contains(scope.as_str());
+                            if let Some(scope) = scope {
+                                if e.parent != parent {
+                                    parent = e.parent;
+                                    in_scope = scope.matches(&tree.path(parent));
+                                }
                             }
                             if !in_scope {
                                 continue;
@@ -877,9 +985,8 @@ impl Index {
                                 sc += 12;
                             }
                             if !deleted.is_empty()
-                                && deleted.contains(name)
-                                && recent.present.get(Path::new(&tree.path(i as u32)))
-                                    == Some(&false)
+                                && tree.has_named_ancestor(i as u32, deleted)
+                                && is_deleted(Path::new(&tree.path(i as u32)))
                             {
                                 continue;
                             }
@@ -924,10 +1031,11 @@ impl Index {
         let mut bytes = Vec::new();
         for p in recent.order.iter().rev() {
             if recent.present.get(p) != Some(&true)
-                || (!scope.is_empty()
-                    && !p.parent().is_some_and(|parent| {
-                        parent.to_string_lossy().to_lowercase().contains(&scope)
-                    }))
+                || is_deleted(p)
+                || scope.as_ref().is_some_and(|scope| {
+                    !p.parent()
+                        .is_some_and(|parent| scope.matches(&parent.to_string_lossy()))
+                })
             {
                 continue;
             }
@@ -951,7 +1059,7 @@ impl Index {
                 });
             }
         }
-        out.sort_by(|a, b| b.score.cmp(&a.score));
+        out.sort_by_key(|a| std::cmp::Reverse(a.score));
         if recent.evicted_deletion {
             out.retain(|h| Path::new(&h.path).exists());
         }
@@ -963,8 +1071,7 @@ impl Index {
 }
 
 pub fn default_roots() -> Vec<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    vec![PathBuf::from(home), PathBuf::from("/Applications")]
+    vec![crate::paths::expand("~"), PathBuf::from("/Applications")]
 }
 
 pub const SKIP: &[&str] = &[
@@ -1055,6 +1162,115 @@ mod tests {
     }
 
     #[test]
+    fn scopes_and_watcher_updates_follow_directory_boundaries() {
+        let root = std::env::temp_dir().join(format!("zwei-scope-test-{}", std::process::id()));
+        for folder in [
+            "work",
+            "work-old",
+            "network",
+            "renamed/child",
+            "Demo.app/Contents",
+        ] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for name in [
+            "work/report.txt",
+            "work-old/report.txt",
+            "network/report.txt",
+            "renamed/child/moving.txt",
+            "work/moving.txt",
+        ] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let index = Arc::new(Index::default());
+        let opts = Options {
+            roots: vec![root.clone()],
+            skip: Vec::new(),
+            hidden: false,
+            limit: 30,
+            depth: 2,
+        };
+        index.publish(scan(&opts, &|| false), None, None);
+        *index.opts.lock().unwrap() = Some(opts);
+        let fresh = root.join("work-old/report-new.txt");
+        std::fs::write(&fresh, "").unwrap();
+        assert!(index.touch(&[fresh.display().to_string()]));
+        let absolute = format!("{}/work/report", root.display());
+        for query in [&absolute, "work/report"] {
+            let hits = index.search(query, 10, false);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].path, root.join("work/report.txt").to_string_lossy());
+        }
+
+        std::fs::rename(root.join("renamed"), root.join("moved")).unwrap();
+        assert!(
+            index.touch(&["renamed", "moved"].map(|name| root.join(name).display().to_string()))
+        );
+        let hits = index.search("moving", 10, false);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, root.join("work/moving.txt").to_string_lossy());
+
+        let inner = root.join("Demo.app/Contents/hidden-in-bundle.txt");
+        std::fs::write(&inner, "").unwrap();
+        assert!(!index.touch(&[inner.display().to_string()]));
+        assert!(index.search("hidden-in-bundle", 10, false).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn save_sweeps_temp_files_of_exited_processes() {
+        let dir = std::env::temp_dir().join(format!("zwei-sweep-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = dir.join(format!("index.bin.{}.tmp", std::process::id()));
+        for f in [
+            &mine,
+            &dir.join("index.bin.999999.tmp"),
+            &dir.join("other.bin.999999.tmp"),
+        ] {
+            std::fs::write(f, "").unwrap();
+        }
+        super::sweep(&dir.join("index.bin"));
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                mine.file_name().unwrap().to_owned(),
+                "other.bin.999999.tmp".into()
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folder_scopes_ignore_case() {
+        let root = std::env::temp_dir().join(format!("zwei-case-test-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Work/Notes.APP")).unwrap();
+        std::fs::write(root.join("Work/Report.txt"), "").unwrap();
+        std::fs::write(root.join("Work/Notes.APP/inside.txt"), "").unwrap();
+        let index = Arc::new(Index::default());
+        let opts = Options {
+            roots: vec![root.clone()],
+            skip: Vec::new(),
+            hidden: false,
+            limit: 30,
+            depth: 3,
+        };
+        index.publish(scan(&opts, &|| false), None, None);
+        let upper = root.display().to_string().to_uppercase();
+        for query in [format!("{upper}/WORK/report"), "wORK/Report".into()] {
+            let hits = index.search(&query, 10, false);
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits[0].path, root.join("Work/Report.txt").to_string_lossy());
+        }
+        assert!(index.search("inside", 10, false).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn absolute_skips_cover_entries_nested_roots_and_snapshots() {
         let root = std::env::temp_dir().join(format!("zwei-skip-test-{}", std::process::id()));
         let blocked = root.join("draft");
@@ -1065,7 +1281,10 @@ mod tests {
         }
         let opts = Options {
             roots: vec![root.clone(), blocked.clone(), nested],
-            skip: vec![blocked.display().to_string(), root.join("private.txt").display().to_string()],
+            skip: vec![
+                blocked.display().to_string(),
+                root.join("private.txt").display().to_string(),
+            ],
             hidden: false,
             limit: 30,
             depth: 4,

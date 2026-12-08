@@ -154,7 +154,19 @@ function zwei.ui.ring(spec) end
 ---@field tile fun(cell: integer, x: number, y: number, w: number, h: number, look: table)?
 ---@field at fun(s: table, cell: integer): any
 ---@field side fun(mark: integer): string?
----@field status fun(s: table): string?
+---@field status fun(s: table): string? note after the turn line, such as "Check"
+---@field reason fun(s: table): string? why the game ended, such as "Stalemate"
+---@field notation fun(s: table, move: any): string? move text for the history panel
+---@field cells fun(move: any, s: table): integer[]? cells a move touches, for hints
+---@field alert fun(s: table): integer? cell to mark, such as a king in check
+---@field choice fun(s: table, move: any, x: number, y: number, size: number, look: table)? draws one option when `pick` returns `{choose = moves}`
+---@field choose_keys table<string, integer>? letter keys for those options
+---@field landing fun(s: table, col: integer): integer? row a dropped piece lands on (with `fall`)
+---@field work (fun(a: {state: table, depth: integer?, budget: number?, noise: number?}): any)|boolean? worker search instead of the generic one; runs in a worker, so keep it pure
+---@field flip boolean? turn the board when you play the second side
+---@field panel number? width of a move history panel
+---@field firsts string[]? choices for who moves first: you, computer, alternate
+---@field first string? title of that setting
 
 ---@class zwei.game
 zwei.game = {}

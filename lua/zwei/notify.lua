@@ -11,8 +11,8 @@ local function send(_, a)
   if not o.enabled then return id end
   if a.sound == nil and o.sound ~= "" then a.sound = o.sound end
   if zwei.headless then
-    N.proc_spawn({ "osascript", "-e", string.format("display notification %q with title %q", a.body or "",
-                   a.title or "Zwei") }, {}, function() end)
+    N.proc_spawn({ "osascript", "-e", "display notification " .. zwei.str.applescript(a.body or "")
+                   .. " with title " .. zwei.str.applescript(a.title or "Zwei") }, {}, function() end)
     return id
   end
   N.host("notify", { id = id, title = a.title or "Zwei", body = a.body, sound = a.sound, subtitle = a.subtitle,

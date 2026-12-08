@@ -19,33 +19,52 @@ local function toggle(get, set, on, off)
   end
 end
 
+local function kill(p, force)
+  local r = zwei.proc.run(force and { "kill", "-9", tostring(p.pid) } or { "kill", tostring(p.pid) })
+  if not r.ok then
+    return zwei.toast("Can't quit " .. p.name .. ". It may belong to another user or to macOS.", { kind = "error" })
+  end
+  zwei.toast((force and "Force quit " or "Quit ") .. p.name)
+  zwei.refresh()
+end
+
 local function processes()
   local out = {}
   local list = zwei.proc.list()
   table.sort(list, function(a, b) return a.cpu > b.cpu end)
   for _, p in ipairs(list) do
     out[#out + 1] = { title = p.name, subtitle = string.format("%d · %.1f%% CPU · %d MB", p.pid, p.cpu, p.mem // 1048576),
-                      icon = "symbol:gearshape.2", id = "pid." .. p.pid, action = "Quit",
-                      run = function() zwei.sh { "kill", tostring(p.pid) } end,
-                      actions = { { "Force Quit", key = "cmd+enter", icon = "symbol:bolt",
-                                    run = function() zwei.sh { "kill", "-9", tostring(p.pid) } end } } }
+                      icon = "symbol:gearshape.2", id = "pid." .. p.pid, action = "Quit", keep_open = true,
+                      run = function() kill(p) return false end,
+                      actions = { { "Force Quit", key = "cmd+enter", icon = "symbol:bolt", keep_open = true,
+                                    run = function() kill(p, true) end },
+                                  { "Copy PID", key = "cmd+c", icon = "symbol:doc.on.doc",
+                                    run = function() zwei.clip.set(tostring(p.pid)) end },
+                                  { "Reveal Executable", icon = "symbol:folder", disabled = not p.path:find("^/") and "No path",
+                                    run = function() zwei.open(p.path, { reveal = true }) end } } }
   end
   return out
 end
 
+local TERMINALS <const> = { Terminal = "terminal", iTerm = "iterm", Ghostty = "ghostty" }
+
 local function shell(text)
   if text == "" then return {} end
-  return { { title = "Run “" .. text .. "”", subtitle = zwei.opt.system.terminal, icon = "symbol:terminal", score = 50,
+  local t = zwei.opt.system.terminal
+  return { { title = "Run “" .. text .. "”", subtitle = t == "background" and "In the background" or ("In " .. t),
+             icon = "symbol:terminal", score = 50,
              run = function()
-               local t = zwei.opt.system.terminal
                if t == "background" then
-                 local out, err = zwei.sh(text)
-                 zwei.toast(out or err or "Done")
-               else
-                 local q = text:gsub("\\", "\\\\"):gsub('"', '\\"')
-                 zwei.auto.tell(t, t == "iTerm" and ('create window with default profile command "' .. q .. '"')
-                   or ('activate\ndo script "' .. q .. '"'))
+                 local r = zwei.proc.run(text, { timeout = 60 })
+                 local out = zwei.str.trim((r.ok and r.stdout or (r.stderr ~= "" and r.stderr or r.stdout)) or "")
+                 if out == "" then out = r.ok and "Done" or ("Exited with code " .. tostring(r.code)) end
+                 return zwei.toast(zwei.str.truncate(out, 300), { kind = not r.ok and "error" or nil, icon = "symbol:terminal" })
                end
+               local kit = TERMINALS[t] or "terminal"
+               if not zwei.has("kit:" .. kit) then
+                 return zwei.toast(t .. " isn't installed. Choose another app in Settings › System.", { kind = "error" })
+               end
+               zwei.kit.run(kit, "run", { cmd = text })
              end } }
 end
 
@@ -55,7 +74,8 @@ return {
     { "confirm", { "Restart", "Shut Down", "Log Out", "Empty Trash" },
       type = "multiselect", choices = { "Sleep", "Restart", "Shut Down", "Log Out", "Empty Trash" },
       title = "Confirm Before", group = "General" },
-    { "terminal", "Terminal", choices = { "Terminal", "iTerm", "background" }, title = "Shell Commands Run In", group = "General" },
+    { "terminal", "Terminal", choices = { "Terminal", "iTerm", "Ghostty", "background" }, title = "Shell Commands Run In",
+      group = "General" },
   },
   sources = {
     { name = "shell", title = "Shell", prefix = ">", root = true, query = shell, frecency = false },
@@ -86,7 +106,7 @@ return {
       zwei.toast(out and "Ejected" or err or "Could not eject all disks")
     end },
     { "Quit Process", icon = "symbol:xmark.octagon", keywords = { "kill", "activity" },
-      run = function() zwei.push { title = "Processes", placeholder = "Process", items = processes } end },
+      run = function() zwei.push { title = "Processes", placeholder = "Search processes", items = processes } end },
     { "System Information", icon = "symbol:info.circle", keywords = { "about", "mac" }, run = function()
       local i = sys.info()
       zwei.push { title = "This Mac", items = {

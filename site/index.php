@@ -5,111 +5,109 @@ method();
 $type = index_type($_SERVER['HTTP_ACCEPT'] ?? '', $_SERVER['HTTP_USER_AGENT'] ?? '');
 if ($type === null) stop(406);
 if ($type === 'shell') {
+    $negotiated = true;
     require __DIR__ . '/install.php';
     return;
 }
 header('Content-Type: text/html; charset=utf-8');
 $nonce = base64_encode(random_bytes(18));
-header("Content-Security-Policy: default-src 'none'; style-src 'nonce-$nonce'; script-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
-$bootstrap = "https://raw.githubusercontent.com/{$config['repo']}/main/site/install.sh";
+header("Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'nonce-$nonce'; script-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+$site = site_address();
+$command = $site !== null
+    ? 'curl -fsSL https://' . $site . (str_contains($site, '/') ? '/' : '') . ' | sh'
+    : "curl -fsSL https://raw.githubusercontent.com/{$config['repo']}/main/site/install.sh | sh";
+$logo = file_get_contents(__DIR__ . '/logo.svg') ?: '';
+$e = static fn(string $s): string => htmlspecialchars($s, ENT_QUOTES);
 ?><!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Install Zwei</title>
+<meta name="description" content="Zwei, the keyboard launcher for macOS.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<title>Zwei</title>
 <style nonce="<?= $nonce ?>">
 :root {
-  color-scheme: light dark;
-  --page: #fafaf9;
-  --ink: #242426;
-  --muted: #626268;
-  --toast: #29292c;
-  --toast-ink: #fff;
-  font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --page: #fbfbfd; --ink: #1d1d1f; --muted: #6e6e73; --well: #f0f0f3; --well-hover: #e8e8ed; --edge: rgb(0 0 0 / .06);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --page: #171719; --ink: #efeff0; --muted: #aaaab0; --toast: #e7e7eb; --toast-ink: #202023; }
+  :root { --page: #000; --ink: #f5f5f7; --muted: #86868b; --well: #1c1c1e; --well-hover: #232326; --edge: rgb(255 255 255 / .08); }
 }
 * { box-sizing: border-box; }
+html, body { height: 100%; }
 body {
-  margin: 0; min-height: 100vh; min-height: 100dvh;
-  display: grid; place-items: center; padding: 1rem;
-  color: var(--ink); background: var(--page);
+  margin: 0; display: grid; grid-template-rows: 1fr auto; place-items: center;
+  color: var(--ink); background: var(--page); padding: 1.5rem;
 }
-main { position: relative; text-align: center; width: min(100%, 66rem); }
+main { display: grid; justify-items: center; text-align: center; animation: rise .7s cubic-bezier(.2, .8, .2, 1) both; }
+.logo svg { display: block; width: 7.5rem; height: 7.5rem; }
+h1 { margin: 1.25rem 0 0; font-size: clamp(2.75rem, 7vw, 4rem); font-weight: 700; letter-spacing: -.035em; line-height: 1.05; }
+.tag { margin: .6rem 0 2.75rem; font-size: clamp(1.1rem, 2.4vw, 1.35rem); color: var(--muted); letter-spacing: -.01em; }
 button {
-  max-width: 100%; min-height: 44px; padding: .5rem; border: 0;
-  border-radius: .55rem; background: transparent; color: inherit;
-  cursor: copy; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  display: inline-flex; align-items: center; gap: 1.1rem; max-width: 100%;
+  padding: .95rem 1rem .95rem 1.35rem; border: 1px solid var(--edge); border-radius: 1rem;
+  background: var(--well); color: inherit; font: inherit; cursor: pointer;
+  transition: background .2s, transform .2s cubic-bezier(.2, .8, .2, 1);
+  -webkit-tap-highlight-color: transparent;
 }
-button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
-code {
-  font: 500 clamp(.95rem, 2.1vw, 1.32rem)/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
-  overflow-wrap: anywhere; -webkit-user-select: all; user-select: all;
-}
-p { margin: .35rem 0 0; color: var(--muted); font-size: .82rem; line-height: 1.5; }
-#status {
-  position: absolute; inset-inline-start: 50%; bottom: calc(100% + .5rem);
-  transform: translateX(-50%); border-radius: 1rem; padding: .3rem .75rem;
-  background: var(--toast); color: var(--toast-ink); font-size: .76rem;
-  pointer-events: none; opacity: 0; transition: opacity .12s ease;
-}
-#status:not(:empty) { opacity: 1; }
-@media (prefers-reduced-motion: reduce) { #status { transition: none; } }
+button:hover { background: var(--well-hover); }
+button:active { transform: scale(.985); }
+button:focus-visible { outline: 3px solid color-mix(in srgb, #0071e3 60%, transparent); outline-offset: 3px; }
+code { font: 500 clamp(.95rem, 2.3vw, 1.15rem)/1.4 ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; text-align: start; user-select: all; -webkit-user-select: all; }
+.prompt { color: var(--muted); user-select: none; -webkit-user-select: none; margin-inline-end: .55em; }
+.icon { position: relative; flex: none; width: 1.25rem; height: 1.25rem; color: var(--muted); }
+.icon svg { position: absolute; inset: 0; transition: opacity .2s, transform .25s cubic-bezier(.2, .8, .2, 1); }
+.icon .done { opacity: 0; transform: scale(.6); color: #30d158; }
+.copied .icon .copy { opacity: 0; transform: scale(.6); }
+.copied .icon .done { opacity: 1; transform: none; }
+footer { padding-top: 2rem; font-size: .8rem; color: var(--muted); }
+footer a { color: inherit; text-decoration: none; }
+footer a:hover { color: var(--ink); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes rise { from { opacity: 0; transform: translateY(.75rem); } }
+@media (prefers-reduced-motion: reduce) { main, button, .icon svg { animation: none; transition: none; } }
 </style>
 </head>
 <body>
-<main aria-label="Install Zwei">
-  <button id="copy" type="button" aria-label="Copy install command" aria-describedby="command hint"><code id="command">curl --proto '=https' -fsSL <?= htmlspecialchars($bootstrap, ENT_QUOTES) ?> | sh</code></button>
-  <p id="hint">Click to copy, then paste into Terminal.</p>
-  <span id="status" role="status"></span>
+<main>
+  <div class="logo" aria-hidden="true"><?= $logo ?></div>
+  <h1>Zwei</h1>
+  <p class="tag">The keyboard launcher for macOS.</p>
+  <button id="copy" type="button">
+    <span class="sr">Copy the install command: </span><code><span class="prompt" aria-hidden="true">$</span><span id="command"><?= $e($command) ?></span></code>
+    <span class="icon" aria-hidden="true">
+      <svg class="copy" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="6.5" y="6.5" width="10" height="10" rx="2.4"/><path d="M13.5 6.5V5.4a1.9 1.9 0 0 0-1.9-1.9H5.4a1.9 1.9 0 0 0-1.9 1.9v6.2a1.9 1.9 0 0 0 1.9 1.9h1.1"/></svg>
+      <svg class="done" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>
+    </span>
+  </button>
+  <span id="status" class="sr" role="status"></span>
 </main>
+<footer><a href="https://github.com/<?= $e($config['repo']) ?>">GitHub</a></footer>
 <script nonce="<?= $nonce ?>">
-const command = document.getElementById('command');
 const button = document.getElementById('copy');
-const hint = document.getElementById('hint');
+const command = document.getElementById('command');
 const status = document.getElementById('status');
-const local = new URL(window.location.href);
-if (local.protocol === 'https:' && !local.username && !local.password) {
-  local.search = '';
-  local.hash = '';
-  local.pathname = local.pathname.replace(/\/index\.php$/, '/').replace(/\/?$/, '/');
-  const url = local.href.replace(/'/g, '%27');
-  const argument = /^[a-z0-9.:/_%-]+$/i.test(url) ? url : "'" + url + "'";
-  command.textContent = "curl --proto '=https' -fsSL " + argument + ' | sh';
-}
-const touch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
-const instruction = touch ? 'Tap to copy, then paste into Terminal.' : hint.textContent;
-hint.textContent = instruction;
-function selectCommand() {
+let timer;
+function select() {
   const range = document.createRange();
   range.selectNodeContents(command);
-  const selection = window.getSelection();
-  selection.removeAllRanges();
-  selection.addRange(range);
+  getSelection().removeAllRanges();
+  getSelection().addRange(range);
 }
-let timer;
 button.addEventListener('click', async () => {
-  selectCommand();
-  clearTimeout(timer);
-  status.textContent = '';
   try {
     await navigator.clipboard.writeText(command.textContent);
   } catch {
-    selectCommand();
-    try {
-      if (!document.execCommand('copy')) throw new Error();
-    } catch {
-      hint.textContent = touch ? 'Touch and hold to copy, then paste into Terminal.'
-        : 'Press ' + (/Mac/.test(navigator.platform) ? '⌘C' : 'Ctrl+C') + ', then paste into Terminal.';
-      return;
-    }
+    select();
+    if (!document.execCommand('copy')) return;
   }
-  hint.textContent = instruction;
-  status.textContent = 'Copied';
-  timer = setTimeout(() => { status.textContent = ''; }, 1800);
+  clearTimeout(timer);
+  button.classList.add('copied');
+  status.textContent = 'Copied. Paste it into Terminal.';
+  timer = setTimeout(() => { button.classList.remove('copied'); status.textContent = ''; }, 1800);
 });
 </script>
 </body>

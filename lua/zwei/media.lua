@@ -10,7 +10,7 @@ local players <const> = {
 local function running(p) return N.host("app.running.one", { id = p.id }) ~= nil end
 
 local function tell(p, body)
-  return zwei.sh({ "osascript", "-e", string.format("tell application %q to %s", p.name, body) }, { timeout = 4 })
+  return zwei.sh({ "osascript", "-e", "tell application " .. zwei.str.applescript(p.name) .. " to " .. body }, { timeout = 4 })
 end
 
 function M.player()
@@ -24,9 +24,10 @@ function M.now()
   local p = M.player()
   if not p then return nil end
   local sep = "\31"
+  local q = zwei.str.applescript(sep)
   local out = tell(p, string.format(
-    "(get name of current track) & %q & (get artist of current track) & %q & (get album of current track) & %q & (player state as string) & %q & (player position as string) & %q & ((duration of current track) as string)",
-    sep, sep, sep, sep, sep))
+    "(get name of current track) & %s & (get artist of current track) & %s & (get album of current track) & %s & (player state as string) & %s & (player position as string) & %s & ((duration of current track) as string)",
+    q, q, q, q, q))
   if not out then return nil end
   local f = zwei.str.split(out, sep, true)
   local len = tonumber(f[6])

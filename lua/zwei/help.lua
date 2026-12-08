@@ -279,15 +279,9 @@ end
 
 -- CLI reference ----------------------------------------------------------------
 
-local function cli_bin()
-  local bundle = N.host("app.bundle", {})
-  local helper = bundle and (bundle .. "/Contents/Helpers/zwei")
-  return helper and N.fs_exists(helper) and helper or N.which("zwei")
-end
-
 function M.fetch_cli(cb)
   if cache.cli or cache.cli_busy then return end
-  local bin = cli_bin()
+  local bin = zwei.sys.cli()
   if not bin then return end
   cache.cli_busy = true
   zwei.sh({ bin, "help", "cli", "--print" }, { timeout = 10 }, function(out)
@@ -547,13 +541,5 @@ zwei._rpc["help.resolve"] = function(a) return M.resolve(a and a.topic) end
 zwei._rpc["help.open"] = function(a) M.open(a and (a.topic or a.page), a and a.anchor) return true end
 zwei._rpc["help.agents"] = function() return M.agents() end
 zwei._rpc["help.llms"] = function() return M.llms() end
-
-require("zwei.url").handle("help", function(q, u)
-  local page, anchor = (u.path or ""):match("^/([%w-]+)#([%w-]+)$")
-  page = page or (u.path or ""):match("^/([%w-]+)/?$") or q.page
-  anchor = anchor or q.anchor
-  if page and anchor then return M.open(page, anchor) end
-  M.open(page or q.topic or "")
-end)
 
 return M

@@ -55,7 +55,7 @@ local function open(name, dir, project)
   local why = editor_reason(t)
   if why then zwei.toast(why, { kind = "warn" }) return false end
   if t.lua and (project or dir == zwei.paths.config or dir:find(zwei.paths.plugins .. "/", 1, true) == 1) then
-    local b = agents().cli()
+    local b = zwei.sys.cli()
     if b then
       local r = zwei.proc.run { b, "editor", "setup", dir }
       if not r.ok then zwei.toast(zwei.str.trim(r.stderr), { kind = "warn" }) end
@@ -100,7 +100,7 @@ local function default(dir, prep)
     if prep then
       local t = editor(name)
       local why = t and editor_reason(t)
-      if not why and not agents().cli() then why = NEEDS_ZWEI end
+      if not why and not zwei.sys.cli() then why = NEEDS_ZWEI end
       if why then zwei.toast(why, { kind = "warn" }) return false end
       prep()
     end
@@ -111,7 +111,7 @@ end
 local function open_choices(title, dir, prep)
   local function menu()
     local out = editor_menu(dir, prep, true)
-    if prep and not agents().cli() then
+    if prep and not zwei.sys.cli() then
       for _, a in ipairs(out) do
         if a.run then a.disabled, a.run = NEEDS_ZWEI, nil end
       end
@@ -170,7 +170,7 @@ local function package_sources()
 end
 
 local function source()
-  local b = agents().cli()
+  local b = zwei.sys.cli()
   if not b then error(NEEDS_ZWEI, 0) end
   local r = zwei.proc.run { b, "editor", "source", zwei.paths.data .. "/source" }
   if not r.ok then error(zwei.str.trim(r.stderr), 0) end

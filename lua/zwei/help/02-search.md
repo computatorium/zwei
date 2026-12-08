@@ -20,7 +20,24 @@ Type a prefix as the first character. Once a prefix matches, only that source is
 
 A one-character punctuation prefix needs no space. A longer prefix, such as one a package defines, needs a space after it.
 
-The `>` prefix runs commands in the app set by `system.terminal`: Terminal (the default), iTerm, or `background`, which runs the command quietly and shows its output as a notice.
+The `>` prefix runs commands in the app set by `system.terminal`: Terminal (the default), iTerm, Ghostty, or `background`, which runs the command quietly and shows its output, or its error, as a notice.
+
+## Quick answers
+
+Type a calculation or a question in the main search. The answer is the first result, and Return copies it.
+
+| Type | Example |
+| --- | --- |
+| Arithmetic and functions | `24*7`, `2^10`, `2pi`, `sqrt 2`, `5!`, `sin 30°`, `log(8, 2)`, `0xff + 1`, `255 in hex`, `0.75 to fraction`; drill in for hex, binary and scientific forms |
+| Words | `5 plus 3 times 2`, `10 divided by 4`, `5 squared`, `half of 80`, `cube root of 27` |
+| Units | `1.8 m to ft`, `5 ft 10 in to cm`, `180 cm in ft and in`, `60 mph in m/s`, `1h 30m in seconds`, `-40 °C to F`, `3 GB in MiB`, `8 L/100km to mpg`; type a quantity alone (`10 km`) for its metric or US counterpart, and drill in for every other unit |
+| Unit math | `5 km + 300 m`, `100 km / 2 h`, `2 m * 3 m`, `1 GB / 10 MB/s`, `2 em to px at 18px` |
+| Currencies | `20 usd to eur`, `€15 in gbp`, `100 yen to dollars`, using the European Central Bank's daily rates |
+| Percentages | `15% of 80`, `80 + 15%`, `15% off 80`, `20 is what % of 80`, `what % of 80 is 20` |
+| Dates | `days until dec 25`, `weeks until christmas`, `days since jan 1`, `what day is jul 4` |
+| Time zones | `time in Tokyo`, `london time`, `3pm london to new york`, `9am pst in berlin` |
+
+Currency rates come from api.frankfurter.dev and are cached for 12 hours. Turn off `calc.currency` to keep the calculator offline. **World Clock** keeps a list of cities for the launcher and the menu bar.
 
 ## Search the web
 

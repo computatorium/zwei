@@ -142,17 +142,6 @@ struct Graph {
 }
 
 final class CodeView: LuaSemanticTextView {
-    private static let rules: [(NSRegularExpression, NSColor)] = [
-        ("\\b[0-9]+(\\.[0-9]+)?\\b", NSColor.systemOrange),
-        ("\\b[a-z_]+(?=\\s*[{(])", NSColor.systemTeal),
-        ("\"(\\\\.|[^\"\\\\])*\"|'(\\\\.|[^'\\\\])*'|\\[(=*)\\[[\\s\\S]*?\\]\\3\\]", NSColor.systemGreen),
-        ("--\\[(=*)\\[[\\s\\S]*?\\]\\1\\]|--[^\\n]*", NSColor.tertiaryLabelColor),
-    ].compactMap { p, c in (try? NSRegularExpression(pattern: p)).map { ($0, c) } }
-    private static let words = try! NSRegularExpression(pattern: "\\b[a-z]+\\b")
-
-    private static let keywords: Set<String> = ["and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
-                                                "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"]
-
     convenience init() {
         self.init(frame: .zero)
         isRichText = false
@@ -185,21 +174,17 @@ final class CodeView: LuaSemanticTextView {
 
     func highlight() {
         guard let ts = textStorage else { return }
-        let s = string as NSString
-        guard s.length <= LuaSemantic.maxSourceLength else { return }
-        let full = NSRange(location: 0, length: s.length)
+        let n = (string as NSString).length
+        guard n <= LuaSemantic.maxSourceLength else { return }
+        let regular = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), heavy = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
         ts.beginEditing()
-        ts.setAttributes([.font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), .foregroundColor: NSColor.labelColor], range: full)
-        for (re, color) in Self.rules {
-            for m in re.matches(in: string, range: full) { ts.addAttribute(.foregroundColor, value: color, range: m.range) }
-        }
-        do {
-            let re = Self.words
-            for m in re.matches(in: string, range: full) where Self.keywords.contains(s.substring(with: m.range)) {
-                if ts.attribute(.foregroundColor, at: m.range.location, effectiveRange: nil) as? NSColor == NSColor.labelColor {
-                    ts.addAttributes([.foregroundColor: NSColor.systemPink, .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)], range: m.range)
-                }
-            }
+        ts.setAttributes([.font: regular, .foregroundColor: NSColor.labelColor], range: NSRange(location: 0, length: n))
+        for t in Syntax.tokens(string, lang: "lua") {
+            let a = Int(t.a), b = min(Int(t.b), n)
+            guard b > a else { continue }
+            let r = NSRange(location: a, length: b - a)
+            ts.addAttribute(.foregroundColor, value: Syntax.colors[t.t] ?? NSColor.labelColor, range: r)
+            if Syntax.bold.contains(t.t) { ts.addAttribute(.font, value: heavy, range: r) }
         }
         ts.endEditing()
     }

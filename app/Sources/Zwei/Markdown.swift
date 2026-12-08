@@ -39,9 +39,9 @@ enum Markdown {
         }
     }
 
-    static func render(_ text: String, size: CGFloat, base: URL? = nil) -> NSAttributedString {
+    static func render(_ text: String, size: CGFloat, base: URL? = nil, theme th: Theme) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        let body = NSFont.systemFont(ofSize: size)
+        let body = th.makeFont(size)
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var i = 0
         var para: [String] = []
@@ -56,7 +56,8 @@ enum Markdown {
             return p
         }
 
-        func inline(_ s: String, font: NSFont, color: NSColor = .labelColor) -> NSMutableAttributedString {
+        func inline(_ s: String, font: NSFont, color: NSColor? = nil) -> NSMutableAttributedString {
+            let color = color ?? th.text
             let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
             let parsed = (try? NSAttributedString(markdown: s, options: opts, baseURL: base)) ?? NSAttributedString(string: s)
             let m = NSMutableAttributedString(attributedString: parsed)
@@ -69,7 +70,7 @@ enum Markdown {
                 if intent.contains(.code) {
                     f = Syntax.font(font.pointSize * 0.92)
                     m.addAttribute(.foregroundColor, value: Syntax.colors[.code]!, range: r)
-                    m.addAttribute(.backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.06), range: r)
+                    m.addAttribute(.backgroundColor, value: th.text.withAlphaComponent(0.06), range: r)
                 }
                 if intent.contains(.stronglyEmphasized) { f = NSFontManager.shared.convert(f, toHaveTrait: .boldFontMask) }
                 if intent.contains(.emphasized) { f = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
@@ -120,12 +121,12 @@ enum Markdown {
                 i += 1
                 while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(fence) { code.append(lines[i]); i += 1 }
                 i += 1
-                let m = NSMutableAttributedString(attributedString: Syntax.highlight(code.joined(separator: "\n"), lang: Syntax.canonical(lang), size: size - 1.5))
+                let m = NSMutableAttributedString(attributedString: Syntax.highlight(code.joined(separator: "\n"), lang: Syntax.canonical(lang), size: size - 1.5, ink: th.text))
                 m.append(NSAttributedString(string: "\n"))
                 let p = style(12, indent: 12)
                 p.tailIndent = -8
                 m.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: m.length))
-                m.addAttribute(.backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.045), range: NSRange(location: 0, length: m.length))
+                m.addAttribute(.backgroundColor, value: th.text.withAlphaComponent(0.045), range: NSRange(location: 0, length: m.length))
                 out.append(m)
                 continue
             }
@@ -133,21 +134,21 @@ enum Markdown {
                 flush()
                 let level = t.distance(from: t.startIndex, to: sp)
                 let sizes: [CGFloat] = [1.75, 1.45, 1.22, 1.1, 1.0, 0.95]
-                let f = NSFont.systemFont(ofSize: size * sizes[min(level, 6) - 1], weight: level <= 2 ? .bold : .semibold)
+                let f = th.makeFont(size * sizes[min(level, 6) - 1], level <= 2 ? .bold : .semibold)
                 let m = inline(String(t[sp...]).trimmingCharacters(in: CharacterSet(charactersIn: " #")), font: f)
                 m.append(NSAttributedString(string: "\n"))
                 m.addAttribute(.paragraphStyle, value: style(level <= 2 ? 8 : 6, before: out.length == 0 ? 0 : (level <= 2 ? 10 : 6)), range: NSRange(location: 0, length: m.length))
                 out.append(m)
                 if level <= 2 {
                     out.append(NSAttributedString(string: "\u{00A0}\n", attributes: [.font: NSFont.systemFont(ofSize: 2), .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                                                                                     .strikethroughColor: NSColor.separatorColor, .paragraphStyle: style(10)]))
+                                                                                     .strikethroughColor: th.line, .paragraphStyle: style(10)]))
                 }
                 i += 1
                 continue
             }
             if t.count >= 3, Set(t.replacingOccurrences(of: " ", with: "")).count == 1, let c = t.first, "-*_".contains(c), para.isEmpty {
                 out.append(NSAttributedString(string: "\u{00A0}\t\n", attributes: [.font: body, .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                                                                                  .strikethroughColor: NSColor.separatorColor, .paragraphStyle: { let p = style(10); p.tabStops = [NSTextTab(textAlignment: .left, location: 2000)]; return p }()]))
+                                                                                  .strikethroughColor: th.line, .paragraphStyle: { let p = style(10); p.tabStops = [NSTextTab(textAlignment: .left, location: 2000)]; return p }()]))
                 i += 1
                 continue
             }
@@ -159,7 +160,7 @@ enum Markdown {
                     q.append(String(lines[i].trimmingCharacters(in: .whitespaces).dropFirst()).trimmingCharacters(in: .whitespaces))
                     i += 1
                 }
-                let m = inline(q.joined(separator: " "), font: body, color: .secondaryLabelColor)
+                let m = inline(q.joined(separator: " "), font: body, color: th.dim)
                 m.insert(NSAttributedString(string: "┃ ", attributes: [.font: body, .foregroundColor: NSColor.tertiaryLabelColor]), at: 0)
                 m.append(NSAttributedString(string: "\n"))
                 m.addAttribute(.paragraphStyle, value: style(10, indent: 4, head: 18), range: NSRange(location: 0, length: m.length))
@@ -183,11 +184,11 @@ enum Markdown {
                         let block = NSTextTableBlock(table: table, startingRow: r, rowSpan: 1, startingColumn: c, columnSpan: 1)
                         block.setWidth(5, type: .absoluteValueType, for: .padding)
                         block.setWidth(0.5, type: .absoluteValueType, for: .border)
-                        block.setBorderColor(.separatorColor)
-                        if r == 0 { block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05) }
+                        block.setBorderColor(th.line)
+                        if r == 0 { block.backgroundColor = th.text.withAlphaComponent(0.05) }
                         let p = NSMutableParagraphStyle()
                         p.textBlocks = [block]
-                        let cell = inline(c < row.count ? row[c] : "", font: r == 0 ? NSFont.systemFont(ofSize: size - 1, weight: .semibold) : NSFont.systemFont(ofSize: size - 1))
+                        let cell = inline(c < row.count ? row[c] : "", font: r == 0 ? th.makeFont(size - 1, .semibold) : th.makeFont(size - 1))
                         cell.append(NSAttributedString(string: "\n"))
                         cell.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: cell.length))
                         out.append(cell)
@@ -211,7 +212,7 @@ enum Markdown {
                 flush()
                 let level = CGFloat(min(indent / 2, 4))
                 let m = inline(rest, font: body)
-                m.insert(NSAttributedString(string: marker + "\t", attributes: [.font: body, .foregroundColor: NSColor.secondaryLabelColor]), at: 0)
+                m.insert(NSAttributedString(string: marker + "\t", attributes: [.font: body, .foregroundColor: th.dim]), at: 0)
                 m.append(NSAttributedString(string: "\n"))
                 let p = style(4, indent: 4 + level * 16, head: 22 + level * 16)
                 p.tabStops = [NSTextTab(textAlignment: .left, location: 22 + level * 16)]

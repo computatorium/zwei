@@ -3,7 +3,7 @@ import SwiftUI
 
 struct AboutZweiView: View {
     @Environment(\.displayScale) private var displayScale
-    @State private var artwork: CGImage?
+    @State private var artwork: AboutZweiArtwork?
 
     private var scale: Int { displayScale > 1 ? 2 : 1 }
 
@@ -64,58 +64,55 @@ struct AboutZweiView: View {
 }
 
 private struct FractalGlass: View {
-    let artwork: CGImage
-    @State private var pointer: UnitPoint?
+    let artwork: AboutZweiArtwork
+    @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var silhouette: Image { Image(decorative: artwork, scale: 1).resizable().interpolation(.high) }
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                silhouette
-                Color.clear.glassEffect(.clear.interactive(), in: Rectangle())
-                    .opacity(pointer == nil ? 0.14 : 0.4)
-                    .mask(silhouette)
-                if let pointer {
-                    RadialGradient(colors: [.white.opacity(0.85), .cyan.opacity(0.35), .purple.opacity(0.16), .clear],
-                                   center: pointer, startRadius: 0, endRadius: geometry.size.width * 0.32)
-                        .blendMode(.plusLighter)
-                        .mask(silhouette)
-                        .allowsHitTesting(false)
-                }
+        let shape = FractalShape(outline: artwork.outline)
+        ZStack {
+            if reduceTransparency {
+                shape.fill(Color(nsColor: .windowBackgroundColor))
+            } else {
+                Color.clear.glassEffect(.clear, in: shape).opacity(0.44)
             }
-            .contentShape(.rect)
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let point):
-                    guard geometry.size.width > 0, geometry.size.height > 0 else { return }
-                    pointer = reduceMotion ? .center : UnitPoint(x: point.x / geometry.size.width, y: point.y / geometry.size.height)
-                case .ended: pointer = nil
-                }
+            Image(decorative: artwork.surface, scale: 1).resizable()
+            Image(decorative: artwork.reflection, scale: 1).resizable()
+                .opacity(hovered && !reduceMotion ? 0.95 : 0.35)
+            if contrast == .increased {
+                shape.stroke(.primary.opacity(0.72), lineWidth: 1)
             }
         }
+        .contentShape(shape)
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: hovered)
     }
 }
 
-private enum AboutZweiArtwork {
+private struct FractalShape: Shape {
+    let outline: Path
+
+    func path(in rect: CGRect) -> Path {
+        outline.applying(CGAffineTransform(translationX: rect.minX, y: rect.minY)
+            .scaledBy(x: rect.width / CGFloat(AboutZweiArtwork.width), y: rect.height / CGFloat(AboutZweiArtwork.height)))
+    }
+}
+
+private struct AboutZweiArtwork {
+    let outline: Path
+    let surface: CGImage
+    let reflection: CGImage
     static let width = 460
     static let height = 324
 
     private static let standard = Task.detached(priority: .userInitiated) { render(scale: 1) }
     private static let retina = Task.detached(priority: .userInitiated) { render(scale: 2) }
 
-    static func image(scale: Int) async -> CGImage? {
+    static func image(scale: Int) async -> Self? {
         await (scale > 1 ? retina : standard).value
     }
-
-    private typealias RGB = SIMD3<Double>
-
-    private static let spectrum: [RGB] = [
-        RGB(0.18, 0.16, 0.73), RGB(0.27, 0.39, 1), RGB(0.13, 0.86, 0.99),
-        RGB(0.37, 0.98, 0.71), RGB(1, 0.79, 0.35), RGB(1, 0.35, 0.53),
-        RGB(0.83, 0.29, 0.95), RGB(0.42, 0.24, 0.97),
-    ]
 
     private static func contains(_ x: Double, _ y: Double) -> Bool {
         let y2 = y * y
@@ -177,58 +174,150 @@ private enum AboutZweiArtwork {
         return d
     }
 
-    private static func prism(_ t: Double) -> RGB {
-        let v = (t - floor(t)) * Double(spectrum.count)
-        let i = Int(v)
-        let f = v - Double(i)
-        let blend = f * f * (3 - 2 * f)
-        return spectrum[i] + (spectrum[(i + 1) % spectrum.count] - spectrum[i]) * blend
+    private static func smooth(_ field: [Float], w: Int, h: Int, radius: Int) -> [Float] {
+        var rows = [Float](repeating: 0, count: field.count), result = rows
+        let count = Float(2 * radius + 1)
+        for y in 0..<h {
+            var sum: Float = 0
+            for x in -radius..<(w + radius) {
+                if x + radius < w { sum += field[y * w + x + radius] }
+                if x - radius > 0 { sum -= field[y * w + x - radius - 1] }
+                if x >= 0 && x < w { rows[y * w + x] = sum / count }
+            }
+        }
+        for x in 0..<w {
+            var sum: Float = 0
+            for y in -radius..<(h + radius) {
+                if y + radius < h { sum += rows[(y + radius) * w + x] }
+                if y - radius > 0 { sum -= rows[(y - radius - 1) * w + x] }
+                if y >= 0 && y < h { result[y * w + x] = sum / count }
+            }
+        }
+        return result
     }
 
-    private static func shade(x: Double, y: Double, depth: Double, nx: Double, ny: Double) -> RGB {
-        let bevel = exp(-depth / 9)
-        let light = max(0, 0.40 * nx + 0.89 * ny)
-        let warp = sin(3.6 * x + 2.1 * y) + 0.42 * sin(7.2 * x - 3 * y)
-        let flow = y - 0.30 * warp + 0.18 * x
-        let band = 0.5 + 0.5 * cos(17 * flow + 2.2 * bevel)
-        let refraction = 0.39 + 0.39 * flow + 0.19 * x + 0.12 * band
-        let body = prism(refraction) * (0.66 + 0.34 * band)
-        let rim = prism(refraction - 0.21 + 0.11 * ny) * (0.43 + 0.39 * light)
-        let edge = RGB(0.15, 0.17, 0.32) * exp(-depth / 0.85)
-        let arc = flow + 0.32 + 0.23 * (x - 0.38) * (x - 0.38)
-        let gloss = exp(-920 * arc * arc) * exp(-3.2 * (x - 0.19) * (x - 0.19))
-        let glint = bevel * pow(light, 4) * 0.85 + gloss * (1 - bevel) * 0.57
-        let base = body * (1 - 0.63 * bevel) + rim * bevel + edge
-        return base + (RGB(0.93, 0.98, 1) - base) * min(1, glint)
+    // Marching squares gives the compositor a closed lens contour, including the satellite bulbs.
+    private static func contour(_ mask: [UInt8], w: Int, scale: Int) -> Path {
+        let stride = 2 * width
+        var next = [Int: Int]()
+        for y in 0..<(height - 1) {
+            for x in 0..<(width - 1) {
+                let i = (y * w + x) * scale
+                let below = i + w * scale
+                let cell = (mask[i] >= 2 ? 1 : 0) | (mask[i + scale] >= 2 ? 2 : 0)
+                         | (mask[below + scale] >= 2 ? 4 : 0) | (mask[below] >= 2 ? 8 : 0)
+                let top = 2 * y * stride + 2 * x + 1
+                let left = top + stride - 1, right = left + 2, bottom = top + 2 * stride
+                switch cell {
+                case 1: next[top] = left
+                case 2: next[right] = top
+                case 3: next[right] = left
+                case 4: next[bottom] = right
+                case 5: next[top] = left; next[bottom] = right
+                case 6: next[bottom] = top
+                case 7: next[bottom] = left
+                case 8: next[left] = bottom
+                case 9: next[top] = bottom
+                case 10: next[right] = top; next[left] = bottom
+                case 11: next[right] = bottom
+                case 12: next[left] = right
+                case 13: next[top] = right
+                case 14: next[left] = top
+                default: break
+                }
+            }
+        }
+        func point(_ n: Int) -> CGPoint {
+            let offset = 0.5 / CGFloat(scale)
+            return CGPoint(x: CGFloat(n % stride) / 2 + offset, y: CGFloat(n / stride) / 2 + offset)
+        }
+        let path = CGMutablePath()
+        while let start = next.keys.first {
+            path.move(to: point(start))
+            var n = start
+            while let end = next.removeValue(forKey: n) {
+                n = end
+                path.addLine(to: point(n))
+            }
+            path.closeSubpath()
+        }
+        return Path(path)
     }
 
-    private static func render(scale: Int) -> CGImage? {
+    private typealias RGB = SIMD3<Double>
+
+    private static func render(scale: Int) -> Self? {
         let w = width * scale, h = height * scale
         let mask = coverage(w: w, h: h, scale: scale)
         let field = depths(mask, w: w, h: h)
-        let delta = 3 * scale
+        let outline = contour(mask, w: w, scale: scale)
+        let slope = smooth(field, w: w, h: h, radius: 5 * scale)
+        let delta = 4 * scale
         let normalizer = Double(2 * delta)
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        var reflection = rgba
         for row in 0..<h {
             for col in 0..<w {
                 let i = row * w + col
                 guard mask[i] > 0 else { continue }
-                let alpha = Double(mask[i]) / 4
-                let nx = Double(field[row * w + min(w - 1, col + delta)] - field[row * w + max(0, col - delta)]) / normalizer
-                let ny = Double(field[min(h - 1, row + delta) * w + col] - field[max(0, row - delta) * w + col]) / normalizer
-                let rgb = shade(x: (2 * Double(col) / Double(w) - 1) * 1.25, y: 2 * Double(row) / Double(h) - 1,
-                                depth: Double(field[i]) / Double(scale), nx: nx, ny: ny)
-                for channel in 0..<3 {
-                    rgba[i * 4 + channel] = UInt8((min(1, max(0, rgb[channel])) * alpha * 255).rounded())
+                let coverage = Double(mask[i]) / 4
+                let nx = Double(slope[row * w + min(w - 1, col + delta)] - slope[row * w + max(0, col - delta)]) / normalizer
+                let ny = Double(slope[min(h - 1, row + delta) * w + col] - slope[max(0, row - delta) * w + col]) / normalizer
+                let depth = Double(field[i]) / Double(scale)
+                let x = (Double(col) / Double(w) - 0.5) * 2
+                let y = (Double(row) / Double(h) - 0.5) * 2
+
+                // A rolled edge reflects two opposing area lights. The narrow interior caustic
+                // separates from the rim as the surface turns away from the light.
+                let bevel = exp(-depth / 9)
+                let normal = max(0.30, hypot(nx, ny))
+                let facing = (nx * 0.58 + ny * 0.81) / normal
+                let key = max(0, facing), bounce = max(0, -facing)
+                let rim = exp(-depth / 1.45)
+                let bend = (depth - 3.1 - 4.5 * bounce) / (1.15 + bounce)
+                let caustic = exp(-bend * bend)
+                let curve = y + 0.38 * x + 0.50 * x * x - 0.065
+                let reflected = curve + (ny + 0.40 * nx) * exp(-depth / 13) * 0.48
+                let pane = exp(-pow((reflected + 0.16) / 0.21, 2)) / (1 + exp(56 * (reflected + 0.04)))
+                let seam = exp(-pow((reflected + 0.04) / 0.012, 2))
+                let roll = exp(-pow((depth - 6) / 4.4, 2))
+                let prism = 0.5 + 0.5 * sin(3.4 * x - 2.8 * y + 2.8 * bevel + 2 * facing)
+                let violet = RGB(0.43, 0.31, 0.93), lagoon = RGB(0.12, 0.75, 0.82)
+                let tint = violet + (lagoon - violet) * (0.5 + 0.5 * sin(3 * x - 2.5 * y + 2.5 * bevel))
+                let pigment = 0.105 + 0.19 * pane + 0.15 * bevel
+                let absorption = bevel * 0.18 + roll * (0.32 + 0.34 * key)
+                let glint = rim * (0.49 + 0.50 * key) + caustic * (0.11 + 0.65 * bounce)
+                let spectral = RGB(0.28, 0.91, 1) + (RGB(1, 0.62, 0.79) - RGB(0.28, 0.91, 1)) * prism
+                let edgeLight = spectral + (RGB(repeating: 1) - spectral) * key
+                let white = RGB(repeating: 1)
+                var color = tint * pigment
+                var alpha = pigment
+                func coat(_ rgb: RGB, _ opacity: Double) {
+                    color = rgb * opacity + color * (1 - opacity)
+                    alpha = opacity + alpha * (1 - opacity)
                 }
-                rgba[i * 4 + 3] = UInt8((alpha * 255).rounded())
+                coat(RGB(0.045, 0.09, 0.23), absorption)
+                coat(spectral, roll * (0.12 + 0.32 * bounce))
+                coat(edgeLight, min(1, glint))
+                coat(white, 0.18 * pane + (0.14 + 0.33 * key) * seam)
+                for c in 0..<3 { rgba[i * 4 + c] = UInt8((color[c] * coverage * 255).rounded()) }
+                rgba[i * 4 + 3] = UInt8((alpha * coverage * 255).rounded())
+
+                let strip = exp(-pow((facing - 0.42 - 0.20 * x) / 0.18, 2))
+                let flare = min(1, strip * (0.9 * bevel + 0.27 * caustic) + seam * 0.19)
+                let pearl = RGB(0.85, 0.97, 1)
+                for c in 0..<3 { reflection[i * 4 + c] = UInt8((pearl[c] * flare * coverage * 255).rounded()) }
+                reflection[i * 4 + 3] = UInt8((flare * coverage * 255).rounded())
             }
         }
-        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                       space: colorSpace,
-                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        func image(_ pixels: [UInt8]) -> CGImage? {
+            guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+                  let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+            return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                           space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                           provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        }
+        guard let surface = image(rgba), let glint = image(reflection) else { return nil }
+        return Self(outline: outline, surface: surface, reflection: glint)
     }
 }

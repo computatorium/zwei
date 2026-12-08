@@ -7,7 +7,7 @@ local T = game.new {
   looks = {
     glass = { x = "accent", o = "pink" },
     ink = { x = "text", o = "dim", board = "none", tile = "surface" },
-    candy = { x = "#ff6b9a", o = "#3ec5c9", tile = "#ffffff22" },
+    candy = { x = "#ff6b9a", o = "#3ec5c9", tile = "fill" },
   },
 }
 

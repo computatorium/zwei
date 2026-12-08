@@ -57,9 +57,32 @@ impl Paths {
             &self.store,
         ] {
             use std::os::unix::fs::DirBuilderExt;
-            let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d);
+            let _ = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(d);
         }
     }
+}
+
+/// The first executable named `name` on PATH.
+pub fn which(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let runnable = |p: &PathBuf| {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if name.contains('/') {
+        return Some(expand(name)).filter(runnable);
+    }
+    if name.is_empty() {
+        return None;
+    }
+    std::env::var_os("PATH")?
+        .to_string_lossy()
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| std::path::Path::new(d).join(name))
+        .find(runnable)
 }
 
 /// Expand a leading `~` to the home directory.
@@ -218,8 +241,105 @@ fn transfer(from: &std::path::Path, to: &std::path::Path, moving: bool) -> std::
     dst.set_permissions(src.metadata()?.permissions())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+type Place = fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
+
+/// Whether no process `pid` exists any more.
+pub fn exited(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks whether the process exists.
+    let gone = unsafe { libc::kill(pid, 0) != 0 };
+    gone && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Rename without replacing; across volumes, copy then delete the source.
 pub fn move_exclusive(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    moved(from, to, rename_excl, true)
+}
+
+/// `fs::rename`, falling back to copy and delete across volumes.
+pub fn rename(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    moved(from, to, |a, b| std::fs::rename(a, b), false)
+}
+
+fn moved(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    place: Place,
+    exclusive: bool,
+) -> std::io::Result<()> {
+    match place(from, to) {
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => move_across(from, to, place, exclusive),
+        r => r,
+    }
+}
+
+fn remove_any(p: &std::path::Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(p)?.is_dir() {
+        std::fs::remove_dir_all(p)
+    } else {
+        std::fs::remove_file(p)
+    }
+}
+
+/// Copy next to `to`, place it, then delete `from`.
+/// Fails before copying when `exclusive` and `to` exists, or when the temporary name is taken.
+fn move_across(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    place: Place,
+    exclusive: bool,
+) -> std::io::Result<()> {
+    use std::io;
+    let name = to
+        .file_name()
+        .ok_or_else(|| io::Error::other("Invalid destination"))?;
+    let mut part = std::ffi::OsString::from(".");
+    part.push(name);
+    part.push(format!(".{}.part", std::process::id()));
+    let tmp = to.with_file_name(part);
+    for taken in [exclusive.then_some(to), Some(tmp.as_path())]
+        .into_iter()
+        .flatten()
+    {
+        if taken.symlink_metadata().is_ok() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+    }
+    if let Err(e) = copy_all(from, &tmp).and_then(|_| place(&tmp, to)) {
+        let _ = remove_any(&tmp);
+        return Err(e);
+    }
+    remove_any(from).map_err(|e| {
+        io::Error::other(format!(
+            "Copied, but could not remove {}: {e}",
+            from.display()
+        ))
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn copy_all(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let a = CString::new(from.as_os_str().as_bytes())?;
+    let b = CString::new(to.as_os_str().as_bytes())?;
+    let flags = libc::COPYFILE_DATA
+        | libc::COPYFILE_METADATA
+        | libc::COPYFILE_RECURSIVE
+        | libc::COPYFILE_NOFOLLOW
+        | libc::COPYFILE_EXCL;
+    if unsafe { libc::copyfile(a.as_ptr(), b.as_ptr(), std::ptr::null_mut(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn copy_all(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(libc::EXDEV))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_excl(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     use std::{ffi::CString, io, os::unix::ffi::OsStrExt};
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
@@ -244,9 +364,51 @@ pub fn move_exclusive(from: &std::path::Path, to: &std::path::Path) -> std::io::
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn move_exclusive(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
+fn rename_excl(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "Moving without replacement is unavailable",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn which_takes_paths_to_executables() {
+        assert_eq!(super::which("/bin/sh"), Some("/bin/sh".into()));
+        assert_eq!(super::which("/etc/hosts"), None);
+        assert_eq!(super::which("/no/such/tool"), None);
+        assert_eq!(super::which(""), None);
+    }
+
+    #[test]
+    fn move_across_copies_trees_and_removes_the_source() {
+        let root = std::env::temp_dir().join(format!("zwei-move-test-{}", std::process::id()));
+        let src = root.join("a");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/f.txt"), "hi").unwrap();
+        std::os::unix::fs::symlink("sub/f.txt", src.join("link")).unwrap();
+        let dst = root.join("b");
+        super::move_across(&src, &dst, super::rename_excl, true).unwrap();
+        assert!(!src.exists());
+        assert_eq!(
+            std::fs::read_to_string(dst.join("sub/f.txt")).unwrap(),
+            "hi"
+        );
+        assert!(std::fs::symlink_metadata(dst.join("link"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        std::fs::create_dir_all(&src).unwrap();
+        let e = super::move_across(&src, &dst, super::rename_excl, true).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(src.exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        let theirs = root.join(format!(".c.{}.part", std::process::id()));
+        std::fs::write(&theirs, "not ours").unwrap();
+        assert!(super::move_across(&src, &root.join("c"), super::rename_excl, false).is_err());
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "not ours");
+        assert!(src.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -94,11 +94,7 @@ end
 M.guarded = guarded
 
 local function entry(a, p, paths)
-  local out = { a.title, key = a.key, icon = a.icon, keep_open = a.keep_open }
-  if a.needs then
-    local ok, why = zwei.has(a.needs)
-    if not ok then out.disabled = why end
-  end
+  local out = { a.title, key = a.key, icon = a.icon, keep_open = a.keep_open, disabled = zwei.has.why(a) }
   if a.items then
     out.items = function() return a.items(p, paths) end
   elseif out.disabled then

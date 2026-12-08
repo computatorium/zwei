@@ -171,6 +171,15 @@ final class StageView: NSView {
             button.performClick(nil)
             return true
         }
+        if chord == "cmd+k", let canvas, let host = canvas.superview as? CanvasNode, host.box.hasMenu {
+            let id = host.box.id
+            let items = Core.dict("ui.event", ["app": app, "node": id, "type": "menu"]).list("menu")
+            guard !items.isEmpty else { return false }
+            Menus.popUp(items, in: canvas, at: NSPoint(x: canvas.bounds.midX, y: 12)) { [weak self] path in
+                self?.emit(id, "menupick", ["path": path])
+            }
+            return true
+        }
         return false
     }
 
@@ -432,12 +441,12 @@ final class TextNode: NSTextField, Node {
         let size = n.num("size")
         let weights: [String: NSFont.Weight] = ["light": .light, "medium": .medium, "semibold": .semibold, "bold": .bold]
         var f: NSFont
-        var c = NSColor.labelColor
+        var c = t.text
         switch n.str("style") {
         case "title": f = t.font(20, .semibold)
         case "headline": f = t.font(14, .semibold)
-        case "caption": f = t.font(11); c = .secondaryLabelColor
-        case "label": f = t.font(11, .semibold); c = .secondaryLabelColor
+        case "caption": f = t.font(11); c = t.dim
+        case "label": f = t.font(11, .semibold); c = t.dim
         case "mono": f = .monospacedSystemFont(ofSize: 12, weight: .regular)
         case "digits": f = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         default: f = t.font(13)
@@ -475,7 +484,7 @@ final class IconNode: NSImageView, Node {
         let size = CGFloat(n.num("size", 18))
         image = Icons.image(n.str("icon"), size: size)
         imageScaling = .scaleProportionallyUpOrDown
-        contentTintColor = n.str("color").isEmpty ? .secondaryLabelColor : Theme.current.color(n.str("color"))
+        contentTintColor = n.str("color").isEmpty ? Theme.current.dim : Theme.current.color(n.str("color"))
         pin(.width, size, \.width)
         pin(.height, size, \.height)
     }
@@ -498,13 +507,13 @@ final class ButtonNode: NSButton, Node {
         controlSize = n.str("size") == "small" ? .small : n.str("size") == "large" ? .large : .regular
         if style == "plain" || style == "icon" {
             isBordered = false
-            contentTintColor = n.str("color").isEmpty ? .secondaryLabelColor : Theme.current.color(n.str("color"))
+            contentTintColor = n.str("color").isEmpty ? Theme.current.dim : Theme.current.color(n.str("color"))
         } else {
             isBordered = true
             bezelStyle = style == "push" || Theme.current.material == "solid" ? .push : .glass
         }
         image = Icons.image(n.str("icon"), size: CGFloat(n.num("icon_size", 16)))
-        if title.isEmpty, isBordered { contentTintColor = .labelColor }
+        if title.isEmpty, isBordered { contentTintColor = Theme.current.text }
         imagePosition = title.isEmpty ? .imageOnly : (image == nil ? .noImage : .imageLeading)
         setAccessibilityLabel(title.isEmpty ? n.str("tip").nilIfEmpty : nil)
         isEnabled = n.str("disabled").isEmpty && n["enabled"] as? Bool != false
@@ -638,7 +647,7 @@ final class FieldNode: NSTextField, Node, NSTextFieldDelegate {
         if currentEditor() == nil { stringValue = n.str("value") }
         placeholderString = n.str("placeholder")
         controlSize = n.str("size") == "regular" ? .regular : .small
-        font = n.bool("mono") ? .monospacedSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: NSFont.smallSystemFontSize + 1)
+        font = n.bool("mono") ? .monospacedSystemFont(ofSize: 12, weight: .regular) : Theme.current.font(NSFont.smallSystemFontSize + 1)
         bezelStyle = .roundedBezel
         isEnabled = n["enabled"] as? Bool != false
         setContentHuggingPriority(.init(200), for: .horizontal)
@@ -723,6 +732,7 @@ final class CardNode: NSView, Node, Container, FillColumn {
     private var surface: NSView?
     private let inner = NSStackView()
     private var style = ""
+    private var tint = ""
 
     var children: [NSView] {
         get { inner.arrangedSubviews }
@@ -733,7 +743,9 @@ final class CardNode: NSView, Node, Container, FillColumn {
     }
 
     func apply(_ n: [String: Any], _ stage: StageView) {
-        let s = n.str("style").isEmpty ? "fill" : n.str("style")
+        let t = Theme.current
+        var s = n.str("style").isEmpty ? "fill" : n.str("style")
+        if s == "glass" || s == "clear", t.material == "solid" { s = "fill" }
         let radius = CGFloat(n.num("radius", 12))
         if s != style || surface == nil {
             style = s
@@ -771,10 +783,9 @@ final class CardNode: NSView, Node, Container, FillColumn {
         } else if let l = surface?.layer {
             l.cornerRadius = radius
             l.cornerCurve = .continuous
-            let fill = n.str("color").isEmpty ? Theme.current.color(s == "plain" ? "clear" : "surface")
-                : Theme.current.color(n.str("color"))
-            l.backgroundColor = fill.cgColor
         }
+        tint = n.str("color")
+        paint()
         let axis = n.str("axis")
         inner.orientation = axis == "horizontal" || axis == "h" ? .horizontal : .vertical
         fillsColumnWidth = inner.orientation == .vertical && n.str("align") == "fill"
@@ -790,9 +801,20 @@ final class CardNode: NSView, Node, Container, FillColumn {
         inner.edgeInsets = insets(n["pad"] ?? NSNumber(value: 12))
     }
 
+    /// Resolves the dynamic colours for this view's appearance in one place.
+    private func paint() {
+        guard let l = surface?.layer, !(surface is NSGlassEffectView) else { return }
+        let t = Theme.current
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            l.backgroundColor = (tint.isEmpty ? t.color(style == "plain" ? "clear" : "surface") : t.color(tint)).cgColor
+            l.borderColor = t.line.cgColor
+            l.borderWidth = style != "plain" && t.material == "solid" && tint.isEmpty ? 1 : 0
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        if let l = surface?.layer, style == "fill" { l.backgroundColor = Theme.current.color("surface").cgColor }
+        paint()
     }
 }
 
@@ -951,7 +973,7 @@ final class ColorNode: NSColorWell, Node {
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
         colorWellStyle = .minimal
-        if !isActive { color = NSColor(hex: n.str("value")) ?? .controlAccentColor }
+        if !isActive { color = NSColor(hex: n.str("value")) ?? Theme.current.accent }
         target = self
         action = #selector(changed)
         pin(.width, 38, \.width)
@@ -992,7 +1014,7 @@ final class StepperNode: NSStackView, Node, NSTextFieldDelegate {
         field.delegate = self
         field.translatesAutoresizingMaskIntoConstraints = false
         field.widthAnchor.constraint(equalToConstant: duration ? 84 : 64).isActive = true
-        unit.textColor = .secondaryLabelColor
+        unit.textColor = Theme.current.dim
         stepper.target = self
         stepper.action = #selector(stepped)
         stepper.valueWraps = false

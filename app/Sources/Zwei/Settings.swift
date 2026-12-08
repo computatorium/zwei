@@ -242,6 +242,7 @@ final class SettingsModel: ObservableObject {
 
     func reload() {
         sources = nil
+        Looks.invalidate()
         Trace.span("Settings schema") { reloadOptions() }
         packages = Trace.span("Settings packages") {
             (Core.call("packages") as? [[String: Any]] ?? []).filter { $0.str("name") != "user" && $0.str("name") != "zwei" }
@@ -399,7 +400,7 @@ final class Settings: NSObject, NSWindowDelegate {
         }
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 620),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             w.toolbarStyle = .unified
             w.isReleasedWhenClosed = false
             w.contentViewController = SettingsHostingController(rootView: SettingsView(model: model))
@@ -444,7 +445,6 @@ final class Settings: NSObject, NSWindowDelegate {
         pending = true
         DispatchQueue.main.async {
             self.pending = false
-            Looks.invalidate()
             self.model.reload()
             self.updateTitle(self.model.tab, query: self.model.search)
         }
@@ -466,6 +466,7 @@ struct SettingsView: View {
         NavigationSplitView(columnVisibility: Binding(get: { model.showsOutline ? .all : .detailOnly },
                                                       set: { model.showsOutline = $0 != .detailOnly })) {
             SettingsSidebar(model: model)
+                .toolbar(removing: .sidebarToggle)
                 .navigationSplitViewColumnWidth(min: 190, ideal: 224, max: 280)
                 .clipped()
         } detail: {
@@ -479,9 +480,14 @@ struct SettingsView: View {
                         .id(model.tab)
                 }
             }
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Button("Toggle Sidebar", systemImage: "sidebar.leading") { withAnimation { model.showsOutline.toggle() } }
+                        .help(model.showsOutline ? "Hide Sidebar" : "Show Sidebar")
+                }
+            }
         }
         .navigationSplitViewStyle(.balanced)
-        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .searchable(text: $model.search, placement: .toolbar, prompt: "Search Settings")
         .frame(minWidth: 680, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity, alignment: .topLeading)
         .alert("Couldn’t Save Setting", isPresented: Binding(get: { model.writeError != nil }, set: { if !$0 { model.writeError = nil } })) {
@@ -622,7 +628,7 @@ private struct CategoryForm: View {
             .clipped()
             .coordinateSpace(name: "settings-detail")
             .background {
-                SidebarTitlebarInset(inset: $titlebarInset).allowsHitTesting(false).accessibilityHidden(true)
+                TitlebarInset(inset: $titlebarInset).allowsHitTesting(false).accessibilityHidden(true)
             }
             .scrollPosition($position, anchor: .top)
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.05) { visibleRows = $0 }
@@ -755,7 +761,7 @@ struct OptionsForm: View {
     @ObservedObject var model: SettingsModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let sections: [Page.Section]
-    var header: ((Page.Section) -> AnyView)?
+    var header: (Page.Section) -> AnyView
     var showsSubgroup: ((Page.Section, String) -> Bool)?
 
     var reveal: ((Opt) -> Void)?
@@ -796,10 +802,8 @@ struct OptionsForm: View {
 
     @ViewBuilder private var rows: some View {
         let insets = large ? EdgeInsets(top: 7, leading: 0, bottom: 7, trailing: 0) : nil
-        if header == nil, Looks.previews(sections) { Section { AppearancePreview(model: model) } }
         ForEach(sections, id: \.group) { s in
             Section {
-                if header == nil { Looks.pickers(model, s) }
                 ForEach(s.subs, id: \.sub) { sub in
                     if !sub.sub.isEmpty, showsSubgroup?(s, sub.sub) != false {
                         Text(sub.sub)
@@ -807,7 +811,7 @@ struct OptionsForm: View {
                             .foregroundStyle(.secondary)
                             .accessibilityAddTraits(.isHeader)
                     }
-                    ForEach(sub.opts.filter { header != nil || !Looks.replaced.contains($0.key) }) { o in
+                    ForEach(sub.opts) { o in
                         OptionRow(opt: o, set: { [weak model] v in _ = model?.set(o.key, v) },
                                   reset: { [weak model] in model?.reset(o.key) }, drafts: model,
                                   reveal: reveal.map { show in { show(o) } })
@@ -830,11 +834,7 @@ struct OptionsForm: View {
                     }
                 }
             } header: {
-                if let header {
-                    header(s)
-                } else if !s.group.isEmpty, let first = s.subs.lazy.flatMap(\.opts).first {
-                    Text(s.group).id("group|" + first.key)
-                }
+                header(s)
             }
         }
     }
@@ -1016,7 +1016,7 @@ struct OptionRow: View {
         case "duration":
             DurationRow(title: opt.title, seconds: (opt.value as? NSNumber)?.doubleValue ?? 0, commit: { set($0) })
         case "color":
-            ColorRow(title: opt.title, hex: opt.value as? String ?? "", commit: { set($0) })
+            ColorRow(title: opt.title, hex: opt.value as? String ?? "", alpha: ColorRow.translucent.contains(opt.key), commit: { set($0) })
         case "hotkey" where opt.key == "launcher.hotkey":
             LauncherShortcutControl(opt: opt, set: set)
         case "hotkey":
@@ -1329,14 +1329,20 @@ struct TextRow: View {
 struct ColorRow: View {
     let title: String
     let hex: String
+    var alpha = false
     let commit: (String) -> Void
+
+    /// Colours that may be see-through, written as #rrggbbaa.
+    static let translucent: Set<String> = ["appearance.tint", "appearance.background", "appearance.accent",
+                                           "appearance.separator", "appearance.selection_color"]
 
     private var shown: NSColor { NSColor(hex: hex) ?? .controlAccentColor }
 
-    static func hex(_ c: NSColor) -> String? {
+    static func hex(_ c: NSColor, alpha: Bool = false) -> String? {
         guard let n = c.usingColorSpace(.sRGB) else { return nil }
-        return String(format: "#%02x%02x%02x", Int((n.redComponent * 255).rounded()), Int((n.greenComponent * 255).rounded()),
-                      Int((n.blueComponent * 255).rounded()))
+        func b(_ v: CGFloat) -> Int { Int((v * 255).rounded()) }
+        let rgb = String(format: "#%02x%02x%02x", b(n.redComponent), b(n.greenComponent), b(n.blueComponent))
+        return alpha && n.alphaComponent < 1 ? rgb + String(format: "%02x", b(n.alphaComponent)) : rgb
     }
 
     var body: some View {
@@ -1349,10 +1355,10 @@ struct ColorRow: View {
                         .buttonStyle(.plain).help("Use Automatic")
                 }
                 ColorPicker(title, selection: Binding(get: { Color(nsColor: shown) }, set: { c in
-                    let h = Self.hex(NSColor(c))
-                    guard let h, h != Self.hex(shown) else { return }
+                    let h = Self.hex(NSColor(c), alpha: alpha)
+                    guard let h, h != Self.hex(shown, alpha: alpha) else { return }
                     commit(h)
-                }), supportsOpacity: false).labelsHidden().opacity(hex.isEmpty ? 0.45 : 1)
+                }), supportsOpacity: alpha).labelsHidden().opacity(hex.isEmpty ? 0.45 : 1)
             }
         }
     }
@@ -1854,7 +1860,7 @@ final class HotkeyButton: NSButton {
     }
 }
 
-private struct SidebarTitlebarInset: NSViewRepresentable {
+private struct TitlebarInset: NSViewRepresentable {
     @Binding var inset: CGFloat
 
     final class Probe: NSView {
@@ -1919,7 +1925,6 @@ private struct PackageControlStyle: ButtonStyle {
 private struct SettingsSidebar: View {
     @ObservedObject var model: SettingsModel
     @State private var source = ""
-    @State private var titlebarInset: CGFloat = 0
 
     private struct Row: Identifiable {
         let id: String
@@ -2052,29 +2057,27 @@ private struct SettingsSidebar: View {
     var body: some View {
         let rows = rows
         let selected = model.outlineSelection ?? major
-        VStack(spacing: 0) {
-            List(selection: Binding<String?>(get: {
-                if rows.contains(where: { $0.id == selected }) { return selected }
-                return model.tab == "packages" && !model.expandedOutline.contains("packages") ? "packages" : major
-            }, set: { id in
-                guard let id, id != (model.outlineSelection ?? major) || !model.search.isEmpty,
-                      let row = rows.first(where: { $0.id == id }) else { return }
-                select(row)
-            })) {
-                ForEach(rows) { row in
-                    rowView(row)
-                        .tag(row.id)
-                }
+        List(selection: Binding<String?>(get: {
+            if rows.contains(where: { $0.id == selected }) { return selected }
+            return model.tab == "packages" && !model.expandedOutline.contains("packages") ? "packages" : major
+        }, set: { id in
+            guard let id, id != (model.outlineSelection ?? major) || !model.search.isEmpty,
+                  let row = rows.first(where: { $0.id == id }) else { return }
+            select(row)
+        })) {
+            ForEach(rows) { row in
+                rowView(row)
+                    .tag(row.id)
             }
-            .listStyle(.sidebar)
-            .scrollEdgeEffectStyle(.hard, for: .top)
-            .scrollClipDisabled(false)
-            .clipped()
-            .contentShape(Rectangle())
-            .padding(.top, titlebarInset)
+        }
+        .listStyle(.sidebar)
+        .scrollEdgeEffectStyle(.hard, for: .top)
+        .scrollClipDisabled(false)
+        .clipped()
+        .contentShape(Rectangle())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.tab == "packages" { packageActions }
         }
-        .background { SidebarTitlebarInset(inset: $titlebarInset).allowsHitTesting(false).accessibilityHidden(true) }
     }
 
     private func rowView(_ row: Row) -> some View {
@@ -2237,7 +2240,14 @@ struct PackageRow: View {
         } label: { Label("Open In", systemImage: "arrow.up.forward.app") }
         if !builtin {
             Divider()
-            Button("Uninstall", role: .destructive) { Core.call("pkg.remove", ["name": installName]) }
+            Button("Uninstall…", role: .destructive) {
+                let a = NSAlert()
+                a.messageText = "Uninstall \(installName)?"
+                a.informativeText = "Zwei deletes the package's folder, including any changes you made in it. A linked folder is only unlinked."
+                a.addButton(withTitle: "Uninstall").hasDestructiveAction = true
+                a.addButton(withTitle: "Cancel")
+                if a.runModal() == .alertFirstButtonReturn { Core.call("pkg.remove", ["name": installName]) }
+            }
         }
     }
 

@@ -23,6 +23,8 @@ struct SwitchItem {
     var pinned = false
     var count = 0
     var tab = (0, 0)
+    var nativeTab: SwitcherNativeTabs.Group?
+    var memo = ""
 
     var key: String { "\(kind.rawValue):\(pid):\(wid):\(tab.0).\(tab.1):\(path)" }
     var previewID: CGWindowID { wid == 0 ? previewWindow : wid }
@@ -31,7 +33,9 @@ struct SwitchItem {
     var subtitle: String {
         switch kind {
         case .app: return hidden ? "Hidden" : count > 1 ? "\(count) windows" : ""
-        case .window: return minimized ? "\(name) · Minimized" : hidden ? "\(name) · Hidden" : name
+        case .window:
+            let n = count > 1 ? "\(name) · \(count) tabs" : name
+            return minimized ? "\(n) · Minimized" : hidden ? "\(n) · Hidden" : n
         case .tab: return "\(name) · Tab"
         case .launch: return "Open"
         }
@@ -187,6 +191,16 @@ private struct TapState {
     var searching = false
 }
 
+/// One drill level: an app's windows, or one window's tabs.
+private struct Level {
+    var pid: pid_t
+    var wid: CGWindowID = 0
+    var tabs = false
+    var crumb: String
+    var from: String
+    var native: [SwitchItem] = []
+}
+
 struct WinRec {
     var pid: pid_t
     var wid: CGWindowID
@@ -209,6 +223,9 @@ final class Switcher: NSObject, ObservableObject {
     // A consumed key-down outlives its overlay. Only its owning session can act on repeats.
     private var consumedKeys: [Int: Int] = [:]
     private var frontNames: [String] = []
+    private var captureFrontPID: pid_t = 0
+    /// The app a commit is bringing forward; its activation is not a foreign focus change.
+    private var expectedFront: (pid: pid_t, until: Date) = (0, .distantPast)
     private var frontPID: pid_t = 0
     private var captureSuspended = false
     private var captureRequested = false
@@ -242,14 +259,21 @@ final class Switcher: NSObject, ObservableObject {
     private let view = SwitcherView()
     private var base: [SwitchItem] = []
     private(set) var items: [SwitchItem] = []
-    private var index = 0
+    private var index = 0 {
+        didSet {
+            if index != oldValue, nativeTabRequest != nil { cancelNativeTabRequest() }
+        }
+    }
     private(set) var active = false
     private var shown = false
     private var moved = false
     private var backwards = false
     private var searching = false
     private var query = ""
-    private var drill: (pid: pid_t, tabs: Bool, origin: String)?
+    private var levels: [Level] = []
+    private var drill: Level? { levels.last }
+    private var nativeTabRequest: DispatchWorkItem?
+    private var nativeTabGeneration = 0
     private var showWork: DispatchWorkItem?
     private var mru: [pid_t] = []
     private var wmru: [CGWindowID] = []
@@ -267,10 +291,13 @@ final class Switcher: NSObject, ObservableObject {
     private let work = DispatchQueue(label: "zwei.switcher", qos: .userInitiated)
     private let badgeWork = DispatchQueue(label: "zwei.switcher.badges", qos: .utility)
     private let actq = DispatchQueue(label: "zwei.switcher.act", qos: .userInteractive)
+    private let nativeTabQueue = DispatchQueue(label: "zwei.switcher.native-tabs", qos: .userInitiated)
     private var zorderSnapshot: [(pid_t, CGWindowID)] = []
     private var snap: [WinRec] = []
     private var badges: [String: String] = [:]
     private var tabs: [pid_t: [(Int, Int, Bool, String, String)]] = [:]
+    private var tabsAt: [pid_t: Date] = [:]
+    private var tabsLoading = Set<pid_t>()
     private var installed: [(String, String)] = []
     private var installedAt = Date.distantPast
 
@@ -421,9 +448,10 @@ final class Switcher: NSObject, ObservableObject {
     func reload(apply: Bool = true) {
         let old = cfg
         cfg = SwitchCfg.load()
+        Tabs.load()
         let changed = old.trigger != cfg.trigger || old.sticky != cfg.sticky || old.search != cfg.search || old.searchKey != cfg.searchKey
         if !cfg.badges { badges = [:] }
-        if !cfg.tabs && !active { tabs = [:] }
+        if !cfg.tabs && !active { tabs = [:]; tabsAt = [:] }
         cfgLoaded = true
         var t = TapCfg()
         let (mods, key) = Keys.split(cfg.trigger.lowercased())
@@ -469,13 +497,14 @@ final class Switcher: NSObject, ObservableObject {
         observers.append(ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let self, let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             self.touch(app.processIdentifier)
+            guard app.isActive else { return }
             self.setFront(app)
             let pid = app.processIdentifier
             if self.currentTap != nil || self.active {
                 self.scheduleRefresh()
                 self.work.async {
-                    guard AXIsProcessTrusted(), let w = AX.attr(Switcher.axApp(pid), kAXFocusedWindowAttribute),
-                          CFGetTypeID(w) == AXUIElementGetTypeID(), let id = AX.id(w as! AXUIElement) else { return }
+                    guard AXIsProcessTrusted(), let w = AX.element(AX.attr(Switcher.axApp(pid), kAXFocusedWindowAttribute)),
+                          let id = AX.id(w) else { return }
                     DispatchQueue.main.async {
                         guard self.frontPID == pid else { return }
                         self.touchWin(id)
@@ -507,13 +536,33 @@ final class Switcher: NSObject, ObservableObject {
         SwitchIcons.warm(NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular })
     }
 
-    private func setFront(_ app: NSRunningApplication) {
-        frontPID = app.processIdentifier
+    @discardableResult
+    private func setFront(_ app: NSRunningApplication) -> Bool {
+        let pid = app.processIdentifier
+        frontPID = pid
         let path = app.bundleURL?.path
         let names = [app.bundleIdentifier, app.localizedName, path, app.bundleURL?.deletingPathExtension().lastPathComponent]
             .compactMap { $0?.lowercased() }
         lock.lock()
+        let expected = Self.anticipated(pid, expectedFront)
+        if expected { expectedFront = (0, .distantPast) }
+        let changed = captureFrontPID != 0 && captureFrontPID != pid && !expected
+        captureFrontPID = pid
         frontNames = names
+        if changed { resetTapSession() }
+        let passes = frontNames.contains(where: tcfg.pass.contains)
+        lock.unlock()
+        if changed && active { cancel() }
+        return !changed && !passes
+    }
+
+    static func anticipated(_ pid: pid_t, _ expected: (pid: pid_t, until: Date), now: Date = Date()) -> Bool {
+        pid != 0 && expected.pid == pid && now < expected.until
+    }
+
+    private func expectFront(_ pid: pid_t) {
+        lock.lock()
+        expectedFront = (pid, Date() + 2)
         lock.unlock()
     }
 
@@ -552,11 +601,7 @@ final class Switcher: NSObject, ObservableObject {
 
     // MARK: snapshot (work queue)
 
-    static func axApp(_ pid: pid_t) -> AXUIElement {
-        let e = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(e, 0.15)
-        return e
-    }
+    static func axApp(_ pid: pid_t) -> AXUIElement { AX.app(pid, timeout: 0.15) }
 
     static func zorder() -> [(pid_t, CGWindowID)] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -626,6 +671,7 @@ final class Switcher: NSObject, ObservableObject {
         let gate = NSLock()
         var out: [WinRec] = []
         var seen = Set<CGWindowID>()
+        var readable = Set<pid_t>()
         DispatchQueue.concurrentPerform(iterations: pids.count) { i in
             let pid = pids[i]
             var mine: [WinRec] = []
@@ -639,14 +685,20 @@ final class Switcher: NSObject, ObservableObject {
             gate.lock()
             out += mine
             mine.forEach { seen.insert($0.wid) }
+            if !mine.isEmpty { readable.insert(pid) }
             gate.unlock()
         }
-        let remaining = info.filter { !seen.contains($0.key) && $0.value.frame.width >= 120 && $0.value.frame.height >= 80 }
-        for (id, c) in remaining where c.on {
+        // Windows Accessibility doesn't list: other Spaces, or apps it can't read. Apps it can read list every window on
+        // this Space, so their other on-screen windows are helpers such as Chrome's omnibox popup. Untitled ones are too.
+        let named = CGPreflightScreenCaptureAccess()
+        let remaining = info.filter {
+            !seen.contains($0.key) && $0.value.frame.width >= 120 && $0.value.frame.height >= 80 && (!named || !$0.value.name.isEmpty)
+        }
+        for (id, c) in remaining where c.on && !readable.contains(c.pid) {
             out.append(WinRec(pid: c.pid, wid: id, title: c.name, ax: nil, minimized: false, onScreen: true, frame: c.frame))
         }
         let others = remaining.filter { !$0.value.on }
-        if !others.isEmpty, let spaces = SLS.spaces(Array(others.keys)) {
+        if !others.isEmpty, let spaces = SLS.elsewhere(Array(others.keys)) {
             for (id, c) in others where spaces.contains(id) {
                 out.append(WinRec(pid: c.pid, wid: id, title: c.name, ax: nil, minimized: false, onScreen: false, frame: c.frame))
             }
@@ -675,7 +727,7 @@ final class Switcher: NSObject, ObservableObject {
     }
 
     private func targetScreen() -> NSScreen? {
-        if cfg.display == "mouse" { return NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main }
+        if cfg.display == "mouse" { return Theme.mouseScreen }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if let w = snap.first(where: { $0.pid == front && $0.onScreen }), let s = Switcher.screen(containing: w.frame) { return s }
         return NSScreen.main
@@ -719,6 +771,16 @@ final class Switcher: NSObject, ObservableObject {
         var per: [pid_t: [WinRec]] = [:]
         for w in wins { per[w.pid, default: []].append(w) }
         let anyWin = Set(snap.map(\.pid))
+        var tabN: [CGWindowID: Int] = [:], memo: [CGWindowID: String] = [:]
+        for (pid, ts) in tabs {
+            guard let ws = per[pid] else { continue }
+            let ids = Self.scripted(ts, ws)
+            for t in ts {
+                guard let w = ids[t.0] else { continue }
+                tabN[w, default: 0] += 1
+                if t.2 { memo[w] = "\(pid)\t\(t.4)" }
+            }
+        }
 
         func appItem(_ a: NSRunningApplication) -> SwitchItem {
             var it = SwitchItem(kind: .app, pid: a.processIdentifier, app: a, path: a.bundleURL?.path ?? "", bundle: a.bundleIdentifier ?? "",
@@ -737,6 +799,8 @@ final class Switcher: NSObject, ObservableObject {
             it.title = w.title.isEmpty ? it.name : w.title
             it.minimized = w.minimized
             it.depth = depth
+            it.count = tabN[w.wid] ?? 0
+            it.memo = memo[w.wid] ?? ""
             if depth > 0 { it.badge = "" }
             return it
         }
@@ -747,15 +811,13 @@ final class Switcher: NSObject, ObservableObject {
         }
         let sortedApps = apps.filter(appsOK).sorted { (rank[$0.processIdentifier] ?? .max) < (rank[$1.processIdentifier] ?? .max) }
 
-        var out: [SwitchItem] = []
-        if let d = drill, let a = byPid[d.pid] {
-            if d.tabs {
-                out = tabItems(a, depth: 0)
-            } else {
-                out = (per[d.pid] ?? []).map { winItem($0, a, 0) }
-            }
-            return out
+        if let d = drill {
+            guard let a = byPid[d.pid] else { return [] }
+            if !d.tabs { return (per[d.pid] ?? []).map { winItem($0, a, 0) } }
+            return d.native.isEmpty ? tabItems(a, depth: 0, per[d.pid] ?? [], only: d.wid) : d.native
         }
+        let inline = cfg.tabs && currentLayout == "list"
+        var out: [SwitchItem] = []
         switch !query.isEmpty && mode == "apps" ? "grouped" : mode {
         case "windows":
             for w in wins { if let a = byPid[w.pid] { out.append(winItem(w, a, 0)) } }
@@ -763,27 +825,49 @@ final class Switcher: NSObject, ObservableObject {
         case "grouped":
             for a in sortedApps {
                 out.append(appItem(a))
-                if let ws = per[a.processIdentifier], ws.count > 1 || cfg.tabs || !query.isEmpty { out += ws.map { winItem($0, a, 1) } }
+                if let ws = per[a.processIdentifier], ws.count > 1 || inline || !query.isEmpty { out += ws.map { winItem($0, a, 1) } }
             }
         default:
             out = sortedApps.map(appItem)
         }
-        if cfg.tabs { out = withTabs(out, byPid) }
+        if inline { out = withTabs(out, byPid, per) }
         return pin(out)
     }
 
-    private func tabItems(_ a: NSRunningApplication, depth: Int) -> [SwitchItem] {
-        (tabs[a.processIdentifier] ?? []).map { t in
+    /// Tab rows, all or one window's. The front tab of a window previews it; the others show their last capture.
+    private func tabItems(_ a: NSRunningApplication, depth: Int, _ wins: [WinRec], only: CGWindowID = 0) -> [SwitchItem] {
+        let ts = tabs[a.processIdentifier] ?? []
+        let ids = Self.scripted(ts, wins)
+        return ts.compactMap { t in
+            let wid = ids[t.0] ?? 0
+            if only != 0 && wid != only { return nil }
             var it = SwitchItem(kind: .tab, pid: a.processIdentifier, app: a, path: a.bundleURL?.path ?? "", bundle: a.bundleIdentifier ?? "",
                                 name: a.localizedName ?? "", title: t.4.isEmpty ? "Untitled" : t.4)
             it.tab = (t.0, t.1)
             it.depth = depth
             it.hidden = a.isHidden
+            it.memo = "\(a.processIdentifier)\t\(t.4)"
+            if t.2 { it.previewWindow = wid }
             return it
         }
     }
 
-    private func withTabs(_ list: [SwitchItem], _ byPid: [pid_t: NSRunningApplication]) -> [SwitchItem] {
+    /// Scripted window index to window id: by title (Chromium appends " - <Browser>" and maybe a profile), else by order.
+    private static func scripted(_ ts: [(Int, Int, Bool, String, String)], _ wins: [WinRec]) -> [Int: CGWindowID] {
+        var names: [(Int, String)] = []
+        for t in ts where names.last?.0 != t.0 { names.append((t.0, t.3)) }
+        var out: [Int: CGWindowID] = [:], used = Set<CGWindowID>()
+        for (i, n) in names where !n.isEmpty {
+            guard let w = wins.first(where: { !used.contains($0.wid) && ($0.title == n || $0.title.hasPrefix(n + " - ")) }) else { continue }
+            out[i] = w.wid
+            used.insert(w.wid)
+        }
+        guard names.count == wins.count else { return out }
+        for (i, _) in names where out[i] == nil && wins.indices.contains(i - 1) && !used.contains(wins[i - 1].wid) { out[i] = wins[i - 1].wid }
+        return out
+    }
+
+    private func withTabs(_ list: [SwitchItem], _ byPid: [pid_t: NSRunningApplication], _ per: [pid_t: [WinRec]]) -> [SwitchItem] {
         var out: [SwitchItem] = []
         var done = Set<pid_t>()
         for (i, it) in list.enumerated() {
@@ -792,7 +876,7 @@ final class Switcher: NSObject, ObservableObject {
             let last = list.lastIndex { $0.pid == it.pid } ?? i
             guard i == last else { continue }
             done.insert(it.pid)
-            out += tabItems(a, depth: it.depth + 1)
+            out += tabItems(a, depth: it.depth + 1, per[it.pid] ?? [])
         }
         return out
     }
@@ -904,11 +988,13 @@ final class Switcher: NSObject, ObservableObject {
             guard code == c.code, triggerMods == c.mods,
                   !frontNames.contains(where: c.pass.contains), canConsume() else { return false }
             let next = id + 1
+            let foreground = captureFrontPID
             consumedKeys[code] = next
             tstate = TapState(id: next, active: true, sticky: c.sticky || c.mods.isEmpty)
             let back = !c.mods.contains(.maskShift) && flags.contains(.maskShift)
             DispatchQueue.main.async {
-                guard self.session < next, self.captureAcceptsInput else { return }
+                guard self.session < next, self.captureAcceptsInput,
+                      self.checkForeground(foreground) else { return }
                 self.session = next
                 self.begin(back: back)
             }
@@ -952,7 +1038,16 @@ final class Switcher: NSObject, ObservableObject {
     }
 
     private func ownsSession(_ id: Int) -> Bool {
-        session == id && captureAcceptsInput
+        lock.lock()
+        let current = session == id && captureAcceptsInputLocked
+        let foreground = captureFrontPID
+        lock.unlock()
+        return current && checkForeground(foreground)
+    }
+
+    private func checkForeground(_ expected: pid_t) -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != expected else { return true }
+        return setFront(app)
     }
 
     private func checkMods() {
@@ -961,8 +1056,9 @@ final class Switcher: NSObject, ObservableObject {
         lock.lock()
         let release = tstate.id == session && tstate.active && !tstate.sticky && !have.isSuperset(of: tcfg.mods) && canConsume()
         if release { tstate.active = false }
+        let foreground = captureFrontPID
         lock.unlock()
-        if release { commit() }
+        if release && checkForeground(foreground) { commit() }
     }
 
     // MARK: main thread
@@ -990,7 +1086,7 @@ final class Switcher: NSObject, ObservableObject {
         backwards = back
         searching = false
         query = ""
-        drill = nil
+        levels = []
         base = build()
         items = base
         guard !items.isEmpty || sticky else {
@@ -998,6 +1094,7 @@ final class Switcher: NSObject, ObservableObject {
             return
         }
         index = initial(items, back: back)
+        prefetchPreviews()
         showWork?.cancel()
         if !sticky {
             let work = DispatchWorkItem { [weak self] in self?.present() }
@@ -1020,9 +1117,21 @@ final class Switcher: NSObject, ObservableObject {
 
     private func capturePreviews() {
         guard shown, capturesPreviews else { return }
-        let width = cfg.previewStyle.captureWidth(thumbWidth * 2)
-        Thumbs.capture(view.previewIDs(), width: width, style: cfg.previewStyle) { [weak self] id in
-            self?.view.previewArrived(id)
+        capture(view.previewIDs())
+    }
+
+    /// Starts captures on the trigger, during the show delay, so the panel opens with fresh previews.
+    private func prefetchPreviews() {
+        guard currentLayout == "previews", cfg.previewStyle.needsScreenRecording, items.indices.contains(index),
+              CGPreflightScreenCaptureAccess() else { return }
+        capture(Thumbs.visibleIDs(items.lazy.map(\.previewID), selected: items[index].previewID))
+    }
+
+    private func capture(_ ids: Set<CGWindowID>) {
+        Thumbs.capture(ids, width: cfg.previewStyle.captureWidth(thumbWidth * 2), style: cfg.previewStyle) { [weak self] ids in
+            guard let self, self.active else { return }
+            for it in self.items where !it.memo.isEmpty && ids.contains(it.previewID) { Thumbs.remember(it.memo, it.previewID) }
+            if self.shown { self.view.previewArrived(ids) }
         }
     }
 
@@ -1056,7 +1165,7 @@ final class Switcher: NSObject, ObservableObject {
         if let keep, let i = items.firstIndex(where: { $0.key == keep }) {
             index = i
         } else if !query.isEmpty || drill != nil {
-            index = 0
+            index = query.isEmpty ? Self.front(items) : 0
         } else {
             index = min(index, max(0, items.count - 1))
             if !moved { index = initial(items, back: backwards) }
@@ -1101,6 +1210,7 @@ final class Switcher: NSObject, ObservableObject {
     }
 
     private func startSearch() {
+        cancelNativeTabRequest()
         searching = true
         lock.lock()
         if tstate.id == session {
@@ -1135,7 +1245,7 @@ final class Switcher: NSObject, ObservableObject {
         }
         switch k {
         case "escape":
-            if !query.isEmpty { setQuery("") } else if drill != nil { undrill() } else { cancel() }
+            if !query.isEmpty { setQuery("") } else if drill != nil { back() } else { cancel() }
         case "enter": commit()
         case "left": move(dx: -1, dy: 0)
         case "right": move(dx: 1, dy: 0)
@@ -1144,13 +1254,13 @@ final class Switcher: NSObject, ObservableObject {
             let limit = ((presentationScreen ?? targetScreen())?.visibleFrame.width ?? 1200) - 80
             if !cfg.windowDrill || searching || currentLayout == "list" ||
                 !view.fitsSingleRow(items.count, layout: currentLayout, size: cfg.size, thumb: thumbWidth, width: limit) ||
-                !drillWindows(1, multiple: true) {
+                !deeper() {
                 move(dx: 0, dy: 1)
             }
         case "pageup": step(-5)
         case "pagedown": step(5)
         case "`" where !searching: sameApp(shift ? -1 : 1)
-        case "\\" where !searching: drillTabs()
+        case "\\" where !searching: deeper()
         case "delete":
             if !query.isEmpty { setQuery(String(query.dropLast())) }
         default:
@@ -1193,75 +1303,137 @@ final class Switcher: NSObject, ObservableObject {
     }
 
     private func move(dx: Int, dy: Int) {
+        let cols = currentLayout == "list" ? 1 : max(1, view.columns)
+        if dy < 0, drill != nil, !searching, index < cols { back(); return }
         guard !items.isEmpty else { return }
-        if currentLayout == "list" || drill != nil && items.count <= view.columns {
-            step(dx + dy)
-            return
-        }
-        let cols = max(1, view.columns)
-        if dy == 0 { step(dx); return }
+        if cols == 1 || dy == 0 { step(dx + dy); return }
         moved = true
         let n = index + dy * cols
         index = n < 0 ? index % cols : n >= items.count ? min(items.count - 1, index) : n
         if shown, view.select(index) { capturePreviews() }
     }
 
-    private func drillWindows(_ direction: Int, multiple: Bool) -> Bool {
-        guard drill == nil, items.indices.contains(index) else { return false }
-        let item = items[index]
-        guard item.kind == .app, item.count >= (multiple ? 2 : 1) else { return false }
-        drill = (item.pid, false, item.key)
+    /// Goes one level deeper from the selected item: an app's windows, then a window's tabs.
+    @discardableResult private func deeper(_ direction: Int = 1) -> Bool {
+        guard items.indices.contains(index), let app = items[index].app, !app.isTerminated else { return false }
+        let it = items[index]
+        switch it.kind {
+        case .app where it.count > 1: push(Level(pid: it.pid, crumb: it.name, from: it.key), direction)
+        case .app where it.count == 1, .window: tabsOf(it, app)
+        default: return false
+        }
+        return true
+    }
+
+    private func tabsOf(_ it: SwitchItem, _ app: NSRunningApplication) {
+        let wid = it.kind == .window ? it.wid : it.previewWindow
+        guard wid != 0 else { return }
+        let w = snap.first { $0.wid == wid }
+        let title = w?.title ?? it.title
+        let name = title.range(of: " - " + it.name).map { String(title[..<$0.lowerBound]) } ?? title
+        let crumb = (drill?.crumb ?? it.name) + " › " + (name.isEmpty ? "Window" : name)
+        guard Tabs.kind(it.bundle) != nil else {
+            nativeTabs(it, app, wid, ax: it.kind == .window ? it.ax : w?.ax, crumb)
+            return
+        }
+        if Date().timeIntervalSince(tabsAt[it.pid] ?? .distantPast) > 1.5 { fetchTabs(ask: true, only: app) }
+        push(Level(pid: it.pid, wid: wid, tabs: true, crumb: crumb, from: it.key))
+    }
+
+    private func push(_ level: Level, _ direction: Int = 1) {
+        cancelNativeTabRequest()
+        levels.append(level)
+        query = ""
         base = build()
         items = base
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        index = direction < 0 ? max(0, items.count - 1) : items.count > 1 && item.pid == front ? 1 : 0
+        index = level.tabs ? Self.front(items) : direction < 0 ? max(0, items.count - 1) : items.count > 1 && level.pid == front ? 1 : 0
         present()
-        return true
+    }
+
+    private func back() {
+        guard let level = levels.popLast() else { return }
+        cancelNativeTabRequest()
+        base = build()
+        items = base
+        index = items.firstIndex { $0.key == level.from } ?? (levels.isEmpty ? initial(items, back: backwards) : 0)
+        moved = true
+        render()
+    }
+
+    /// The active tab in a tab level, else the first item.
+    private static func front(_ list: [SwitchItem]) -> Int {
+        list.firstIndex { $0.kind == .tab && $0.previewWindow != 0 } ?? 0
     }
 
     private func sameApp(_ d: Int) {
         guard items.indices.contains(index) else { return }
-        if mode == "apps", drillWindows(d, multiple: false) { return }
-        let pid = items[index].pid
-        let same = items.indices.filter { items[$0].pid == pid && items[$0].kind != .app }
+        let it = items[index]
+        if mode == "apps", drill == nil, it.kind == .app, it.count > 0 { push(Level(pid: it.pid, crumb: it.name, from: it.key), d); return }
+        let same = items.indices.filter { items[$0].pid == it.pid && items[$0].kind != .app }
         guard !same.isEmpty else { return }
         let pos = same.firstIndex(of: index) ?? (d > 0 ? -1 : 0)
         select(same[(pos + d + same.count) % same.count])
     }
 
-    private func drillTabs() {
-        guard items.indices.contains(index), let a = items[index].app, Tabs.kind(a.bundleIdentifier ?? "") != nil else { return }
-        drill = (a.processIdentifier, true, drill?.origin ?? items[index].key)
-        query = ""
-        base = build()
-        items = base
-        index = 0
-        present()
-        render()
-        fetchTabs(ask: true, only: a)
+    private func cancelNativeTabRequest() {
+        nativeTabRequest?.cancel()
+        nativeTabRequest = nil
+        nativeTabGeneration += 1
     }
 
-    private func undrill() {
-        let origin = drill?.origin
-        drill = nil
-        base = build()
-        items = base
-        index = items.firstIndex { $0.key == origin } ?? initial(items, back: backwards)
-        moved = true
-        render()
+    /// Reads the window's tab bar off the main thread; pushes a level only if it has tabs.
+    private func nativeTabs(_ it: SwitchItem, _ app: NSRunningApplication, _ wid: CGWindowID, ax: AXUIElement?, _ crumb: String) {
+        cancelNativeTabRequest()
+        let generation = nativeTabGeneration
+        let request = DispatchWorkItem { [weak self] in
+            let group = ax.flatMap { AXIsProcessTrusted() && !app.isTerminated && AX.id($0) == wid ? SwitcherNativeTabs.group(in: $0) : nil }
+            DispatchQueue.main.async {
+                guard let self, self.active, self.nativeTabGeneration == generation else { return }
+                self.nativeTabRequest = nil
+                guard let group, !app.isTerminated, self.items.indices.contains(self.index),
+                      self.items[self.index].key == it.key else { return }
+                let rows = group.tabs.enumerated().map { i, tab in
+                    var row = SwitchItem(kind: .tab, pid: it.pid, app: app, path: it.path, bundle: it.bundle,
+                                         name: it.name, title: tab.title.isEmpty ? "Untitled" : tab.title)
+                    row.tab = (Int(wid), i + 1)
+                    row.nativeTab = group
+                    row.hidden = it.hidden
+                    row.memo = "\(it.pid)\t\(wid)\t\(tab.title)"
+                    if tab.selected { row.previewWindow = wid }
+                    return row
+                }
+                self.push(Level(pid: it.pid, wid: wid, tabs: true, crumb: crumb, from: it.key, native: rows))
+            }
+        }
+        nativeTabRequest = request
+        nativeTabQueue.async(execute: request)
     }
 
     private func fetchTabs(ask: Bool, only: NSRunningApplication? = nil) {
         let apps = only.map { [$0] } ?? NSWorkspace.shared.runningApplications.filter { Tabs.kind($0.bundleIdentifier ?? "") != nil }
-        for a in apps {
+        let fresh = { (a: NSRunningApplication) in Date().timeIntervalSince(self.tabsAt[a.processIdentifier] ?? .distantPast) < 5 }
+        for a in apps where !tabsLoading.contains(a.processIdentifier) && (ask || only != nil || !fresh(a)) {
             let pid = a.processIdentifier, id = a.bundleIdentifier ?? ""
+            tabsLoading.insert(pid)
             Tabs.queue.async {
-                guard let list = Tabs.list(id, ask: ask) else { return }
-                DispatchQueue.main.async {
-                    self.tabs[pid] = list
-                    if self.active { self.rebuild() }
-                }
+                let list = Tabs.list(id, ask: ask)
+                DispatchQueue.main.async { self.tabsArrived(a, list, ask: ask) }
             }
+        }
+    }
+
+    private func tabsArrived(_ a: NSRunningApplication, _ list: [(Int, Int, Bool, String, String)]?, ask: Bool) {
+        let pid = a.processIdentifier
+        tabsLoading.remove(pid)
+        if let list { (tabs[pid], tabsAt[pid]) = (list, Date()) }
+        tabs = tabs.filter { p, _ in p == pid || NSRunningApplication(processIdentifier: p) != nil }
+        guard active else { return }
+        let here = drill?.tabs == true && drill?.pid == pid && drill?.native.isEmpty == true
+        if list == nil {
+            if here && !ask { fetchTabs(ask: true, only: a) } else if here && items.isEmpty { back() } else if here { render() }
+        } else if here || base.contains(where: { $0.pid == pid && $0.kind != .app }) {
+            rebuild()
         }
     }
 
@@ -1294,12 +1466,12 @@ final class Switcher: NSObject, ObservableObject {
                     else { found = AX.windows(of: pid).first { AX.id($0) == selectedWindow } }
                 } else {
                     let owner = Switcher.axApp(pid)
-                    found = (AX.attr(owner, kAXFocusedWindowAttribute) ?? AX.attr(owner, kAXMainWindowAttribute)).map { $0 as! AXUIElement }
+                    found = AX.element(AX.attr(owner, kAXFocusedWindowAttribute) ?? AX.attr(owner, kAXMainWindowAttribute))
                 }
                 guard let w = found else { return }
                 switch k {
                 case "w":
-                    if let b = AX.attr(w, kAXCloseButtonAttribute) { AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString) }
+                    if let b = AX.element(AX.attr(w, kAXCloseButtonAttribute)) { AXUIElementPerformAction(b, kAXPressAction as CFString) }
                 case "m":
                     let on = AX.attr(w, kAXMinimizedAttribute) as? Bool ?? false
                     AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, on ? kCFBooleanFalse : kCFBooleanTrue)
@@ -1329,7 +1501,7 @@ final class Switcher: NSObject, ObservableObject {
             if Theme.current.animate { NSAnimationContext.runAnimationGroup { $0.duration = 0.08; p.animator().alphaValue = 1 } }
             view.armHover()
             refreshNow()
-            if cfg.tabs { fetchTabs(ask: false) }
+            fetchTabs(ask: false)
             lock.lock()
             let sticky = tstate.sticky
             lock.unlock()
@@ -1339,9 +1511,11 @@ final class Switcher: NSObject, ObservableObject {
     }
 
     func applyTheme() {
-        guard shown else { return }
+        guard let p = panel else { return }
         backdrop?.apply(Theme.current)
-        render()
+        p.hasShadow = Theme.current.shadow
+        p.invalidateShadow()
+        if shown { render() }
     }
 
     private func render() {
@@ -1358,6 +1532,8 @@ final class Switcher: NSObject, ObservableObject {
                        hint: wantsPreviews && !available ? "Window previews need Screen Recording" : nil,
                        max: NSSize(width: area.width - 80, height: area.height - 80))
         view.items = items
+        view.crumb = drill?.crumb ?? ""
+        view.empty = drill?.tabs != true ? "No windows" : tabsLoading.contains(drill?.pid ?? 0) ? "Loading tabs…" : "No tabs"
         let size = view.measure()
         let y = min(area.maxY - size.height, area.midY - size.height / 2 + min(area.height * 0.06, 60))
         let frame = NSRect(x: area.midX - size.width / 2, y: y, width: size.width, height: size.height).integral
@@ -1374,12 +1550,12 @@ final class Switcher: NSObject, ObservableObject {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.level = .popUpMenu
-        p.hasShadow = true
+        p.hasShadow = Theme.current.shadow
         p.hidesOnDeactivate = false
         p.acceptsMouseMovedEvents = true
         p.animationBehavior = .none
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        let b = Backdrop(frame: .zero)
+        let b = Backdrop(frame: .zero, stabilizesGlass: true)
         b.autoresizingMask = [.width, .height]
         b.content.addSubview(view)
         backdrop = b
@@ -1394,6 +1570,7 @@ final class Switcher: NSObject, ObservableObject {
             self?.index = i
         }
         view.onScroll = { [weak self] d in self?.step(d) }
+        view.onBack = { [weak self] in self?.back() }
         view.onFix = { [weak self] in
             self?.cancel()
             AppPermissions.requestScreenRecording()
@@ -1407,7 +1584,7 @@ final class Switcher: NSObject, ObservableObject {
             self?.key(Int(e.keyCode), f, e.characters ?? "")
         }
         view.icon = { it, size in SwitchIcons.get(it.path, it.app) }
-        view.thumb = { Thumbs.get($0, style: $1) }
+        view.thumb = { Thumbs.get($0.previewID, memo: $0.memo, style: $1) }
         return p
     }
 
@@ -1449,10 +1626,11 @@ final class Switcher: NSObject, ObservableObject {
     }
 
     private func finish() {
+        cancelNativeTabRequest()
+        levels = []
         active = false
         shown = false
         searching = false
-        drill = nil
         query = ""
         override = (nil, nil)
         presentationScreen = nil
@@ -1473,8 +1651,7 @@ final class Switcher: NSObject, ObservableObject {
         items = []
         index = 0
         capturesPreviews = false
-        Thumbs.clear()
-        if !cfg.tabs { tabs = [:] }
+        Thumbs.end()
     }
 
     func commit() {
@@ -1492,6 +1669,7 @@ final class Switcher: NSObject, ObservableObject {
     }
 
     private func commitItem(_ it: SwitchItem) {
+        if it.kind != .launch, it.pid != frontPID { expectFront(it.pid) }
         switch it.kind {
         case .launch:
             let c = NSWorkspace.OpenConfiguration()
@@ -1555,8 +1733,14 @@ final class Switcher: NSObject, ObservableObject {
         case .tab:
             guard let app = it.app, !app.isTerminated else { return }
             let (id, tab) = (app.bundleIdentifier ?? "", it.tab)
-            Tabs.queue.async {
-                let selected = !app.isTerminated && Tabs.select(id, window: tab.0, tab: tab.1)
+            let queue = it.nativeTab == nil ? Tabs.queue : actq
+            queue.async {
+                let selected: Bool
+                if let group = it.nativeTab {
+                    selected = SwitcherNativeTabs.select(tab.1 - 1, in: group, app: app)
+                } else {
+                    selected = !app.isTerminated && Tabs.select(id, window: tab.0, tab: tab.1)
+                }
                 DispatchQueue.main.async {
                     if selected { self.touch(it.pid); Host.emit("switcher.pick", it.dict) }
                     else { Toast.show("Couldn’t switch to that tab") }
@@ -1692,21 +1876,28 @@ enum SLS {
 
     typealias Conn = @convention(c) () -> Int32
     typealias SpacesFor = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    typealias Managed = @convention(c) (Int32) -> Unmanaged<CFArray>?
     typealias SetFront = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, CGWindowID, UInt32) -> CGError
     typealias Post = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, UnsafeMutablePointer<UInt8>) -> CGError
     typealias PSN = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
 
     private static let conn = sym("SLSMainConnectionID", Conn.self)?() ?? 0
     private static let spacesFor = sym("SLSCopySpacesForWindows", SpacesFor.self)
+    private static let managed = sym("SLSCopyManagedDisplaySpaces", Managed.self)
     private static let setFront = sym("_SLPSSetFrontProcessWithOptions", SetFront.self)
     private static let post = sym("SLPSPostEventRecordTo", Post.self)
     private static let psn = sym("GetProcessForPID", PSN.self)
 
-    static func spaces(_ ids: [CGWindowID]) -> Set<CGWindowID>? {
-        guard let spacesFor, conn != 0 else { return nil }
+    /// Windows on a Space that no display shows now. Closed windows an app keeps stay on the current Space, so they're left out.
+    static func elsewhere(_ ids: [CGWindowID]) -> Set<CGWindowID>? {
+        guard let spacesFor, let managed, conn != 0,
+              let displays = managed(conn)?.takeRetainedValue() as? [[String: Any]] else { return nil }
+        let shown = Set(displays.compactMap { ($0["Current Space"] as? [String: Any])?["id64"] as? Int })
+        guard !shown.isEmpty else { return nil }
         var out = Set<CGWindowID>()
         for id in ids {
-            guard let r = spacesFor(conn, 0x7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [Any], !r.isEmpty else { continue }
+            guard let r = spacesFor(conn, 0x7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [Int], !r.isEmpty,
+                  shown.isDisjoint(with: r) else { continue }
             out.insert(id)
         }
         return out
@@ -1779,26 +1970,55 @@ enum SwitchIcons {
     }
 }
 
+/// Window previews. Images outlive a session so the next one draws them at once, then recaptures.
 enum Thumbs {
     private static var cache: [CGWindowID: NSImage] = [:]
+    private static var memos: [String: NSImage] = [:]
+    private static var windows: [CGWindowID: SCWindow] = [:]
     private static var requested = Set<CGWindowID>()
     private static var style: PreviewStyle?
     private static var width: CGFloat = 0
     private static var busy = false
     private static var pending: (() -> Void)?
     private static var generation = 0
+    private static let limit = 48
     private static let blurWork = DispatchQueue(label: "zwei.switcher.thumbnails", qos: .userInitiated)
     private static let context = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
 
+    /// Drops every image, for a new style or lost permission.
     static func clear() {
-        generation += 1
-        pending = nil
+        end()
         cache.removeAll()
-        requested.removeAll()
+        memos.removeAll()
+        windows.removeAll()
     }
 
-    static func get(_ id: CGWindowID, style: PreviewStyle) -> NSImage? {
-        self.style == style ? cache[id] : nil
+    /// Ends a session. Images stay a while to draw at once next time, and are recaptured then.
+    static func end() {
+        generation += 1
+        pending = nil
+        requested.removeAll()
+        idle += 1
+        let i = idle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            guard idle == i else { return }
+            cache.removeAll()
+            memos.removeAll()
+        }
+    }
+
+    private static var idle = 0
+
+    static func get(_ id: CGWindowID, memo: String, style: PreviewStyle) -> NSImage? {
+        guard self.style == style else { return nil }
+        return cache[id] ?? (memo.isEmpty ? nil : memos[memo])
+    }
+
+    /// Keeps a window's image under a tab's key, to show while that tab is in the background.
+    static func remember(_ memo: String, _ id: CGWindowID) {
+        guard !memo.isEmpty, let img = cache[id] else { return }
+        if memos[memo] == nil, memos.count >= limit, let k = memos.keys.first { memos[k] = nil }
+        memos[memo] = img
     }
 
     static func visibleIDs(_ ids: some Sequence<CGWindowID>, selected: CGWindowID) -> Set<CGWindowID> {
@@ -1811,7 +2031,8 @@ enum Thumbs {
         return result
     }
 
-    static func capture(_ ids: Set<CGWindowID>, width: CGFloat, style: PreviewStyle, arrived: @escaping (CGWindowID) -> Void) {
+    /// Captures `ids` not yet captured this session. `arrived` gets the new images in batches.
+    static func capture(_ ids: Set<CGWindowID>, width: CGFloat, style: PreviewStyle, arrived: @escaping (Set<CGWindowID>) -> Void) {
         guard style.needsScreenRecording else { clear(); return }
         if self.style != style || self.width != width {
             clear()
@@ -1819,49 +2040,83 @@ enum Thumbs {
             self.width = width
         }
         let missing = ids.subtracting(requested)
-        if ids.count != requested.count || !missing.isEmpty {
-            requested.formIntersection(ids)
-            cache = cache.filter { ids.contains($0.key) }
-        }
-        guard !missing.isEmpty else { pending = nil; return }
+        guard !missing.isEmpty else { return }
         if busy {
             pending = { capture(ids, width: width, style: style, arrived: arrived) }
             return
         }
         busy = true
-        requested = ids
+        idle += 1
+        requested.formUnion(missing)
         let current = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if busy, generation == current { finish() } }
+        let known = missing.compactMap { windows[$0] }
+        if known.count == missing.count { shoot(known, current, arrived) }
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { content, _ in
             DispatchQueue.main.async {
-                guard generation == current else { finishCapture(); return }
-                let group = DispatchGroup()
-                for w in content?.windows ?? [] where missing.contains(w.windowID) && requested.contains(w.windowID) && w.frame.width > 1 {
-                    group.enter()
-                    let f = SCContentFilter(desktopIndependentWindow: w)
-                    let c = SCStreamConfiguration()
-                    let scale = min(1, width / max(w.frame.width, w.frame.height, 1))
-                    c.width = max(16, Int(w.frame.width * scale))
-                    c.height = max(16, Int(w.frame.height * scale))
-                    c.showsCursor = false
-                    c.ignoreShadowsSingleWindow = true
-                    SCScreenshotManager.captureImage(contentFilter: f, configuration: c) { img, _ in
-                        func deliver(_ img: CGImage?) {
-                            DispatchQueue.main.async {
-                                defer { group.leave() }
-                                let id = w.windowID
-                                if generation == current, requested.contains(id), let img {
-                                    cache[id] = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
-                                    arrived(id)
-                                }
-                            }
-                        }
-                        if style == .blurred, let img {
-                            blurWork.async { deliver(blur(img)) }
-                        } else { deliver(img) }
+                guard let content else {
+                    if known.count != missing.count { finish() }
+                    return
+                }
+                windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { a, _ in a })
+                cache = cache.filter { windows[$0.key] != nil }
+                guard known.count != missing.count else {
+                    let resized = Set(known.filter { w in windows[w.windowID].map { $0.frame.size != w.frame.size } ?? false }.map(\.windowID))
+                    guard !resized.isEmpty, generation == current else { return }
+                    requested.subtract(resized)
+                    let next = pending
+                    pending = { next?(); capture(resized, width: width, style: style, arrived: arrived) }
+                    if !busy { finish() }
+                    return
+                }
+                guard generation == current else { finish(); return }
+                shoot(missing.compactMap { windows[$0] }, current, arrived)
+            }
+        }
+    }
+
+    private static func shoot(_ wins: [SCWindow], _ current: Int, _ arrived: @escaping (Set<CGWindowID>) -> Void) {
+        let (width, style) = (self.width, self.style)
+        var ready = Set<CGWindowID>()
+        var held = true
+        func flush() {
+            guard !ready.isEmpty, generation == current else { return }
+            let ids = ready
+            ready = []
+            arrived(ids)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { held = false; flush() }
+        let group = DispatchGroup()
+        for w in wins where w.frame.width > 1 {
+            group.enter()
+            let c = SCStreamConfiguration()
+            let scale = min(1, width / max(w.frame.width, w.frame.height, 1))
+            c.width = max(16, Int(w.frame.width * scale))
+            c.height = max(16, Int(w.frame.height * scale))
+            c.showsCursor = false
+            c.ignoreShadowsSingleWindow = true
+            c.preservesAspectRatio = true
+            let id = w.windowID
+            SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: c) { img, _ in
+                func deliver(_ img: CGImage?) {
+                    DispatchQueue.main.async {
+                        defer { group.leave() }
+                        guard generation == current, requested.contains(id), let img else { return }
+                        if cache[id] == nil, cache.count >= limit, let k = cache.keys.first(where: { !requested.contains($0) }) { cache[k] = nil }
+                        cache[id] = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
+                        ready.insert(id)
+                        if !held { flush() }
                     }
                 }
-                group.notify(queue: .main) { finishCapture() }
+                if style == .blurred, let img {
+                    blurWork.async { deliver(blur(img)) }
+                } else { deliver(img) }
             }
+        }
+        group.notify(queue: .main) {
+            held = false
+            flush()
+            finish()
         }
     }
 
@@ -1873,7 +2128,7 @@ enum Thumbs {
         return context.createCGImage(blurred, from: small.extent.integral)
     }
 
-    private static func finishCapture() {
+    private static func finish() {
         busy = false
         let next = pending
         pending = nil
@@ -1885,15 +2140,16 @@ enum Tabs {
     static let queue = DispatchQueue(label: "zwei.switcher.tabs", qos: .userInitiated)
     private static var asked = Set<String>()
 
-    static func kind(_ id: String) -> String? {
-        switch id {
-        case "com.apple.Safari", "com.apple.SafariTechnologyPreview": return "safari"
-        case "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary", "com.brave.Browser", "com.microsoft.edgemac",
-             "com.vivaldi.Vivaldi", "org.chromium.Chromium", "com.operasoftware.Opera": return "chrome"
-        case "company.thebrowser.Browser": return "arc"
-        default: return nil
-        }
+    private static let lock = NSLock()
+    private static var families: [String: String] = [:]
+
+    /// Reads which browsers script tabs, and how ("chrome", "safari" or "arc"), from the browser kits. Main thread.
+    static func load() {
+        let map = Core.dict("browsers.scripting").compactMapValues { $0 as? String }
+        lock.withLock { families = map }
     }
+
+    static func kind(_ id: String) -> String? { lock.withLock { families[id] } }
 
     static func allowed(_ id: String, ask: Bool) -> Bool {
         guard let d = NSAppleEventDescriptor(bundleIdentifier: id).aeDesc else { return false }
@@ -1985,8 +2241,11 @@ final class SwitcherView: NSView {
     var onScroll: ((Int) -> Void)?
     var onFix: (() -> Void)?
     var onKey: ((NSEvent) -> Void)?
+    var onBack: (() -> Void)?
+    var crumb = ""
+    var empty = "No windows"
     var icon: ((SwitchItem, CGFloat) -> NSImage?)?
-    var thumb: ((CGWindowID, PreviewStyle) -> NSImage?)?
+    var thumb: ((SwitchItem, PreviewStyle) -> NSImage?)?
     private(set) var columns = 1
 
     private var kind = "grid"
@@ -2005,10 +2264,10 @@ final class SwitcherView: NSView {
     private var lastMouse = NSPoint.zero
 
     private let pad: CGFloat = 12
-    private var head: CGFloat { searching ? 50 : 0 }
+    private var head: CGFloat { searching ? 50 : crumb.isEmpty ? 0 : 30 }
     private var foot: CGFloat { hint == nil ? 0 : 34 }
     private var bodyRect: NSRect { NSRect(x: 0, y: head, width: bounds.width, height: bounds.height - head - foot) }
-    private var rowH: CGFloat { 46 }
+    private var rowH: CGFloat { max(36, Theme.current.rowHeight + 8) }
     private var cell: NSSize {
         let height = kind == "previews" ? thumbW * 0.625 + 20 + (titles ? 22 : 0) : size + 22 + (titles ? 18 : 0)
         return NSSize(width: cellWidth(layout: kind, size: size, thumb: thumbW), height: height)
@@ -2016,7 +2275,7 @@ final class SwitcherView: NSView {
 
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityLabel() -> String? { "App switcher" }
+    override func accessibilityLabel() -> String? { crumb.isEmpty ? "App switcher" : crumb }
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
     override func accessibilityChildren() -> [Any]? {
         let clip = bodyRect
@@ -2087,8 +2346,9 @@ final class SwitcherView: NSView {
             body = CGFloat(vis) * c.height
         }
         if n == 0 { body = 44 }
-        if searching || hint != nil {
-            let want = max(w, min(searching ? 560 : 420, limit.width))
+        if searching || hint != nil || !crumb.isEmpty {
+            let path = (crumb as NSString).size(withAttributes: [.font: Theme.current.font(12, .semibold)]).width + 50
+            let want = max(w, min(searching ? 560 : hint != nil ? max(420, path) : path, 560, limit.width))
             if kind != "list" { rects = rects.map { $0.offsetBy(dx: (want - w) / 2, dy: 0) } }
             w = want
         }
@@ -2127,9 +2387,9 @@ final class SwitcherView: NSView {
         return Thumbs.visibleIDs(visible, selected: focused)
     }
 
-    func previewArrived(_ id: CGWindowID) {
+    func previewArrived(_ ids: Set<CGWindowID>) {
         guard kind == "previews" else { return }
-        for i in rects.indices where items.indices.contains(i) && items[i].previewID == id {
+        for i in rects.indices where items.indices.contains(i) && ids.contains(items[i].previewID) {
             invalidateCell(i)
         }
     }
@@ -2159,7 +2419,7 @@ final class SwitcherView: NSView {
 
     private func badge(_ s: String, at p: NSPoint, right: Bool = false) {
         guard !s.isEmpty else { return }
-        let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        let font = Theme.current.font(11, .semibold)
         let w = max(18, (s as NSString).size(withAttributes: [.font: font]).width + 10)
         let r = NSRect(x: right ? p.x - w : p.x - w / 2, y: p.y, width: w, height: 18)
         NSColor.systemRed.setFill()
@@ -2167,22 +2427,19 @@ final class SwitcherView: NSView {
         text(s, r.insetBy(dx: 0, dy: 2), font, .white, center: true)
     }
 
+    /// A quiet count on items that drill: an app's windows, a window's tabs.
+    private func chip(_ it: SwitchItem, at p: NSPoint, right: Bool) {
+        guard it.count > 1, it.kind == .app || it.kind == .window else { return }
+        let t = Theme.current, font = t.font(10, .semibold), s = "\(it.count)"
+        let w = max(16, (s as NSString).size(withAttributes: [.font: font]).width + 8)
+        let r = NSRect(x: right ? p.x - w : p.x, y: p.y, width: w, height: 16)
+        t.color("bg").withAlphaComponent(0.9).setFill()
+        NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
+        text(s, r.insetBy(dx: 0, dy: 1.5), font, t.dim, center: true)
+    }
+
     private func highlight(_ r: NSRect) {
-        let radius = Theme.clampedRadius(Theme.current.selectionRadius, for: r.size)
-        let t = Theme.current
-        let path = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
-        switch t.selection {
-        case "accent":
-            Theme.accentPair(t.custom).0.setFill()
-            path.fill()
-        case "outline":
-            t.accent.setStroke()
-            path.lineWidth = 2
-            path.stroke()
-        default:
-            NSColor.labelColor.withAlphaComponent(0.11).setFill()
-            path.fill()
-        }
+        Theme.current.paintSelection(r, dark: effectiveAppearance.isDark)
     }
 
     override func draw(_ dirty: NSRect) {
@@ -2191,28 +2448,34 @@ final class SwitcherView: NSView {
             let r = NSRect(x: pad + 6, y: 12, width: bounds.width - pad * 2 - 12, height: 24)
             if let g = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 14, weight: .medium)) {
-                Icons.draw(g, in: NSRect(x: r.minX, y: r.minY + 3, width: 17, height: 17), tint: .secondaryLabelColor, alpha: 1)
+                Icons.draw(g, in: NSRect(x: r.minX, y: r.minY + 3, width: 17, height: 17), tint: t.dim, alpha: 1)
             }
             let font = t.font(16, .regular)
             let tr = NSRect(x: r.minX + 26, y: r.minY + 2, width: r.width - 26, height: 22)
             if query.isEmpty {
-                text("Search windows and apps", tr, font, .tertiaryLabelColor)
+                text("Search windows and apps", tr, font, t.faint)
             } else {
-                text(query, tr, font, .labelColor)
+                text(query, tr, font, t.text)
             }
             let w = query.isEmpty ? 0 : (query as NSString).size(withAttributes: [.font: font]).width
             t.accent.setFill()
             NSRect(x: min(tr.maxX, tr.minX + w + 1), y: tr.minY + 1, width: 2, height: 19).fill()
-            NSColor.separatorColor.setFill()
-            NSRect(x: pad, y: head - 1, width: bounds.width - 2 * pad, height: 1).fill()
+            t.line.setFill()
+            NSRect(x: pad, y: head - 1, width: bounds.width - 2 * pad, height: 1).fill(using: .sourceOver)
+        } else if !searching, !crumb.isEmpty, dirty.minY <= head {
+            if let g = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold)) {
+                Icons.draw(g, in: NSRect(x: pad + 6, y: 13, width: 10, height: 12), tint: t.faint, alpha: 1)
+            }
+            text(crumb, NSRect(x: pad + 22, y: 11, width: bounds.width - pad * 2 - 28, height: 16), t.font(12, .semibold), t.dim)
         }
         let clip = bodyRect.intersection(dirty)
         if !clip.isEmpty {
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(rect: clip).addClip()
             if items.isEmpty {
-                text(searching ? "No matches" : "No windows", NSRect(x: pad, y: head + pad + 12, width: bounds.width - pad * 2, height: 20),
-                     t.font(13, .medium), .secondaryLabelColor, center: true)
+                text(searching ? "No matches" : empty, NSRect(x: pad, y: head + pad + 12, width: bounds.width - pad * 2, height: 20),
+                     t.font(13, .medium), t.dim, center: true)
             }
             for i in items.indices {
                 let r = frame(i)
@@ -2227,10 +2490,10 @@ final class SwitcherView: NSView {
         }
         if let hint, dirty.maxY >= bounds.height - foot {
             let y = bounds.height - foot
-            NSColor.separatorColor.setFill()
-            NSRect(x: 0, y: y, width: bounds.width, height: 1).fill()
+            t.line.setFill()
+            NSRect(x: 0, y: y, width: bounds.width, height: 1).fill(using: .sourceOver)
             let font = t.font(12, .regular)
-            text(hint, NSRect(x: pad + 6, y: y + 9, width: bounds.width - 150, height: 16), font, .secondaryLabelColor)
+            text(hint, NSRect(x: pad + 6, y: y + 9, width: bounds.width - 150, height: 16), font, t.dim)
             text("Allow…", NSRect(x: bounds.width - pad - 90, y: y + 9, width: 84, height: 16), t.font(12, .semibold), t.accent)
         }
     }
@@ -2249,14 +2512,15 @@ final class SwitcherView: NSView {
         if it.kind == .window || it.kind == .tab, let g = NSImage(systemSymbolName: it.kind == .tab ? "square.on.square" : "macwindow", accessibilityDescription: nil) {
             let s: CGFloat = max(16, size * 0.26)
             let br = NSRect(x: ir.maxX - s + 2, y: ir.maxY - s + 2, width: s, height: s)
-            NSColor.windowBackgroundColor.withAlphaComponent(0.9).setFill()
+            Theme.current.color("bg").withAlphaComponent(0.9).setFill()
             NSBezierPath(roundedRect: br, xRadius: s * 0.28, yRadius: s * 0.28).fill()
-            Icons.draw(g, in: br.insetBy(dx: s * 0.18, dy: s * 0.18), tint: .secondaryLabelColor, alpha: 1)
+            Icons.draw(g, in: br.insetBy(dx: s * 0.18, dy: s * 0.18), tint: Theme.current.dim, alpha: 1)
         }
+        chip(it, at: NSPoint(x: it.kind == .app ? ir.maxX + 2 : ir.minX - 2, y: ir.maxY - 14), right: it.kind == .app)
         badge(it.badge, at: NSPoint(x: ir.maxX - 4, y: ir.minY - 4))
         if it.pinned { pinDot(NSPoint(x: ir.minX + 4, y: ir.minY + 2), selected: sel) }
         if titles {
-            let color: NSColor = sel && accentSel ? Theme.current.onAccent : (it.dim ? .secondaryLabelColor : .labelColor)
+            let color: NSColor = sel && accentSel ? Theme.current.onAccent : (it.dim ? Theme.current.dim : Theme.current.text)
             text(it.title(for: previewStyle), NSRect(x: r.minX + 6, y: ir.maxY + 6, width: r.width - 12, height: 16), Theme.current.font(11, sel ? .semibold : .medium), color, center: true)
         }
     }
@@ -2272,11 +2536,11 @@ final class SwitcherView: NSView {
         let sel = i == selected
         if sel { highlight(r.insetBy(dx: 3, dy: 3)) }
         let box = NSRect(x: r.minX + 10, y: r.minY + 10, width: thumbW, height: thumbW * 0.625)
-        let img = previewStyle == .glass || it.previewID == 0 ? nil : thumb?(it.previewID, previewStyle)
+        let img = previewStyle == .glass ? nil : thumb?(it, previewStyle)
         let glass = img == nil || previewStyle == .blurred
         let tile = NSBezierPath(roundedRect: box, xRadius: 10, yRadius: 10)
         if glass {
-            let bg: NSColor = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? .controlBackgroundColor : .labelColor.withAlphaComponent(0.06)
+            let bg: NSColor = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? .controlBackgroundColor : Theme.current.text.withAlphaComponent(0.06)
             bg.setFill()
             tile.fill()
         }
@@ -2295,15 +2559,16 @@ final class SwitcherView: NSView {
             }
         }
         if glass {
-            NSColor.separatorColor.setStroke()
+            Theme.current.line.setStroke()
             tile.stroke()
             let s = min(box.height * 0.6, size)
             drawIcon(it, NSRect(x: box.midX - s / 2, y: box.midY - s / 2, width: s, height: s))
         }
+        chip(it, at: NSPoint(x: box.maxX - 6, y: box.maxY - 22), right: true)
         badge(it.badge, at: NSPoint(x: box.maxX - 2, y: box.minY - 4), right: true)
         if it.pinned { pinDot(NSPoint(x: box.minX + 6, y: box.minY + 6), selected: sel) }
         if titles {
-            let color: NSColor = sel && accentSel ? Theme.current.onAccent : (it.dim ? .secondaryLabelColor : .labelColor)
+            let color: NSColor = sel && accentSel ? Theme.current.onAccent : (it.dim ? Theme.current.dim : Theme.current.text)
             text(it.title(for: previewStyle), NSRect(x: r.minX + 10, y: box.maxY + 6, width: thumbW, height: 16), Theme.current.font(12, sel ? .semibold : .medium), color, center: true)
         }
     }
@@ -2316,8 +2581,9 @@ final class SwitcherView: NSView {
         let s: CGFloat = it.depth > 0 ? 22 : 28
         drawIcon(it, NSRect(x: x, y: r.midY - s / 2, width: s, height: s))
         let ink = Theme.current.onAccent
-        let fg: NSColor = sel && accentSel ? ink : (it.dim ? .secondaryLabelColor : .labelColor)
-        let dimc: NSColor = sel && accentSel ? ink.withAlphaComponent(ink.alphaComponent * 0.75) : .secondaryLabelColor
+        let t = Theme.current
+        let fg: NSColor = sel && accentSel ? ink : (it.dim ? t.dim : t.text)
+        let dimc: NSColor = sel && accentSel ? ink.withAlphaComponent(ink.alphaComponent * 0.75) : t.dim
         var right = r.maxX - 10
         if !it.badge.isEmpty {
             badge(it.badge, at: NSPoint(x: right, y: r.midY - 9), right: true)
@@ -2325,18 +2591,22 @@ final class SwitcherView: NSView {
         }
         if i < 9 && !searching {
             text("\(i + 1)", NSRect(x: right - 18, y: r.midY - 8, width: 18, height: 16), Theme.current.font(11, .medium),
-                 sel && accentSel ? dimc : .tertiaryLabelColor, center: true)
+                 sel && accentSel ? dimc : t.faint, center: true)
             right -= 24
         }
         let tx = x + s + 10
         let title = it.title(for: previewStyle)
         let sub = it.subtitle(for: previewStyle)
         let tw = right - tx
+        let titleFont = t.font(max(11, t.fontSize - 2), .medium), subFont = t.font(max(9, t.subtitleSize - 2))
+        let th = ceil(titleFont.ascender - titleFont.descender + titleFont.leading) + 1
+        let sh = ceil(subFont.ascender - subFont.descender + subFont.leading) + 1
         if sub.isEmpty || !titles {
-            text(title, NSRect(x: tx, y: r.midY - 9, width: tw, height: 18), Theme.current.font(13, .medium), fg)
+            text(title, NSRect(x: tx, y: (r.midY - th / 2).rounded(), width: tw, height: th), titleFont, fg)
         } else {
-            text(title, NSRect(x: tx, y: r.minY + 6, width: tw, height: 18), Theme.current.font(13, .medium), fg)
-            text(sub, NSRect(x: tx, y: r.minY + 24, width: tw, height: 15), Theme.current.font(11, .regular), dimc)
+            let top = (r.midY - (th + sh) / 2).rounded()
+            text(title, NSRect(x: tx, y: top, width: tw, height: th), titleFont, fg)
+            text(sub, NSRect(x: tx, y: top + th, width: tw, height: sh), subFont, dimc)
         }
         if it.pinned { pinDot(NSPoint(x: r.minX + 5, y: r.midY), selected: sel) }
     }
@@ -2370,6 +2640,7 @@ final class SwitcherView: NSView {
             onFix?()
             return
         }
+        if !searching, !crumb.isEmpty, p.y < head { onBack?(); return }
         if let i = hit(e) { onPick?(i) }
     }
 

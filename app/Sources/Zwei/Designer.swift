@@ -526,12 +526,12 @@ private struct DesignerWorkspace: View {
                 }
             }
             .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
             .onDeleteCommand { if let id = model.selected { model.delete(id) } }
             .frame(minHeight: 115)
-            VStack(spacing: 4) {
-                TextField("Search", text: $search)
-                    .accessibilityLabel("Search Components")
-                    .textFieldStyle(.roundedBorder).padding(6)
+            VStack(spacing: 0) {
+                SearchField(text: $search, prompt: "Search Components")
+                    .padding(.horizontal, 10).padding(.vertical, 8)
                 List {
                     ForEach(Set(palette.map(\.group)).sorted(), id: \.self) { group in
                         Section(group) {
@@ -544,6 +544,7 @@ private struct DesignerWorkspace: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
             }
             .frame(minHeight: 110)
         }
@@ -568,8 +569,8 @@ private struct DesignerWorkspace: View {
         .padding(.leading, CGFloat(row.depth) * 12)
         .tag(node.id)
         .draggable(DesignDrag(token: "zwei.node:" + node.id))
-        .dropDestination(for: DesignDrag.self) { values, _ in
-            if let dragged = values.first { model.drop(dragged.token, on: node.id) }
+        .dropDestination(for: DesignDrag.self) { (values: [DesignDrag], _: CGPoint) -> Bool in
+            values.first.map { model.drop($0.token, on: node.id) } ?? false
         }
         .contextMenu {
             Button("Move Up", systemImage: "arrow.up") { model.step(node.id, -1) }.disabled(!model.canStep(node.id, -1))
@@ -601,6 +602,7 @@ private struct DesignerWorkspace: View {
                 if !events.isEmpty { Section("Events") { ForEach(events) { property in edit(property, node) } } }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         } else {
             ContentUnavailableView("No Component Selected", systemImage: "square.dashed")
         }
@@ -691,8 +693,8 @@ private struct DesignerComponentPreview: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { model.selected = node.id }
-            .dropDestination(for: DesignDrag.self) { values, _ in
-                if let dragged = values.first { model.drop(dragged.token, on: node.id) }
+            .dropDestination(for: DesignDrag.self) { (values: [DesignDrag], _: CGPoint) -> Bool in
+                values.first.map { model.drop($0.token, on: node.id) } ?? false
             }
     }
 

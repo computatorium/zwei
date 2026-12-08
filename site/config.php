@@ -1,11 +1,7 @@
 <?php
-$env = [];
-foreach ([__DIR__ . '/release.env', dirname(__DIR__) . '/release.env'] as $f) {
-    if (is_file($f)) {
-        $env = parse_ini_file($f, false, INI_SCANNER_RAW) ?: [];
-        break;
-    }
-}
+// Never inside the web root, where the server could hand it out.
+$f = dirname(__DIR__) . '/release.env';
+$env = is_file($f) ? (parse_ini_file($f, false, INI_SCANNER_RAW) ?: []) : [];
 $pick = static function (string $key, string $default = '') use ($env): string {
     $value = getenv($key);
     if ($value === false || $value === '') $value = $env[$key] ?? '';

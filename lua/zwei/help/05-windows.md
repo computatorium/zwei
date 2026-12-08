@@ -46,7 +46,7 @@ zwei.opt.windows.hotkey.max = ""   -- no shortcut
 
 ## Switch windows
 
-**Switch Windows** lists every open window. Choose one to bring it forward, press ⌘W to close it or ⌘M to minimize it. For ⌘Tab-style switching, see [Switcher](switcher.md).
+**Switch Windows** lists every open window. Choose one to bring it forward, press ⌘W to close it or ⌘M to minimize it. A browser window shows its tab count; press Tab or → to list its tabs and pick one. For ⌘Tab-style switching, see [Switcher](switcher.md).
 
 ## In Lua
 

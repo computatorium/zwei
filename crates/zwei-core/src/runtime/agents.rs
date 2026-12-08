@@ -44,14 +44,20 @@ pub fn pristine(text: &str) -> bool {
 pub fn write_owned(path: &Path, body: &str) -> bool {
     let new = stamp(body);
     match std::fs::read_to_string(path) {
-        Ok(old) => old != new && pristine(&old) && crate::writer::atomic(path, new.as_bytes()).is_ok(),
+        Ok(old) => {
+            old != new && pristine(&old) && crate::writer::atomic(path, new.as_bytes()).is_ok()
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             use std::io::Write;
             if let Some(d) = path.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            std::fs::OpenOptions::new().write(true).create_new(true).open(path)
-                .and_then(|mut file| file.write_all(new.as_bytes())).is_ok()
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(new.as_bytes()))
+                .is_ok()
         }
         Err(_) => false,
     }
@@ -161,7 +167,11 @@ fn tag<'a>(l: &'a str, t: &str) -> Option<&'a str> {
     l.strip_prefix("---@")?.strip_prefix(t)?.strip_prefix(' ')
 }
 
-fn function(code: &str, block: &Block, locals: &HashMap<String, String>) -> Option<(String, String)> {
+fn function(
+    code: &str,
+    block: &Block,
+    locals: &HashMap<String, String>,
+) -> Option<(String, String)> {
     let rest = code.strip_prefix("function ")?;
     let open = rest.find('(')?;
     let close = rest[open..].find(')')? + open;
@@ -210,7 +220,10 @@ pub fn entries(files: &[(String, String)]) -> Vec<Entry> {
     let mut out = Vec::new();
     for (file, src) in files {
         let mut locals = HashMap::new();
-        let mut block = Block { lines: Vec::new(), start: 0 };
+        let mut block = Block {
+            lines: Vec::new(),
+            start: 0,
+        };
         let push = |name: String, sig: String, block: &Block, out: &mut Vec<Entry>| {
             out.push(Entry {
                 name,
@@ -229,7 +242,10 @@ pub fn entries(files: &[(String, String)]) -> Vec<Entry> {
                 if let Some(a) = tag(l, "alias") {
                     let (name, rest) = a.split_once(' ').unwrap_or((a, ""));
                     let (t, desc) = split_type(rest);
-                    let one = Block { lines: vec![l], start: n + 1 };
+                    let one = Block {
+                        lines: vec![l],
+                        start: n + 1,
+                    };
                     let desc = desc.trim();
                     let sig = if desc.is_empty() {
                         format!("alias {name} = {t}")
@@ -304,7 +320,10 @@ pub fn runtime_files() -> Vec<&'static str> {
 pub fn type_files() -> Vec<(String, String)> {
     super::embedded::FILES
         .iter()
-        .filter_map(|(n, s)| n.strip_prefix("types/").map(|r| (r.to_string(), s.to_string())))
+        .filter_map(|(n, s)| {
+            n.strip_prefix("types/")
+                .map(|r| (r.to_string(), s.to_string()))
+        })
         .collect()
 }
 
@@ -362,7 +381,7 @@ pub fn search<'a>(entries: &'a [Entry], query: &str, limit: usize) -> Vec<&'a En
             Some((score * 100 - name.len() as i64, e))
         })
         .collect();
-    hits.sort_by(|a, b| b.0.cmp(&a.0));
+    hits.sort_by_key(|a| std::cmp::Reverse(a.0));
     hits.into_iter().take(limit).map(|(_, e)| e).collect()
 }
 
@@ -382,13 +401,25 @@ mod tests {
     fn parses_types() {
         let all = entries(&type_files());
         let find = |n: &str| all.iter().find(|e| e.name == n).map(|e| e.sig.clone());
-        assert_eq!(find("zwei.command").unwrap(), "zwei.command(spec: zwei.Command) -> zwei.Item");
-        assert!(find("zwei.pick").unwrap().starts_with("async zwei.pick(items: (zwei.Item|string)[]"));
-        assert!(find("zwei.fs.read").unwrap().ends_with("-> string? data, string? err"));
+        assert_eq!(
+            find("zwei.command").unwrap(),
+            "zwei.command(spec: zwei.Command) -> zwei.Item"
+        );
+        assert!(find("zwei.pick")
+            .unwrap()
+            .starts_with("async zwei.pick(items: (zwei.Item|string)[]"));
+        assert!(find("zwei.fs.read")
+            .unwrap()
+            .ends_with("-> string? data, string? err"));
         assert!(find("zwei.App:quit").is_some());
         assert_eq!(find("zwei.hide").unwrap(), "zwei.hide()");
-        assert_eq!(find("zwei.go").unwrap(), "zwei.go(fn: async fun(...), ...) -> zwei.Task");
-        assert!(find("zwei.Package").unwrap().contains("setup: (async fun(pkg: table))?"));
+        assert_eq!(
+            find("zwei.go").unwrap(),
+            "zwei.go(fn: async fun(...), ...) -> zwei.Task"
+        );
+        assert!(find("zwei.Package")
+            .unwrap()
+            .contains("setup: (async fun(pkg: table))?"));
         assert_eq!(search(&all, "toast", 1)[0].name, "zwei.toast");
         assert!(llms().contains("- zwei.toast(text: string"));
     }

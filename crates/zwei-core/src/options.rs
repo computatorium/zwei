@@ -69,7 +69,6 @@ pub struct Options {
     pages: Vec<Page>,
     path: PathBuf,
     backed_up: bool,
-
 }
 
 pub const FENCE_BEGIN: &str = "-- zwei:settings begin";
@@ -90,14 +89,20 @@ fn block_range(text: &str) -> Result<Option<std::ops::Range<usize>>, String> {
     for span in crate::flow::comment_lines(text) {
         let marker = text[span.clone()].trim();
         if marker == FENCE_BEGIN || marker.starts_with(&note) {
-            if start.is_some() || range.is_some() { return Err("Remove the duplicate settings marker in init.lua and reload.".into()) }
+            if start.is_some() || range.is_some() {
+                return Err("Remove the duplicate settings marker in init.lua and reload.".into());
+            }
             start = Some(span.start);
         } else if marker == FENCE_END {
-            let begin = start.take().ok_or("Add a matching settings begin marker in init.lua and reload.")?;
+            let begin = start
+                .take()
+                .ok_or("Add a matching settings begin marker in init.lua and reload.")?;
             range = Some(begin..span.end);
         }
     }
-    if start.is_some() { return Err(format!("Add `{FENCE_END}` to init.lua and reload.")) }
+    if start.is_some() {
+        return Err(format!("Add `{FENCE_END}` to init.lua and reload."));
+    }
     Ok(range)
 }
 
@@ -119,7 +124,9 @@ impl Options {
     pub fn startup(&mut self) -> (String, Option<String>) {
         let result = read_config(&self.path).and_then(|text| {
             self.source = text.clone();
-            let Some(range) = block_range(&text)? else { return Ok((String::new(), None)) };
+            let Some(range) = block_range(&text)? else {
+                return Ok((String::new(), None));
+            };
             let block = text[range.clone()].to_string();
             let mut rest = String::with_capacity(text.len());
             rest.push_str(&text[..range.start]);
@@ -140,9 +147,18 @@ impl Options {
             self.user = values;
             self.user_loaded = true;
         } else {
-            fn merge(index: &HashMap<String,usize>, prefix: &str, to: &mut Map<String, JV>, from: Map<String, JV>) {
+            fn merge(
+                index: &HashMap<String, usize>,
+                prefix: &str,
+                to: &mut Map<String, JV>,
+                from: Map<String, JV>,
+            ) {
                 for (key, value) in from {
-                    let full = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+                    let full = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
                     if !index.contains_key(&full) {
                         if let JV::Object(incoming) = value {
                             if let Some(JV::Object(existing)) = to.get_mut(&key) {
@@ -232,7 +248,9 @@ impl Options {
         let valid = |v: &JV| def.is_none_or(|d| coerce_loaded(d, v.clone()).is_ok());
         if self.session.contains_key(key) {
             "code"
-        } else if Self::value_at(&self.user, key).is_some_and(valid) || Self::value_at(&self.declared, key).is_some_and(valid) {
+        } else if Self::value_at(&self.user, key).is_some_and(valid)
+            || Self::value_at(&self.declared, key).is_some_and(valid)
+        {
             "settings"
         } else if self.theme_value(key).is_some() {
             "theme"
@@ -243,7 +261,12 @@ impl Options {
 
     pub fn set(&mut self, key: &str, value: JV, save: bool) -> Result<JV, String> {
         let value = match self.def(key) {
-            Some(d) if save && d.kind == "credential" => return Err(format!("Use {} in Zwei to save this credential.", d.provider)),
+            Some(d) if save && d.kind == "credential" => {
+                return Err(format!(
+                    "Use {} in Zwei to save this credential.",
+                    d.provider
+                ))
+            }
             Some(d) => coerce(d, value)?,
             None => return Err(self.unknown(key)),
         };
@@ -255,7 +278,8 @@ impl Options {
             self.write_literal(key, Some(&value))?;
             return Ok(value);
         }
-        let base = Self::value_at(&self.declared, key).cloned()
+        let base = Self::value_at(&self.declared, key)
+            .cloned()
             .or_else(|| self.theme_value(key).cloned())
             .or_else(|| self.def(key).map(|d| d.default.clone()));
         let stored = (base.as_ref() != Some(&value)).then_some(value.clone());
@@ -265,19 +289,34 @@ impl Options {
 
     pub fn locate(&mut self, key: &str, source: Option<String>, line: usize) {
         self.locations.remove(key);
-        let Some(path) = source.and_then(|s| s.strip_prefix('@').map(str::to_owned)) else { return };
-        let mut loc = Location { path, line, literal: None };
+        let Some(path) = source.and_then(|s| s.strip_prefix('@').map(str::to_owned)) else {
+            return;
+        };
+        let mut loc = Location {
+            path,
+            line,
+            literal: None,
+        };
         if std::path::Path::new(&loc.path) == self.path && line > 0 {
-            let offset: usize = self.source.split_inclusive('\n').take(line - 1).map(str::len).sum();
+            let offset: usize = self
+                .source
+                .split_inclusive('\n')
+                .take(line - 1)
+                .map(str::len)
+                .sum();
             if let Some(text) = self.source[offset..].lines().next() {
                 let prefix = format!("zwei.opt.{key}");
-                if let Some(rhs) = text.trim_start().strip_prefix(&prefix)
+                if let Some(rhs) = text
+                    .trim_start()
+                    .strip_prefix(&prefix)
                     .and_then(|s| s.trim_start().strip_prefix('='))
                 {
                     if let Some((span, raw)) = crate::flow::literal_rhs(rhs) {
                         let valid = self.def(key).and_then(|d| coerce(d, raw).ok());
                         let tail = &self.source[offset + text.len()..];
-                        if valid.as_ref() == self.session.get(key) && !crate::flow::continues_rhs(tail) {
+                        if valid.as_ref() == self.session.get(key)
+                            && !crate::flow::continues_rhs(tail)
+                        {
                             let start = text.len() - rhs.len();
                             loc.literal = Some(start + span.start..start + span.end);
                         }
@@ -290,23 +329,38 @@ impl Options {
 
     fn write_literal(&mut self, key: &str, value: Option<&JV>) -> Result<(), String> {
         let Some(loc) = self.locations.get(key).cloned() else {
-            return Err(format!("Lua code sets `{key}`. Edit its assignment and reload."));
+            return Err(format!(
+                "Lua code sets `{key}`. Edit its assignment and reload."
+            ));
         };
         let Some(span) = loc.literal.clone() else {
-            return Err(format!("Edit {}:{} to change `{key}`, then reload.", loc.path, loc.line));
+            return Err(format!(
+                "Edit {}:{} to change `{key}`, then reload.",
+                loc.path, loc.line
+            ));
         };
         let mut raw = String::new();
-        if let Some(v) = value { lua_value(&mut raw, v, 0); }
+        if let Some(v) = value {
+            lua_value(&mut raw, v, 0);
+        }
         let raw = raw.lines().map(str::trim).collect::<Vec<_>>().join(" ");
         let expected = self.source.clone();
-        let offset: usize = expected.split_inclusive('\n').take(loc.line - 1).map(str::len).sum();
-        let start = if value.is_some() { offset + span.start } else {
+        let offset: usize = expected
+            .split_inclusive('\n')
+            .take(loc.line - 1)
+            .map(str::len)
+            .sum();
+        let start = if value.is_some() {
+            offset + span.start
+        } else {
             let line = &expected[offset..offset + span.start];
             offset + line.len() - line.trim_start().len()
         };
         let end = offset + span.end;
         self.write_config(|old| {
-            if old != expected { return Err("init.lua changed on disk. Reload the config and try again.".into()); }
+            if old != expected {
+                return Err("init.lua changed on disk. Reload the config and try again.".into());
+            }
             let mut new = old.to_owned();
             new.replace_range(start..end, &raw);
             Ok(new)
@@ -322,7 +376,9 @@ impl Options {
     }
 
     pub fn unset(&mut self, key: &str) -> Result<bool, String> {
-        if self.def(key).is_none() { return Err(self.unknown(key)) }
+        if self.def(key).is_none() {
+            return Err(self.unknown(key));
+        }
         if self.session.contains_key(key) {
             self.write_literal(key, None)?;
             Ok(true)
@@ -333,7 +389,9 @@ impl Options {
     }
 
     pub fn reset_option(&mut self, key: &str) -> Result<(), String> {
-        if self.def(key).is_none() { return Err(self.unknown(key)) }
+        if self.def(key).is_none() {
+            return Err(self.unknown(key));
+        }
         self.save(key, None)?;
         self.session.remove(key);
         self.locations.remove(key);
@@ -341,23 +399,37 @@ impl Options {
     }
 
     fn save(&mut self, key: &str, value: Option<JV>) -> Result<(), String> {
-        if let Some(e) = &self.read_error { return Err(e.clone()) }
+        if let Some(e) = &self.read_error {
+            return Err(e.clone());
+        }
         if self.disk_block.is_some() && !self.user_loaded {
             return Err("Fix the settings block in init.lua and reload before editing it.".into());
         }
-        if Self::value_at(&self.user, key) == value.as_ref() { return Ok(()) }
+        if Self::value_at(&self.user, key) == value.as_ref() {
+            return Ok(());
+        }
         let mut next = self.user.clone();
         fn change(node: &mut Map<String, JV>, parts: &[&str], value: Option<JV>) {
             let key = parts[0];
             if parts.len() == 1 {
-                if let Some(v) = value { node.insert(key.into(), v); } else { node.remove(key); }
+                if let Some(v) = value {
+                    node.insert(key.into(), v);
+                } else {
+                    node.remove(key);
+                }
                 return;
             }
-            let entry = node.entry(key.to_string()).or_insert_with(|| JV::Object(Map::new()));
-            if !entry.is_object() { *entry = JV::Object(Map::new()); }
+            let entry = node
+                .entry(key.to_string())
+                .or_insert_with(|| JV::Object(Map::new()));
+            if !entry.is_object() {
+                *entry = JV::Object(Map::new());
+            }
             let child = entry.as_object_mut().unwrap();
             change(child, &parts[1..], value);
-            if child.is_empty() { node.remove(key); }
+            if child.is_empty() {
+                node.remove(key);
+            }
         }
         change(&mut next, &key.split('.').collect::<Vec<_>>(), value);
         let block = self.render_values(&next, false);
@@ -413,7 +485,9 @@ impl Options {
         self.write_config(|old| {
             let range = block_range(old)?;
             if range.as_ref().map(|r| &old[r.clone()]) != disk_block.as_deref() {
-                return Err("The settings block changed on disk. Reload the config and try again.".into());
+                return Err(
+                    "The settings block changed on disk. Reload the config and try again.".into(),
+                );
             }
             let out = if let Some(r) = range {
                 threshold = old[..r.end].lines().count();
@@ -423,20 +497,38 @@ impl Options {
                 let bom = usize::from(old.starts_with('\u{feff}')) * 3;
                 let start = if old[bom..].starts_with("#!") {
                     old[bom..].find('\n').map_or(old.len(), |i| bom + i + 1)
-                } else { bom };
-                let sep = if start > bom && !old[..start].ends_with('\n') { "\n" } else { "" };
+                } else {
+                    bom
+                };
+                let sep = if start > bom && !old[..start].ends_with('\n') {
+                    "\n"
+                } else {
+                    ""
+                };
                 format!("{}{sep}{block}\n{}", &old[..start], &old[start..])
             };
             delta = out.lines().count() as isize - old.lines().count() as isize;
             Ok(out)
         })?;
-        for loc in self.locations.values_mut().filter(|loc| std::path::Path::new(&loc.path) == self.path) {
-            if loc.line > threshold { loc.line = loc.line.saturating_add_signed(delta); }
+        for loc in self
+            .locations
+            .values_mut()
+            .filter(|loc| std::path::Path::new(&loc.path) == self.path)
+        {
+            if loc.line > threshold {
+                loc.line = loc.line.saturating_add_signed(delta);
+            }
             // Other edits to init.lua may have relocated code since it ran.
             if let Some(span) = &loc.literal {
                 let now = self.source.lines().nth(loc.line.saturating_sub(1));
-                let old_line = if loc.line > threshold { loc.line.saturating_add_signed(-delta) } else { loc.line };
-                if now != previous.lines().nth(old_line.saturating_sub(1)) || now.is_none_or(|s| span.end > s.len()) {
+                let old_line = if loc.line > threshold {
+                    loc.line.saturating_add_signed(-delta)
+                } else {
+                    loc.line
+                };
+                if now != previous.lines().nth(old_line.saturating_sub(1))
+                    || now.is_none_or(|s| span.end > s.len())
+                {
                     loc.literal = None;
                 }
             }
@@ -444,7 +536,10 @@ impl Options {
         Ok(())
     }
 
-    fn write_config(&mut self, edit: impl FnOnce(&str) -> Result<String,String>) -> Result<(), String> {
+    fn write_config(
+        &mut self,
+        edit: impl FnOnce(&str) -> Result<String, String>,
+    ) -> Result<(), String> {
         use std::io::Write;
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
@@ -453,30 +548,47 @@ impl Options {
         let directory = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         // Serialize cooperating headless editors across the atomic file replacement.
         if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(format!("Cannot lock {}: {}", dir.display(), std::io::Error::last_os_error()));
+            return Err(format!(
+                "Cannot lock {}: {}",
+                dir.display(),
+                std::io::Error::last_os_error()
+            ));
         }
         let old = read_config(&path)?;
         let out = edit(&old)?;
         if !self.backed_up && !old.is_empty() {
             self.backed_up = std::fs::copy(&path, path.with_extension("lua.bak")).is_ok();
         }
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let tmp = dir.join(format!(".zwei-settings-{}-{nonce}.tmp", std::process::id()));
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-            .open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
         let res = (|| -> std::io::Result<()> {
-            if let Ok(meta) = std::fs::metadata(&path) { file.set_permissions(meta.permissions())?; }
+            if let Ok(meta) = std::fs::metadata(&path) {
+                file.set_permissions(meta.permissions())?;
+            }
             file.write_all(out.as_bytes())?;
             file.sync_all()?;
             std::fs::rename(&tmp, &path)
         })();
-        if res.is_err() { let _ = std::fs::remove_file(&tmp); }
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
         res.map_err(|e| format!("{}: {e}", path.display()))?;
         self.source = out;
         Ok(())
     }
 
-    pub fn render(&self) -> String { self.render_values(&self.user, true) }
+    pub fn render(&self) -> String {
+        self.render_values(&self.user, true)
+    }
 
     fn render_values(&self, values: &Map<String, JV>, redact: bool) -> String {
         let mut out =
@@ -486,7 +598,14 @@ impl Options {
         out
     }
 
-    fn table(&self, out: &mut String, o: &Map<String, JV>, prefix: &str, depth: usize, redact: bool) {
+    fn table(
+        &self,
+        out: &mut String,
+        o: &Map<String, JV>,
+        prefix: &str,
+        depth: usize,
+        redact: bool,
+    ) {
         if o.is_empty() {
             out.push_str("{}");
             return;
@@ -500,7 +619,9 @@ impl Options {
             } else {
                 format!("{prefix}.{k}")
             };
-            if redact && self.def(&key).is_some_and(|d| d.kind == "credential") { continue }
+            if redact && self.def(&key).is_some_and(|d| d.kind == "credential") {
+                continue;
+            }
             out.push_str(&"  ".repeat(depth + 1));
             out.push_str(&lua_key(k));
             out.push_str(" = ");
@@ -589,10 +710,19 @@ impl Options {
                     }
                     seen
                 };
-                let (tabs, groups, subs) = (first(|d| &d.tab), first(|d| &d.group), first(|d| &d.subgroup));
+                let (tabs, groups, subs) = (
+                    first(|d| &d.tab),
+                    first(|d| &d.group),
+                    first(|d| &d.subgroup),
+                );
                 let pos = |v: &Vec<&str>, s: &str| v.iter().position(|x| *x == s);
                 defs.sort_by_key(|d| {
-                    (pos(&tabs, &d.tab), pos(&groups, &d.group), pos(&subs, &d.subgroup), d.order)
+                    (
+                        pos(&tabs, &d.tab),
+                        pos(&groups, &d.group),
+                        pos(&subs, &d.subgroup),
+                        d.order,
+                    )
                 });
                 json!({
                     "id": id,
@@ -607,7 +737,11 @@ impl Options {
     }
 
     pub fn public_value(&self, d: &OptionDef) -> JV {
-        if d.kind == "credential" { JV::Null } else { self.get(&d.key) }
+        if d.kind == "credential" {
+            JV::Null
+        } else {
+            self.get(&d.key)
+        }
     }
 
     pub fn describe(&self, d: &OptionDef) -> JV {
@@ -634,7 +768,9 @@ impl Options {
                             "blur" => "#9aa4b8".into(),
                             _ => "#c7d2e6".into(),
                         });
-                    let accent = pick("appearance.accent").unwrap_or_else(|| "accent".into());
+                    let accent = pick("appearance.selection_color")
+                        .or_else(|| pick("appearance.accent"))
+                        .unwrap_or_else(|| "accent".into());
                     let text = pick("appearance.text").unwrap_or_else(|| {
                         match pick("appearance.scheme").as_deref() {
                             Some("dark") => "#f2f2f7".to_string(),
@@ -649,7 +785,10 @@ impl Options {
             Map::new()
         };
         let themes: Map<String, JV> = if d.key == "appearance.theme" {
-            self.themes.iter().map(|(n, t)| (n.clone(), JV::Object(t.clone()))).collect()
+            self.themes
+                .iter()
+                .map(|(n, t)| (n.clone(), JV::Object(t.clone())))
+                .collect()
         } else {
             Map::new()
         };
@@ -822,14 +961,20 @@ pub fn coerce(d: &OptionDef, value: JV) -> Result<JV, String> {
                 ))
             }
         }
-        "list" => list(value.clone()).map(JV::Array).ok_or_else(|| bad("a list")),
+        "list" => list(value.clone())
+            .map(JV::Array)
+            .ok_or_else(|| bad("a list")),
         "multiselect" => {
             let mut items = list(value.clone()).ok_or_else(|| bad("a list of choice IDs"))?;
             if items
                 .iter()
                 .any(|v| !v.as_str().is_some_and(|s| d.choices.iter().any(|c| c == s)))
             {
-                return Err(format!("Use these choices for `{}`: {}", d.key, d.choices.join(", ")));
+                return Err(format!(
+                    "Use these choices for `{}`: {}",
+                    d.key,
+                    d.choices.join(", ")
+                ));
             }
             let mut seen = HashSet::new();
             items.retain(|item| seen.insert(item.as_str().unwrap_or("").to_owned()));
@@ -948,8 +1093,13 @@ mod edit_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut opts = Options::new(dir.join("init.lua"));
         let key = "fixture.token";
-        opts.define(OptionDef { key: key.into(), kind: "credential".into(), provider: "Set API Token".into(),
-            default: json!(""), ..Default::default() });
+        opts.define(OptionDef {
+            key: key.into(),
+            kind: "credential".into(),
+            provider: "Set API Token".into(),
+            default: json!(""),
+            ..Default::default()
+        });
         opts.load_user(json!({"fixture": {"token": "legacy-marker"}}), true);
         assert_eq!(opts.get(key), "legacy-marker");
         assert!(!opts.schema().to_string().contains("legacy-marker"));
@@ -968,8 +1118,18 @@ mod edit_tests {
         let source = "local sample = [=[\n-- zwei:settings begin\n-- zwei:settings end\n]=]\r\nzwei.opt.look.theme = 'glass'  -- keep\r\n";
         std::fs::write(&path, source).unwrap();
         let mut opts = Options::new(path.clone());
-        opts.define(OptionDef { key: "look.theme".into(), kind: "string".into(), default: json!("glass"), ..Default::default() });
-        opts.define(OptionDef { key: "other.on".into(), kind: "bool".into(), default: json!(true), ..Default::default() });
+        opts.define(OptionDef {
+            key: "look.theme".into(),
+            kind: "string".into(),
+            default: json!("glass"),
+            ..Default::default()
+        });
+        opts.define(OptionDef {
+            key: "other.on".into(),
+            kind: "bool".into(),
+            default: json!(true),
+            ..Default::default()
+        });
         assert_eq!(opts.startup(), (String::new(), None));
         opts.load_user(json!({"other":{"on":false}}), false);
         opts.set("look.theme", json!("glass"), false).unwrap();
@@ -980,8 +1140,12 @@ mod edit_tests {
         assert!(saved.ends_with(&source.replace("'glass'", "\"nørd\"")));
         assert_eq!(opts.get("other.on"), json!(true));
         assert!(opts.unset("look.theme").unwrap());
-        assert!(std::fs::read_to_string(&path).unwrap().ends_with("  -- keep\r\n"));
-        let external = std::fs::read_to_string(&path).unwrap().replace("on = true", "on = false");
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .ends_with("  -- keep\r\n"));
+        let external = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("on = true", "on = false");
         std::fs::write(&path, &external).unwrap();
         assert!(opts.set("other.on", json!(false), true).is_err());
         assert_eq!(opts.get("other.on"), json!(true));

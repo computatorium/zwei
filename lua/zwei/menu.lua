@@ -11,14 +11,9 @@ function M.describe(items)
     else
       local kids = it.items
       if type(kids) == "function" then kids = kids() end
-      local reason = it.disabled
-      if it.needs then
-        local ok, why = zwei.has(it.needs)
-        if not ok then reason = why end
-      end
       out[#out + 1] = {
         name = it[1] or it.title or it.name, icon = it.icon, key = it.key, checked = it.checked or nil,
-        disabled = reason == true and "Unavailable" or reason or nil, detail = it.detail, badge = it.badge,
+        disabled = zwei.has.why(it), detail = it.detail, badge = it.badge,
         children = kids and M.describe(kids) or nil,
       }
     end

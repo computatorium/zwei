@@ -90,7 +90,8 @@ enum OSA {
         switch d.descriptorType {
         case typeAEList: return (0..<d.numberOfItems).map { text(d.atIndex($0 + 1)) }.joined(separator: ", ")
         case typeTrue, typeFalse, typeBoolean: return d.booleanValue ? "true" : "false"
-        case typeNull, typeType where d.typeCodeValue == 0x6D736E67: return ""
+        case typeNull: return ""
+        case typeType where d.typeCodeValue == 0x6D736E67: return ""
         default: return d.stringValue ?? ""
         }
     }

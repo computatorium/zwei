@@ -34,8 +34,20 @@ local function settle(t, ok, ...)
   t.waiters = {}
 end
 
+local function reset_owner(owner, ...)
+  N.owner(owner)
+  return ...
+end
+
+local function with_owner(t, fn, ...)
+  local owner = N.owner()
+  if owner == t.owner then return fn(...) end
+  N.owner(t.owner)
+  return reset_owner(owner, fn(...))
+end
+
 local function step(t, ...)
-  settle(t, coroutine.resume(t.co, ...))
+  settle(t, with_owner(t, coroutine.resume, t.co, ...))
 end
 
 local function launch(parent, fn, ...)
@@ -109,10 +121,10 @@ function Task:done() return self.finished == true end
 function Task:cancel()
   if self.finished or self.cancelled then return end
   self.cancelled = true
-  if self.abort then pcall(self.abort) end
+  if self.abort then with_owner(self, pcall, self.abort) end
   self.abort = nil
   cancel_children(self)
-  if coroutine.status(self.co) == "suspended" then coroutine.close(self.co) end
+  if coroutine.status(self.co) == "suspended" then with_owner(self, coroutine.close, self.co) end
   settle(self, false, "cancelled")
 end
 

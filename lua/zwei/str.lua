@@ -111,13 +111,22 @@ local UNENT <const> = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'", n
 
 function M.html(s) return (s:gsub("[&<>\"']", ENT)) end
 
+local function char(n)
+  if n and n >= 0 and n <= 0x10FFFF and (n < 0xD800 or n > 0xDFFF) then return utf8.char(n) end
+end
+
 function M.unhtml(s)
   return (s:gsub("&(#?x?)(%w+);", function(p, v)
-    if p == "#" then return utf8.char(tonumber(v)) end
-    if p == "#x" then return utf8.char(tonumber(v, 16)) end
+    if p == "#" then return char(tonumber(v, 10)) end
+    if p == "#x" then return char(tonumber(v, 16)) end
     return UNENT[v]
   end))
 end
+
+---`s` as one single-quoted shell word.
+function M.shell(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+---`s` as an AppleScript string literal.
+function M.applescript(s) return '"' .. tostring(s):gsub('[\\"]', "\\%0") .. '"' end
 
 function M.hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 function M.unhex(s) return (s:gsub("%X", ""):gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end
@@ -158,6 +167,7 @@ function M.csv(s, o)
   o = o or {}
   local sep = o.sep or ","
   local rows, row, field, i, n, quoted = {}, {}, {}, 1, #s, false
+  local had_quote = false
   while i <= n do
     local c = s:sub(i, i)
     if quoted then
@@ -167,20 +177,20 @@ function M.csv(s, o)
         field[#field + 1] = c
       end
     elseif c == '"' then
-      quoted = true
+      quoted, had_quote = true, true
     elseif c == sep then
       row[#row + 1] = table.concat(field)
       field = {}
     elseif c == "\n" or c == "\r" then
       if c == "\r" and s:sub(i + 1, i + 1) == "\n" then i = i + 1 end
       row[#row + 1] = table.concat(field)
-      rows[#rows + 1], row, field = row, {}, {}
+      rows[#rows + 1], row, field, had_quote = row, {}, {}, false
     else
       field[#field + 1] = c
     end
     i = i + 1
   end
-  if #field > 0 or #row > 0 then
+  if had_quote or #field > 0 or #row > 0 then
     row[#row + 1] = table.concat(field)
     rows[#rows + 1] = row
   end
@@ -219,7 +229,7 @@ function M.tocsv(rows, o)
     else
       for i, v in ipairs(type(r) == "table" and r or { r }) do line[i] = cell(v) end
     end
-    out[#out + 1] = table.concat(line, sep)
+    out[#out + 1] = #line == 1 and line[1] == "" and '""' or table.concat(line, sep)
   end
   return table.concat(out, "\n")
 end

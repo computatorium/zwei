@@ -55,8 +55,9 @@ enum AXLib {
                 if let p = plain(v), !(p is [String: Any] && i == 3) { d[short[i]] = p }
             }
         }
-        if let p = d.removeValue(forKey: "pos") as? [String: Any], let s = d.removeValue(forKey: "size") as? [String: Any] {
-            d["frame"] = ["x": p["x"]!, "y": p["y"]!, "w": s["w"]!, "h": s["h"]!]
+        if let p = d.removeValue(forKey: "pos") as? [String: Any], let s = d.removeValue(forKey: "size") as? [String: Any],
+           let x = p["x"], let y = p["y"], let w = s["w"], let h = s["h"] {
+            d["frame"] = ["x": x, "y": y, "w": w, "h": h]
         }
         return d
     }
@@ -120,8 +121,8 @@ enum AXLib {
             guard AXIsProcessTrusted() else { throw Fail("Needs Accessibility access") }
             let sys = AXUIElementCreateSystemWide()
             AXUIElementSetMessagingTimeout(sys, 0.5)
-            guard let e = AX.attr(sys, kAXFocusedUIElementAttribute) else { return nil }
-            return describe(e as! AXUIElement)
+            guard let e = AX.element(AX.attr(sys, kAXFocusedUIElementAttribute)) else { return nil }
+            return describe(e)
         }
         on("ax.find") { a in find(try element(a), a) }
         on("ax.children") { a in ((AX.attr(try element(a), kAXChildrenAttribute) as? [AXUIElement]) ?? []).prefix(a.int("limit", 200)).map(describe) }
@@ -159,7 +160,7 @@ enum AXLib {
             guard r == .success else { throw Fail("can't set \(k) (\(r.rawValue))") }
             return true
         }
-        on("ax.parent") { a in (AX.attr(try element(a), kAXParentAttribute)).map { describe($0 as! AXUIElement) } }
+        on("ax.parent") { a in AX.element(AX.attr(try element(a), kAXParentAttribute)).map { describe($0) } }
         on("ax.at") { a in
             guard AXIsProcessTrusted() else { throw Fail("Needs Accessibility access") }
             var e: AXUIElement?

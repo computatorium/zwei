@@ -1,19 +1,16 @@
 local app, path = zwei.app, zwei.path
 local N <const> = _zwei_native
 
-local function running()
-  local set = {}
-  for _, a in ipairs(zwei.app.running()) do
-    if a.path then set[a.path] = a end
-  end
-  return set
+local function open(target, opts)
+  local opened, err = app.open(target, opts)
+  if not opened then zwei.toast(err or "Could not open application", { kind = "error" }) end
 end
 
 local function actions(a, live)
   return {
     { "Show in Finder", key = "cmd+enter", icon = "symbol:folder", run = function() zwei.open(a.path, { reveal = true }) end },
     { "Copy Path", key = "cmd+shift+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(a.path) end },
-    { "Open New Instance", icon = "symbol:plus.square.on.square", run = function() zwei.app.open(a.path, { new = true }) end },
+    { "Open New Instance", icon = "symbol:plus.square.on.square", run = function() open(a.path, { new = true }) end },
     "-",
     { "Hide", key = "cmd+h", icon = "symbol:eye.slash", disabled = not live and "Not running",
       run = function() if live then return live:hide() end end },
@@ -59,9 +56,19 @@ local function sweep()
   end)
 end
 
+local installed_at = {}
+
+local function listed(a, seen)
+  local p = a.path
+  if not p or p == "" or seen[p] or not a.id then return p end
+  local key = a.id .. "\0" .. p
+  if installed_at[key] == nil then installed_at[key] = N.host("app.path", { id = a.id }) or false end
+  local q = installed_at[key]
+  return q and seen[q] and q or p
+end
+
 local function items()
   sweep()
-  local live = running()
   local o = zwei.opt.apps
   local exclude = {}
   for _, n in ipairs(o.exclude) do exclude[n:lower()] = true end
@@ -71,18 +78,32 @@ local function items()
   local all, seen = {}, {}
   for _, a in ipairs(app.list()) do all[#all + 1], seen[a.path] = a, true end
   for _, a in ipairs(extra) do
-    if not seen[a.path] and zwei.fs.exists(a.path .. "/Contents/Info.plist") then all[#all + 1] = app.wrap(a) end
+    if not seen[a.path] and zwei.fs.exists(a.path .. "/Contents/Info.plist") then
+      all[#all + 1], seen[a.path] = a, true
+    end
+  end
+  local live = {}
+  for _, a in ipairs(app.running()) do
+    local p = listed(a, seen)
+    if p and p ~= "" and not live[p] then
+      live[p] = a
+      if not seen[p] then
+        local name = a.name and a.name ~= "" and a.name or path.stem(p)
+        all[#all + 1] = { name = name, path = p }
+      end
+    end
   end
   local counts = {}
   for _, a in ipairs(all) do counts[a.name] = (counts[a.name] or 0) + 1 end
   for _, a in ipairs(all) do
-    if not exclude[a.name:lower()] and not exclude[a.path:lower()] and not (a.id and exclude[a.id:lower()]) then
-      local r = live[a.path]
+    local r = live[a.path]
+    local id = a.id or (r and r.id)
+    if not exclude[a.name:lower()] and not exclude[a.path:lower()] and not (id and exclude[id:lower()]) then
       out[#out + 1] = {
         title = a.name, id = a.path, icon = "app:" .. a.path, file = a.path,
         subtitle = (paths or counts[a.name] > 1) and path.short(path.dir(a.path)) or nil,
-        mark = r and marks and "running" or nil, alias = alias[a.path:lower()] or (a.id and alias[a.id:lower()]) or alias[a.name:lower()],
-        run = function() zwei.app.open(a.path) end, actions = function() return actions(a, r) end,
+        mark = r and marks and "running" or nil, alias = alias[a.path:lower()] or (id and alias[id:lower()]) or alias[a.name:lower()],
+        run = function() open(a.path) end, actions = function() return actions(a, r) end,
       }
     end
   end
@@ -127,8 +148,11 @@ return {
     { "Quit All Apps", icon = "symbol:xmark.rectangle", keywords = { "close" },
       run = function()
         if not zwei.confirm("Quit all apps?", { ok = "Quit All", danger = true }) then return end
+        local bundle = N.host("app.bundle", {})
         for _, a in ipairs(app.running()) do
-          if a.regular and a.path and not a.path:find("Zwei", 1, true) and not a.path:find("Finder", 1, true) then a:quit() end
+          if a.regular and a.path and a.path ~= bundle and a.id ~= "net.computatorium.zwei" and a.id ~= "com.apple.finder" then
+            a:quit()
+          end
         end
       end },
   },
@@ -139,7 +163,7 @@ return {
         choices[#choices + 1] = { id = a.id, title = a.title, subtitle = a.subtitle, icon = a.icon, value = a.file }
       end
       local choice = zwei.pick(choices, { title = "Open With", icon = "symbol:arrow.up.forward.app", placeholder = "Application" })
-      if choice then zwei.app.open(choice.value, { files = p.files }) end
+      if choice then open(choice.value, { files = p.files }) end
     end },
   },
   setup = function()

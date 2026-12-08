@@ -1,4 +1,4 @@
 return require("zwei.kit.browser").chromium {
-  name = "arc", title = "Arc", id = "company.thebrowser.Browser", dir = "Arc/User Data", arc = true,
-  url = "https://arc.net",
+  name = "arc", title = "Arc", url = "https://arc.net", arc = true,
+  apps = { { "company.thebrowser.Browser", "Arc/User Data" } },
 }

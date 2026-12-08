@@ -5,13 +5,14 @@ import Quartz
 import UniformTypeIdentifiers
 
 final class PreviewHeader: NSView {
-    static func drawDivider(in bounds: NSRect, previewLeft: Bool) {
-        NSColor.separatorColor.withAlphaComponent(0.5).setFill()
+    static func drawDivider(in bounds: NSRect, previewLeft: Bool, theme: Theme = .current) {
+        theme.line.setFill()
         NSRect(x: previewLeft ? bounds.maxX - 1 : bounds.minX, y: bounds.minY,
                width: 1, height: bounds.height).fill(using: .sourceOver)
     }
 
     var spec: Spec? { didSet { needsDisplay = true } }
+    var theme: Theme? { didSet { needsDisplay = true } }
     var rows = 8
     override var isFlipped: Bool { true }
     var iconRect: NSRect { NSRect(x: 16, y: 14, width: 36, height: 36) }
@@ -24,30 +25,31 @@ final class PreviewHeader: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let s = spec, s.header else { return }
+        let t = theme ?? Theme.current
         let w = bounds.width
         s.icon?.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
         let tx: CGFloat = s.icon == nil ? 16 : 62
         guard w > tx + 16 else { return }
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingMiddle
-        NSAttributedString(string: s.title, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.labelColor, .paragraphStyle: para])
+        NSAttributedString(string: s.title, attributes: [.font: t.font(13, .semibold), .foregroundColor: t.text, .paragraphStyle: para])
             .draw(with: NSRect(x: tx, y: 15, width: w - tx - 16, height: 18), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         let tail = NSMutableParagraphStyle()
         tail.lineBreakMode = .byTruncatingTail
-        NSAttributedString(string: s.subtitle, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: tail])
+        NSAttributedString(string: s.subtitle, attributes: [.font: t.font(11), .foregroundColor: t.dim, .paragraphStyle: tail])
             .draw(with: NSRect(x: tx, y: 33, width: w - tx - 16, height: 16), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         let meta = s.meta.prefix(rows)
         guard !meta.isEmpty else { return }
-        let keyFont = NSFont.systemFont(ofSize: 11), valFont = NSFont.systemFont(ofSize: 11)
+        let keyFont = t.font(11), valFont = t.font(11)
         let kw = min(w * 0.36, (meta.map { ($0.0 as NSString).size(withAttributes: [.font: keyFont]).width }.max() ?? 60) + 4)
         let right = NSMutableParagraphStyle()
         right.alignment = .right
         right.lineBreakMode = .byTruncatingTail
         var y: CGFloat = 60
         for (k, v) in meta {
-            NSAttributedString(string: k, attributes: [.font: keyFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: right])
+            NSAttributedString(string: k, attributes: [.font: keyFont, .foregroundColor: t.dim, .paragraphStyle: right])
                 .draw(with: NSRect(x: 16, y: y, width: kw, height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-            NSAttributedString(string: v.replacingOccurrences(of: "\n", with: " "), attributes: [.font: valFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: tail])
+            NSAttributedString(string: v.replacingOccurrences(of: "\n", with: " "), attributes: [.font: valFont, .foregroundColor: t.text, .paragraphStyle: tail])
                 .draw(with: NSRect(x: 16 + kw + 8, y: y, width: w - kw - 40, height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             y += 17
         }
@@ -138,7 +140,7 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         self.rows = rows
         self.icons = icons
         table.headerView = header ? NSTableHeaderView() : nil
-        let font = NSFont.systemFont(ofSize: 11)
+        let font = Theme.current.font(11)
         for (i, name) in columns.enumerated() {
             let c = NSTableColumn(identifier: .init("\(i)"))
             c.title = name
@@ -163,7 +165,7 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
             let c = NSTableCellView()
             c.identifier = id
             let t = NSTextField(labelWithString: "")
-            t.font = .systemFont(ofSize: 11)
+            t.font = Theme.current.font(11)
             t.lineBreakMode = .byTruncatingMiddle
             t.translatesAutoresizingMaskIntoConstraints = false
             c.addSubview(t)
@@ -183,7 +185,7 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         }()
         let r = rows[row]
         cell.textField?.stringValue = col < r.count ? r[col] : ""
-        cell.textField?.textColor = col == 0 ? .labelColor : .secondaryLabelColor
+        cell.textField?.textColor = col == 0 ? Theme.current.text : Theme.current.dim
         if col == 0 { cell.imageView?.image = icons.indices.contains(row) ? icons[row] : nil }
         return cell
     }
@@ -378,7 +380,7 @@ final class PreviewView: NSView {
         code.textContainer?.containerSize = maximum
         codeScroll.hasHorizontalScroller = true
         codeScroll.drawsBackground = true
-        codeScroll.backgroundColor = Syntax.codeBg
+        codeScroll.backgroundColor = Syntax.codeBg(Theme.current)
         codeScroll.wantsLayer = true
         codeScroll.layer?.cornerRadius = 10
         codeScroll.layer?.cornerCurve = .continuous
@@ -457,6 +459,9 @@ final class PreviewView: NSView {
         return (font, size)
     }
 
+    /// Follows material, background and Reduce Transparency; called on every theme apply.
+    func restyle() { codeScroll.backgroundColor = Syntax.codeBg(Theme.current) }
+
     func reloadOptions() {
         guard requested != nil || requestedFallback != nil else { return }
         update(requested, fallback: requestedFallback, force: true)
@@ -498,6 +503,7 @@ final class PreviewView: NSView {
         dragFile = nil
         isHidden = false
         let style = codeStyle()
+        let theme = Theme.current
         let token = UUID()
         self.token = token
         fallbackIcon = nil
@@ -512,7 +518,7 @@ final class PreviewView: NSView {
         if let s = value as? String {
             let spec = Spec()
             spec.header = false
-            spec.body = .prose(NSAttributedString(string: s, attributes: [.font: Theme.current.font(13), .foregroundColor: NSColor.labelColor]))
+            spec.body = .prose(NSAttributedString(string: s, attributes: [.font: Theme.current.font(13), .foregroundColor: Theme.current.text]))
             return show(spec)
         }
         guard let d = value as? [String: Any] else { isHidden = true; return }
@@ -537,7 +543,8 @@ final class PreviewView: NSView {
             let work = DispatchWorkItem { [weak self] in
                 Syntax.fontName = style.font
                 FileInfo.size = style.size
-                let s = Preview.native(path, highlight: highlight, archives: archives)
+                FileInfo.theme = theme
+                let s = Preview.native(path, highlight: highlight, archives: archives, theme: theme)
                 Preview.merge(s, d)
                 DispatchQueue.main.async { [weak self] in
                     w.cancel()
@@ -547,8 +554,9 @@ final class PreviewView: NSView {
                         if preview.token == token { preview.show(s) }
                     }
                     if let later = s.later {
+                        let gate = Preview.Gate()
                         let metadata = DispatchWorkItem { [weak self] in
-                            let extra = later()
+                            let extra = later { gate.item?.isCancelled == false }
                             DispatchQueue.main.async { [weak self] in
                                 guard let self, self.token == token else { return }
                                 self.loading = nil
@@ -558,8 +566,9 @@ final class PreviewView: NSView {
                                 self.header.needsDisplay = true
                             }
                         }
+                        gate.item = metadata
                         self.loading = metadata
-                        Preview.queue.async(execute: metadata)
+                        Preview.extras.async(execute: metadata)
                     }
                 }
             }
@@ -567,11 +576,12 @@ final class PreviewView: NSView {
             Preview.queue.async(execute: work)
             return
         }
-        let font = Theme.current.font(13)
+        let font = theme.font(13)
         let work = DispatchWorkItem { [weak self] in
             Syntax.fontName = style.font
             FileInfo.size = style.size
-            let s = Preview.structured(d, font: font)
+            FileInfo.theme = theme
+            let s = Preview.structured(d, font: font, theme: theme)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.token == token else { return }
                 self.loading = nil
@@ -654,7 +664,7 @@ final class PreviewView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         PreviewHeader.drawDivider(in: bounds, previewLeft: Theme.current.previewLeft)
         if header.height > 0, body != "none" {
-            NSColor.separatorColor.withAlphaComponent(0.35).setFill()
+            Theme.current.line.setFill()
             NSRect(x: 16, y: header.frame.minY, width: bounds.width - 32, height: 1).fill(using: .sourceOver)
         }
     }
@@ -662,11 +672,16 @@ final class PreviewView: NSView {
 
 enum Preview {
     static let queue = DispatchQueue(label: "zwei.preview", qos: .userInitiated)
+    /// Slow extras such as folder sizes, kept off `queue` so they never hold up the next preview.
+    /// Lets a running extra see that a newer preview cancelled it.
+    final class Gate: @unchecked Sendable { weak var item: DispatchWorkItem? }
 
-    static func native(_ path: String, highlight: Bool, archives: Bool) -> Spec {
+    static let extras = DispatchQueue(label: "zwei.preview.extras", qos: .utility, attributes: .concurrent)
+
+    static func native(_ path: String, highlight: Bool, archives: Bool, theme: Theme) -> Spec {
         let s = FileInfo.load(path, archiveContents: archives).copy()
         if !highlight, case let .code(attr, lines, end) = s.body {
-            let plain = NSMutableAttributedString(string: attr.string, attributes: [.font: Syntax.font(FileInfo.size), .foregroundColor: NSColor.labelColor])
+            let plain = NSMutableAttributedString(string: attr.string, attributes: [.font: Syntax.font(FileInfo.size), .foregroundColor: theme.text])
             s.body = .code(plain, lines: lines, end: end)
         }
         return s
@@ -697,7 +712,7 @@ enum Preview {
         return Icons.image(spec, size: 256)
     }
 
-    static func structured(_ d: [String: Any], font: NSFont) -> Spec {
+    static func structured(_ d: [String: Any], font: NSFont, theme: Theme) -> Spec {
         let s = Spec()
         merge(s, d)
         s.header = !s.title.isEmpty || !s.meta.isEmpty
@@ -709,10 +724,10 @@ enum Preview {
             } else {
                 let para = NSMutableParagraphStyle()
                 para.lineSpacing = 3
-                s.body = .prose(NSAttributedString(string: t, attributes: [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: para]))
+                s.body = .prose(NSAttributedString(string: t, attributes: [.font: font, .foregroundColor: theme.text, .paragraphStyle: para]))
             }
         } else if let m = d["markdown"] as? String {
-            s.body = .prose(Markdown.render(m, size: size + 1))
+            s.body = .prose(Markdown.render(m, size: size + 1, theme: theme))
         } else if let t = d["table"] {
             var cols: [String] = [], rows: [[String]] = []
             if let td = t as? [String: Any] {

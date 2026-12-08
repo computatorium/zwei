@@ -12,11 +12,11 @@ pub struct App {
 }
 
 const ROOTS: &[(&str, u8)] = &[
-    ("/Applications", 2),
+    ("/Applications", 4),
     ("/System/Applications", 3),
     ("/System/Cryptexes/App/System/Applications", 2),
     ("/System/Library/CoreServices/Applications", 1),
-    ("~/Applications", 2),
+    ("~/Applications", 4),
     ("/Applications/Setapp", 1),
 ];
 
@@ -43,15 +43,20 @@ fn walk(dir: &Path, depth: u8, seen: &mut HashSet<String>, out: &mut Vec<App>) {
         if !is_dir {
             continue;
         }
-        if let Some(stem) = name.strip_suffix(".app") {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        {
             let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if real.join("Contents/Info.plist").is_file() && seen.insert(real.to_string_lossy().into_owned()) {
+            if real.join("Contents/Info.plist").is_file()
+                && seen.insert(real.to_string_lossy().into_owned())
+            {
                 out.push(App {
-                    name: stem.to_string(),
+                    name: name[..name.len() - ".app".len()].to_string(),
                     path: path.to_string_lossy().into_owned(),
                 });
             }
-        } else if depth > 0 && (!name.contains('.') || name.ends_with(".localized")) {
+        } else if depth > 0 && ft.is_dir() && !crate::index::bundle(&name) {
             walk(&path, depth - 1, seen, out);
         }
     }

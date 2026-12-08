@@ -7,7 +7,11 @@ function M.join(...)
   return out
 end
 
-function M.dir(p) return p:match("^(.*)/[^/]*$") or "." end
+function M.dir(p)
+  local d = p:gsub("/+$", ""):match("^(.*)/[^/]*$")
+  if not d then return p:sub(1, 1) == "/" and "/" or "." end
+  return d == "" and "/" or d
+end
 function M.base(p) return p:match("([^/]+)/?$") or p end
 function M.ext(p) return M.base(p):match("%.([^.]+)$") end
 function M.stem(p) return (M.base(p):gsub("%.[^.]+$", "")) end

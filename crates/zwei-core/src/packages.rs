@@ -41,10 +41,12 @@ fn lock_packages(p: &Paths) -> Result<File, String> {
 
 fn installable(name: &str) -> Result<(), String> {
     valid(name)?;
-    if matches!(name, "user" | "flowmenu" | "clipmenu" | "nowplaying" | "chrome")
-        || crate::runtime::builtin_packages()
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(name))
+    if matches!(
+        name,
+        "user" | "flowmenu" | "clipmenu" | "nowplaying" | "chrome"
+    ) || crate::runtime::builtin_packages()
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(name))
     {
         return Err(format!("`{name}` is a reserved package name"));
     }
@@ -60,6 +62,7 @@ fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     let out = c
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ALLOW_PROTOCOL", "https:ssh:git:file")
         .output()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -99,6 +102,27 @@ pub fn name_of(source: &str) -> String {
             }
         })
         .collect()
+}
+
+/// The clone URL for `user/repo` or a git URL with an allowed scheme.
+fn remote(source: &str) -> Result<String, String> {
+    if let Some((scheme, _)) = source.split_once("://") {
+        return match scheme.to_ascii_lowercase().as_str() {
+            "https" | "ssh" | "git" | "file" => Ok(source.to_string()),
+            _ => Err(format!(
+                "`{scheme}://` is not allowed. Use an https, ssh, git or file URL."
+            )),
+        };
+    }
+    if source.starts_with("git@") {
+        return Ok(source.to_string());
+    }
+    if source.split('/').count() == 2 && !source.starts_with('-') {
+        return Ok(format!("https://github.com/{source}.git"));
+    }
+    Err(format!(
+        "`{source}` is not user/repo, a git URL, or a folder"
+    ))
 }
 
 fn valid(name: &str) -> Result<(), String> {
@@ -230,15 +254,7 @@ pub fn install(p: &Paths, source: &str) -> Result<JV, String> {
         std::os::unix::fs::symlink(&abs, &dest).map_err(|e| e.to_string())?;
         entry.insert("source".into(), json!(abs.to_string_lossy()));
     } else {
-        let url = if source.contains("://") || source.starts_with("git@") {
-            source.to_string()
-        } else if source.split('/').count() == 2 && !source.starts_with('-') {
-            format!("https://github.com/{source}.git")
-        } else {
-            return Err(format!(
-                "`{source}` is not user/repo, a git URL, or a folder"
-            ));
-        };
+        let url = remote(source)?;
         git(
             None,
             &[
@@ -369,4 +385,33 @@ pub fn scaffold(p: &Paths, name: &str) -> Result<JV, String> {
     }
     crate::runtime::write_luarc(p, &dir);
     Ok(json!({ "name": name, "path": dir.to_string_lossy() }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn remotes_allow_only_plain_git_transports() {
+        assert_eq!(
+            super::remote("me/pkg").unwrap(),
+            "https://github.com/me/pkg.git"
+        );
+        for ok in [
+            "https://x.org/a.git",
+            "SSH://git@x.org/a",
+            "git@x.org:a.git",
+            "file:///tmp/a",
+        ] {
+            assert_eq!(super::remote(ok).unwrap(), ok);
+        }
+        for bad in [
+            "ext::sh -c touch% /tmp/pwned",
+            "ext://x",
+            "fd::3",
+            "http://x.org/a",
+            "-u/x",
+            "a/b/c",
+        ] {
+            assert!(super::remote(bad).is_err(), "{bad}");
+        }
+    }
 }

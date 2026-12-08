@@ -9,7 +9,7 @@ Zwei is a macOS 26 launcher. A Rust engine embeds Lua 5.4. Commands, sources, se
 | User config | `~/.config/zwei/init.lua` (`$ZWEI_CONFIG_DIR`). It may `require` other files in the same dir. |
 | Workflows | `~/.config/zwei/flows/*.lua` |
 | Installed packages | `~/.local/share/zwei/plugins/<name>/init.lua` (`$ZWEI_DATA_DIR/plugins`) |
-| Types (LuaLS) | `~/.local/share/zwei/types/` (`zwei.lua`, `gfx.lua`, `kit.lua`, `zwei/flow.lua`, generated `options.lua`) |
+| Types (LuaLS) | `~/.local/share/zwei/types/` (`zwei.lua`, `gfx.lua`, `kit.lua`, `bar.lua`, `zwei/flow.lua`, `zwei/designer.lua`, generated `options.lua`) |
 | API summary | `~/.local/share/zwei/types/llms.txt` |
 | Persistent data | `~/.local/share/zwei/store/<ns>.json` (through `zwei.store`) |
 | Log | `~/.local/share/zwei/zwei.log` |
@@ -95,19 +95,19 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **launcher**:
   - `zwei.command(spec) → item`, `zwei.source(spec)`, `zwei.package(spec)`
   - `zwei.push(view, args?)`, `zwei.pop(n?)`, `zwei.show(query?)`, `zwei.hide()`, `zwei.visible() → bool`, `zwei.toggle()`, `zwei.reload()`, `zwei.refresh(source?)`, `zwei.query(text?) → string`
-- **prompts** (async): `zwei.pick(items, {title, placeholder, icon, preview}) → item?`, `zwei.ask(prompt, {default, placeholder, secret, verbatim}) → string?`, `zwei.confirm(text, {ok, danger}) → bool`
+- **prompts** (async): `zwei.pick(items, {title, placeholder, icon, preview}) → item?`, `zwei.ask(prompt, {default, placeholder, secret, verbatim}) → string?`, `zwei.confirm(text, {ok, danger, default = "cancel"}) → bool` (`default = "cancel"` puts Cancel first)
 - **output**: `zwei.toast(text, {icon, kind="ok"|"warn"|"error", secs})`, `zwei.largetype(text)`, `zwei.notify(str|{title, body, subtitle, sound, click}) → id`, `zwei.notify.clear(id)`
 - **open**: `zwei.open(target, {with, reveal, background})`, `zwei.edit(path, line?)`, `zwei.quicklook(path)`, async `zwei.selection() → payload?`
 - **tasks**:
   - `zwei.go(fn, ...) → task` (`:cancel() :done() :join()`)
   - async `zwei.wait(secs)`, `zwei.await(fn, ...)`, `zwei.all(list) → results, errs`, `zwei.race(list)`, `zwei.timeout(secs, fn, ...)`, `zwei.worker(module, args, cb?)`
 - **events**: `zwei.on(event, fn) → off`, `zwei.emit(event, ...)`. Events include `app.launch app.quit app.focus sys.wake sys.sleep sys.lock sys.unlock sys.dark clip.change screen.change space.change zwei.show zwei.hide zwei.ready opt.change pkg.change`, plus any name you emit.
-- **misc**: `zwei.has(needs) → ok, reason, fix`, `zwei.inspect(v, depth?)`, `zwei.log(...)` and `.debug .warn .error` (`print` is `zwei.log`), `zwei.theme(name, values)`, `zwei.settings.open(page?)`, `zwei.version`, `zwei.paths`, `zwei.headless`
+- **misc**: `zwei.has(needs) → ok, reason, fix` (also `.why(item) → reason?`, `.define(kind, fn)`, `.reset(kind?)`), `zwei.inspect(v, depth?)`, `zwei.log(...)` and `.debug .warn .error` (`print` is `zwei.log`), `zwei.theme(name, values)`, `zwei.settings.open(page?)`, `zwei.version`, `zwei.paths`, `zwei.headless`
 - **zwei.timer**: `after(secs, fn)`, `every(secs, fn) → {stop, reset}`, `debounce(secs, fn)`, `throttle(secs, fn)`
 - **zwei.proc**:
   - async `run(cmd, opts) → {ok, code, stdout, stderr}`. With `run(cmd, opts, cb)` or `run(cmd, cb)`, the callback receives the result and the call returns a handle with `cancel()`.
   - `sh(cmd, opts) → stdout?, err`. It blocks when called outside a task.
-  - `spawn(cmd, {cwd, env, on_out, on_err, on_exit, detach}) → {pid, write, kill}`, `which(name)`, `list()`
+  - `spawn(cmd, {cwd, env, on_out, on_err, on_exit, detach}) → {pid, write, kill}`, `which(name)`, `list()`. `detach` drops the pipes and keeps the command running through reloads and after Zwei quits; `kill` can't reach it.
   - `zwei.sh` is `proc.sh`. `cmd` is a string (run by sh) or an argv list.
 - **zwei.fs**:
   - `read(p) → data?, err`, `write(p, data, opts)`, `exists`, `stat → {size, dir, link, mtime}`, `list(p, opts) → {name, path, dir}[]`, `glob(pat)`
@@ -117,13 +117,14 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **zwei.http** (async):
   - `get(url, opts)`, `post(url, body, opts)`, `request{url, method, headers, body, query, timeout, output}`, `download(url, path)`
   - These return `{ok, status, headers, body, json()}`.
-- **zwei.url**: `encode decode build(base, query) parse`, `handle(route, fn)` for `zwei://route?…`
+- **zwei.url**: `encode decode build(base, query) parse`, `is(s)`, `full(s, loose?)` (adds https:// to bare domains; `loose` takes `docs.rs` too), `handle(route, fn)` for `zwei://route?…`. It returns a function that unregisters the handler. The user confirms every link, seeing what it passes, before `fn` runs; `zwei://run/<command>` asks too, and only `zwei://help/<page>` opens directly. One link prompt at a time, Cancel first. `run` and `help` are reserved.
 - **zwei.store**:
   - `zwei.store(ns?)` returns a persistent table that saves itself. Also `save(t)` and `flush()`.
   - async `cache(key, ttl, fn)`, `secret(key, value?)` (Keychain)
-- **zwei.str**: `split(s, sep, plain) lines trim starts ends slug title fmt(tpl, vars) truncate(s, n)`, `fuzzy(pat, text) → score, positions`, `rank(pat, list, key?, limit?)` (also in workers)
+- **zwei.str**: `split(s, sep, plain) lines trim starts ends slug title fmt(tpl, vars) truncate(s, n)`, `shell(s)` and `applescript(s)` quote for those languages, `fuzzy(pat, text) → score, positions`, `rank(pat, list, key?, limit?)` (also in workers)
 - **zwei.tbl**: `map filter find index keys sort(t, key) uniq merge copy(t, deep) slice sum`
-- **zwei.time**: `now()` (monotonic), `parse("1h30m"|"25:00"|90) → secs`, `fmt(secs, "clock"|"short"|"long")`, `ago(unix)`
+- **zwei.time**: `now()` (monotonic), `unix()`, `parse("1h30m"|"25:00"|90) → secs`, `fmt(secs, "clock"|"short"|"long")`, `ago(unix)`, `date("tomorrow 9am", hour?) → unix?`, `stamp(unix, fmt)`
+- **zwei.calc**: `eval(expr, opts?) → {value, unit, title, plain, short, subtitle, kind}?, reason?` evaluates launcher calculator text such as `1.8 m to ft` or `15% of 80`, offline.
 - **zwei.clip**: `get(kind?) set(v, opts) paste(v) files() image()`
 - **zwei.app**:
   - `list() running() front() find(name|id)`, async `open(target, opts)`
@@ -139,7 +140,7 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **zwei.sys**:
   - `dark(on?) battery lid idle thermal wifi(on?) bluetooth(on?) info perm(name)`
   - `lock sleep displaysleep screensaver logout restart shutdown emptytrash`
-  - async `admin(cmd)`
+  - async `admin(cmd)`, `cli() → path?` of the zwei command
 - **zwei.audio**: `volume(v?) mute(on?) devices(kind) output(dev) input(dev) play(name) sounds() say(text)`
 - **zwei.media**: `now toggle play pause next prev`
 - **zwei.power**: `hold("display"|"system"|"ac"|"disk", reason) → {release}`, `poke holds source`, async `nosleep(on)`
@@ -231,7 +232,7 @@ Node kinds and their positional field `[1]` (named fields use `key =`):
 - **Inputs**: `selection`, `clipboard`, `ask{prompt}`, `pick{title}`, `confirm{text}` (ports `out`, `no`), `text{"{input}"}`
 - **Logic**:
   - `when{test}` and `filter{test}` (ports `out`, `no`; `test` is a Lua expression or `fn(input)`), `map{with}`
-  - `replace{find=, with=, plain=}`, `split{sep}`, `join{sep}`, `json{mode="decode"|"encode"}`, `delay{secs}`, `set{name, value=}`
+  - `replace{find=, with=, plain=}`, `split{sep}`, `join{sep}`, `tablekeys` (sorted field names), `json{mode="decode"|"encode"}`, `delay{secs}`, `set{name, value=}`
   - `lua{fn(input, ctx)}`
 - **Actions**:
   - `shell{cmd, each=}`, `open{target}`, `reveal`, `launch{app}`, `quit{app}`, `applescript{script}`, `shortcut{name}`
@@ -243,8 +244,6 @@ How data moves:
 - Each node gets the previous node's output as `input`. Returning `nil` ends the branch. Returning `value, "port"` picks a port.
 - Errors go to the `err` port when it is wired, and are reported otherwise.
 - Strings expand `{input} {count} {clip} {date} {time} {var.name}` and any field name.
-- `tablekeys{}` returns sorted field names. `keys{chord}` presses the keyboard shortcut.
-- `zwei.url.handle(route, fn)` returns a function that unregisters that handler.
 - Define a new kind with `require("zwei.flow").kind(name, { title, icon, group, fields = { {"label", default, key=?, type=?} }, ports = {"out", "no"}, run = fn(input, cfg, ctx), trigger = bool, start = fn(cfg, emit) → stop })`. In `run`, `ctx.text(s)` expands templates and `ctx.vars` holds the variables.
 
 Round-trip rules:
@@ -259,7 +258,7 @@ Round-trip rules:
 
 ## Kits
 
-`require("zwei.kit")` holds typed adapters for apps and CLIs (Music, Safari, Notes, Reminders, Finder, git, brew and others). The kits and their actions are typed in `kit.lua`. The module is still changing, so confirm the current API in `zwei://runtime/zwei/kit/init.lua`. The main calls:
+`require("zwei.kit")` holds typed adapters for apps and CLIs (Music, Safari, Notes, Reminders, Finder, git, brew and others). The kits and their actions are typed in `kit.lua`. Browser kits share builders in `zwei/kit/browser.lua`; tab actions take an optional `app` bundle id. The module is still changing, so confirm the current API in `zwei://runtime/zwei/kit/init.lua`. The main calls:
 
 - `kit.list()`, `kit.meta(name)` (actions with params and returns), `kit.available(name?)`
 - `kit.get(name).<action>(params)` and `kit.run(name, action, params)`

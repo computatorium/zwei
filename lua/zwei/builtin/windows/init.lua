@@ -1,3 +1,5 @@
+local N <const> = _zwei_native
+local B <const> = require "zwei.kit.browser"
 local win = zwei.win
 
 local LAYOUTS <const> = {
@@ -36,16 +38,101 @@ for _, l in ipairs(LAYOUTS) do
   hotkeys[#hotkeys + 1] = { l[2]:gsub("-", "_"), l[4], title = l[1], group = "Layout Hotkeys", run = go }
 end
 
-local function windows()
+-- Browser windows drill into their tabs. Tab reads are shared for a few seconds and never awaited for long.
+local reads = {}
+
+local function scriptable(w)
+  local b = w.app_id and B.find(w.app_id)
+  return b and b.family and zwei.has("browser:" .. b.kit)
+end
+
+local function read(id)
+  local r = reads[id]
+  if r and (not r.done or N.now() - r.at < 3) then return r end
+  r = { at = N.now() }
+  reads[id] = r
+  r.task = zwei.go(function()
+    local ok, rows = pcall(B.tabs, id)
+    r.rows, r.err, r.at, r.done = ok and rows or {}, not ok and tostring(rows) or nil, N.now(), true
+  end)
+  return r
+end
+
+-- Pairs an app's windows with its scripted windows: by title, else by order when the counts agree.
+local function match(ws, rows)
+  local groups, order = {}, {}
+  for _, t in ipairs(rows) do
+    local g = groups[t.window]
+    if not g then
+      g = { title = t.window_title or "", tabs = {} }
+      groups[t.window], order[#order + 1] = g, g
+    end
+    g.tabs[#g.tabs + 1] = t
+  end
+  local out, free = {}, {}
+  for _, w in ipairs(ws) do
+    local best
+    for _, g in ipairs(order) do
+      if not g.used and g.title ~= "" and (w.title == g.title or w.title:sub(1, #g.title + 3) == g.title .. " - ")
+         and (not best or #g.title > #best.title) then best = g end
+    end
+    if best then best.used, out[w] = true, best.tabs else free[#free + 1] = w end
+  end
+  local left = zwei.tbl.filter(order, function(g) return not g.used end)
+  if #left == #free then
+    for i, w in ipairs(free) do out[w] = left[i].tabs end
+  end
+  return out
+end
+
+local function tabs(w, ws)
+  local ok, rows = pcall(B.tabs, w.app_id)
+  if not ok then
+    local msg = tostring(rows)
+    return { B.fixable { title = msg, icon = "symbol:exclamationmark.triangle", disabled = msg } }
+  end
   local out = {}
-  for _, w in ipairs(win.list { scope = "all" }) do
-    out[#out + 1] = { title = w.title ~= "" and w.title or w.app, subtitle = w.title ~= "" and w.app or nil,
-                      icon = w.path and ("app:" .. w.path) or "symbol:macwindow", id = "win." .. tostring(w.id),
-                      run = function() w:focus() end,
-                      actions = {
-                        { "Close Window", key = "cmd+w", icon = "symbol:xmark", run = function() w:close() end },
-                        { "Minimize", key = "cmd+m", icon = "symbol:minus", run = function() w:minimize() end },
-                      } }
+  for _, t in ipairs(match(ws, rows)[w] or {}) do table.insert(out, t.active and 1 or #out + 1, B.tab(t)) end
+  return out
+end
+
+local function windows()
+  local list, apps = win.list { scope = "all" }, {}
+  for _, w in ipairs(list) do
+    if scriptable(w) then
+      apps[w.app_id] = apps[w.app_id] or {}
+      table.insert(apps[w.app_id], w)
+    end
+  end
+  local pending = {}
+  for id in pairs(apps) do
+    local r = read(id)
+    if not r.done then pending[#pending + 1] = r.task end
+  end
+  if #pending > 0 then zwei.timeout(0.25, function() for _, t in ipairs(pending) do t:join() end end) end
+  local counts = {}
+  for id, ws in pairs(apps) do
+    for w, ts in pairs(reads[id].done and match(ws, reads[id].rows) or {}) do counts[w] = #ts end
+  end
+  local out = {}
+  for _, w in ipairs(list) do
+    local n, ws = counts[w], apps[w.app_id]
+    local it = { title = w.title ~= "" and w.title or w.app, subtitle = w.title ~= "" and w.app or nil,
+                 icon = w.path and ("app:" .. w.path) or "symbol:macwindow", id = "win." .. tostring(w.id),
+                 run = function() w:focus() end,
+                 actions = {
+                   { "Close Window", key = "cmd+w", icon = "symbol:xmark", run = function() w:close() end },
+                   { "Minimize", key = "cmd+m", icon = "symbol:minus", run = function() w:minimize() end },
+                 } }
+    if ws then
+      if n then it.subtitle = w.app .. " · " .. n .. (n == 1 and " tab" or " tabs") end
+      it.drill_title = "Tabs"
+      it.drill = function()
+        zwei.push { title = it.title, icon = it.icon, placeholder = "Search tabs", items = function() return tabs(w, ws) end,
+                    empty = { icon = "rectangle.stack", title = "No Tabs Found", subtitle = "Zwei couldn't match this window's tabs." } }
+      end
+    end
+    out[#out + 1] = it
   end
   return out
 end
@@ -99,7 +186,7 @@ return {
       }, title = "Window Preview Style", group = "Switcher" },
     { "switcher.delay", 0.12, type = "number", min = 0, max = 0.6, step = 0.02, unit = "s", title = "Delay Before Showing", group = "Switcher" },
     { "switcher.sticky", false, title = "Stay Open After Release", group = "Switcher" },
-    { "switcher.window_drill", true, title = "Down Arrow Shows App Windows", group = "Switcher" },
+    { "switcher.window_drill", true, title = "Down Arrow Opens Windows and Tabs", group = "Switcher" },
     { "switcher.search", "key", choices = { "key", "type", "off" }, title = "Search", group = "Switcher Search" },
     { "switcher.search_key", "/", title = "Search Key", group = "Switcher Search" },
     { "switcher.launch", true, title = "Launch Apps from Search", group = "Switcher Search" },
@@ -114,7 +201,7 @@ return {
     { "switcher.size", 60, min = 48, max = 128, title = "Icon Size", group = "Switcher Appearance" },
     { "switcher.titles", true, title = "Show Window Titles", group = "Switcher Appearance" },
     { "switcher.badges", false, title = "Dock Badges", group = "Switcher Appearance" },
-    { "switcher.tabs", false, title = "Browser Tabs as Rows", group = "Switcher Appearance" },
+    { "switcher.tabs", false, title = "Browser Tabs as List Rows", group = "Switcher Appearance" },
     { "gap", 0, min = 0, max = 40, unit = "pt", title = "Gap", group = "Layout" },
     { "animate", false, title = "Animate", group = "Layout" },
     { "layouts", (function()

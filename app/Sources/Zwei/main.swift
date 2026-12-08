@@ -110,13 +110,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc private func handleURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let url = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue else { return }
-        Core.call("url", ["url": url])
+        let pid = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value ?? 0
+        Core.call("url", ["url": url, "from": NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""])
     }
 
     func configChanged(_ key: String) {
         if key.isEmpty || ["appearance", "launcher.", "keys.", "toast.", "largetype.", "files.preview.", "advanced."].contains(where: key.hasPrefix) {
             Trace.span("Theme.reload") { Theme.reload() }
-            NSApp.appearance = ["light": NSAppearance(named: .aqua), "dark": NSAppearance(named: .darkAqua)][Theme.current.scheme] ?? nil
+            NSApp.appearance = Theme.current.appearance
             let scheme = (Theme.current.appearance ?? NSApp.effectiveAppearance).bestMatch(from: [.aqua, .darkAqua])?.rawValue ?? ""
             if key.isEmpty || scheme != iconScheme { Icons.purge() }
             iconScheme = scheme
@@ -124,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             Trace.span("applyTheme") {
                 Launcher.shared.applyTheme()
                 Switcher.shared.applyTheme()
+                FlowEditor.shared?.applyTheme()
             }
             if key.isEmpty || key.hasPrefix("files.preview.") ||
                 ["appearance.theme", "appearance.font", "appearance.font_size", "appearance.mono"].contains(key) {
@@ -144,7 +146,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     if want, svc.status != .enabled { try svc.register() }
                     if !want, svc.status == .enabled || svc.status == .requiresApproval { try svc.unregister() }
                 } catch { failure = error }
-                FileHandle.standardError.write(Data("login item: want=\(want) status=\(svc.status.rawValue)\n".utf8))
                 if let failure, !key.isEmpty {
                     DispatchQueue.main.async { Toast.show("Could not change Open at Login: \(failure.localizedDescription)", kind: "warn") }
                 }

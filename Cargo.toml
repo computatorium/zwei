@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/zwei-core", "crates/zwei-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 

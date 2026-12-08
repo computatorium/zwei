@@ -24,16 +24,19 @@ end
 function M.actions(p)
   local have = kinds(p)
   local out = {}
-  for _, a in ipairs(require("zwei.pkg").actions) do
+  local pkg = require("zwei.pkg")
+  for _, a in ipairs(pkg.actions) do
     local ok = false
     for _, k in ipairs(a.accepts or {}) do ok = ok or have[k] end
-    if ok and (not a.when or a.when(p)) then
+    if ok and a.when then
+      local fine, shown = pcall(a.when, p)
+      ok = fine and shown
+    end
+    if ok then
       local item = { title = a[1] or a.title, icon = a.icon, subtitle = a.subtitle, id = "action." .. (a.pkg or "") .. "." .. (a[1] or a.title),
-                     run = function() return a.run(p) end }
-      if a.needs then
-        local yes, why = zwei.has(a.needs)
-        if not yes then item.disabled = why end
-      end
+                     run = function() if pkg._action_gate(a) then return a.run(p) end return false end }
+      local allowed, why, fix = pkg._action_gate(a)
+      if not allowed then pkg._block(item, why or "Unavailable", fix) end
       out[#out + 1] = item
     end
   end
@@ -43,7 +46,7 @@ end
 local function normalize(p)
   if p.file and (not p.files or #p.files == 0) then p.files = { p.file } end
   if not p.url and p.text and zwei.url.is(p.text) then
-    p.url = p.text:find("://", 1, true) and p.text or ("https://" .. p.text)
+    p.url = zwei.url.full(p.text)
   end
   return p
 end

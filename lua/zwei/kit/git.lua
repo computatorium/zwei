@@ -18,7 +18,9 @@ end
 local function status(dir)
   local out = git(dir, { "status", "--porcelain=v1", "--branch" })
   local head = out:match("^## ([^\n]*)") or ""
-  local res = { branch = head:match("^([^%.%s]+)") or head, ahead = tonumber(head:match("ahead (%d+)")) or 0,
+  local name = head:gsub(" %[[^%]]*%]$", ""):gsub("^No commits yet on ", "")
+  name = name:match("^(.-)%.%.%.") or (name:find("^HEAD %(") and "HEAD") or name
+  local res = { branch = name, ahead = tonumber(head:match("ahead (%d+)")) or 0,
                 behind = tonumber(head:match("behind (%d+)")) or 0, changes = {} }
   for code, path in out:gmatch("\n(..) ([^\n]+)") do
     res.changes[#res.changes + 1] = { status = code, path = path }

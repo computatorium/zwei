@@ -11,6 +11,7 @@ local MINUTES <const> = { 1, 3, 5, 10, 15, 25, 30, 45, 60 }
 local S = {}
 local alarm
 local views = {}
+local saved = zwei.store("countdown")
 
 local function decimal(s)
   if s:match("^%d+%.?%d*$") or s:match("^%.%d+$") then return tonumber(s) end
@@ -46,7 +47,19 @@ local function validate(v, max)
   return secs
 end
 
+local function persist()
+  local now, unix = time.now(), os.time()
+  if S.mode ~= "timer" and S.mode ~= "watch" then
+    saved.state = nil
+    return
+  end
+  saved.state = { mode = S.mode, total = S.total, left = S.left, running = S.running, acc = S.acc, laps = S.laps,
+                  ends = S.mode == "timer" and S.running and unix + (S.ends - now) or nil,
+                  t0 = S.mode == "watch" and S.running and unix - (now - S.t0) or nil }
+end
+
 local function update()
+  persist()
   local b = zwei.bar.get("countdown")
   if b then b:update() end
   zwei.refresh("countdown:commands")
@@ -75,6 +88,25 @@ end
 local function arm()
   if alarm then alarm:stop() end
   alarm = S.running and zwei.timer.after(left(time.now()), finish) or nil
+end
+
+local function restore()
+  local s = saved.state
+  if type(s) ~= "table" then return end
+  local now, unix = time.now(), os.time()
+  local n = function(v) return type(v) == "number" and v or nil end
+  if s.mode == "timer" and n(s.total) and (s.running and n(s.ends) or n(s.left)) then
+    S = { mode = "timer", total = s.total, running = s.running == true }
+    if S.running then S.ends = now + math.max(0, s.ends - unix) else S.left = s.left end
+    arm()
+  elseif s.mode == "watch" and (s.running and n(s.t0) or n(s.acc)) then
+    S = { mode = "watch", acc = n(s.acc) or 0, running = s.running == true, laps = type(s.laps) == "table" and s.laps or {} }
+    if S.running then S.t0 = now - math.max(0, unix - s.t0) end
+  else
+    saved.state = nil
+    return
+  end
+  update()
 end
 
 local function timer(secs)
@@ -312,4 +344,6 @@ return {
       drill_title = "Stopwatch Controls", drill = function(item) panel("watch") end },
     { "Cancel Timer", icon = "symbol:xmark", when = function() return S.mode ~= nil end, run = reset },
   },
+  setup = restore,
+  teardown = function() if alarm then alarm:stop() end end,
 }

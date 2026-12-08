@@ -14,8 +14,35 @@ function M.absolute(p)
   return "/" .. table.concat(parts, "/")
 end
 
+local function lower(s)
+  if s:find("[\128-\255]") then return N.text_transform("lower", s) end
+  return s:lower()
+end
+
+-- Folders match regardless of case, as on a default Mac volume and in the file index.
 local function within(p, dir)
-  return p == dir or p:sub(1, #dir + 1) == dir .. "/" or dir == "/"
+  if p == dir or dir == "/" then return true end
+  p, dir = lower(p), lower(dir)
+  return p == dir or p:sub(1, #dir + 1) == dir .. "/"
+end
+
+--- `dir` (inside `root`) spelled as it is on disk, or nil when it isn't there.
+local function ondisk(dir, root)
+  local real, skip = root, select(2, root:gsub("[^/]+", ""))
+  for part in dir:gmatch("[^/]+") do
+    if skip > 0 then
+      skip = skip - 1
+    else
+      local want, hit = lower(part)
+      for _, e in ipairs(fs._list(real, { hidden = true }) or {}) do
+        if e.name == part then hit = part break end
+        if not hit and lower(e.name) == want then hit = e.name end
+      end
+      if not hit then return nil end
+      real = (real == "/" and "" or real) .. "/" .. hit
+    end
+  end
+  return real
 end
 
 local bundles <const> = { app = true, bundle = true, framework = true, photoslibrary = true, xcodeproj = true, pkg = true }
@@ -49,11 +76,6 @@ end
 local function metadata(e)
   local m = fs.stat(e.path)
   e.mtime, e.size = m and m.mtime or 0, m and not e.dir and m.size or -1
-end
-
-local function lower(s)
-  if s:find("[\128-\255]") then return N.text_transform("lower", s) end
-  return s:lower()
 end
 
 function M.sorted(entries, text, sort, limit, bulk, offset, full)
@@ -97,7 +119,7 @@ local function locations(a)
     if root then
       local dir = root
       if a.within then
-        if within(a.within, root) then dir = a.within
+        if within(a.within, root) then dir = ondisk(a.within, root)
         elseif not within(root, a.within) then dir = nil end
       end
       local info = dir and allowed(dir, root, a, true, stats)

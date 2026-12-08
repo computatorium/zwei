@@ -1,0 +1,157 @@
+local DIR <const> = "/usr/share/zoneinfo/"
+local ALIAS <const> = {
+  utc = "UTC", gmt = "UTC", z = "UTC", zulu = "UTC",
+  pt = "America/Los_Angeles", pst = "America/Los_Angeles", pdt = "America/Los_Angeles", pacific = "America/Los_Angeles",
+  mt = "America/Denver", mst = "America/Denver", mdt = "America/Denver", mountain = "America/Denver",
+  ct = "America/Chicago", cst = "America/Chicago", cdt = "America/Chicago", central = "America/Chicago",
+  et = "America/New_York", est = "America/New_York", edt = "America/New_York", eastern = "America/New_York",
+  akst = "America/Anchorage", hst = "Pacific/Honolulu", hawaii = "Pacific/Honolulu",
+  bst = "Europe/London", wet = "Europe/Lisbon", cet = "Europe/Paris", cest = "Europe/Paris", eet = "Europe/Athens",
+  msk = "Europe/Moscow", ist = "Asia/Kolkata", jst = "Asia/Tokyo", kst = "Asia/Seoul", sgt = "Asia/Singapore",
+  hkt = "Asia/Hong_Kong", aest = "Australia/Sydney", aedt = "Australia/Sydney", nzst = "Pacific/Auckland",
+  ["san francisco"] = "America/Los_Angeles", sf = "America/Los_Angeles", la = "America/Los_Angeles",
+  seattle = "America/Los_Angeles", portland = "America/Los_Angeles", ["san diego"] = "America/Los_Angeles",
+  ["las vegas"] = "America/Los_Angeles", ["silicon valley"] = "America/Los_Angeles", california = "America/Los_Angeles",
+  ["salt lake city"] = "America/Denver", dallas = "America/Chicago", houston = "America/Chicago",
+  austin = "America/Chicago", atlanta = "America/New_York", nyc = "America/New_York", ny = "America/New_York",
+  boston = "America/New_York", miami = "America/New_York", washington = "America/New_York",
+  ["washington dc"] = "America/New_York", dc = "America/New_York", philadelphia = "America/New_York",
+  montreal = "America/Toronto", ottawa = "America/Toronto", rio = "America/Sao_Paulo",
+  ["rio de janeiro"] = "America/Sao_Paulo", uk = "Europe/London", england = "Europe/London",
+  manchester = "Europe/London", edinburgh = "Europe/London", munich = "Europe/Berlin",
+  frankfurt = "Europe/Berlin", hamburg = "Europe/Berlin", cologne = "Europe/Berlin", geneva = "Europe/Zurich",
+  milan = "Europe/Rome", barcelona = "Europe/Madrid", kiev = "Europe/Kyiv",
+  ["tel aviv"] = "Asia/Jerusalem", ["abu dhabi"] = "Asia/Dubai", mumbai = "Asia/Kolkata",
+  bombay = "Asia/Kolkata", delhi = "Asia/Kolkata", ["new delhi"] = "Asia/Kolkata", bangalore = "Asia/Kolkata",
+  bengaluru = "Asia/Kolkata", chennai = "Asia/Kolkata", hyderabad = "Asia/Kolkata", beijing = "Asia/Shanghai",
+  shenzhen = "Asia/Shanghai", hangzhou = "Asia/Shanghai", guangzhou = "Asia/Shanghai", saigon = "Asia/Ho_Chi_Minh",
+  ["ho chi minh city"] = "Asia/Ho_Chi_Minh", hanoi = "Asia/Bangkok", osaka = "Asia/Tokyo", kyoto = "Asia/Tokyo",
+  canberra = "Australia/Sydney", ["new york city"] = "America/New_York", wellington = "Pacific/Auckland",
+  usa = "America/New_York", us = "America/New_York", america = "America/New_York", canada = "America/Toronto",
+  australia = "Australia/Sydney", brazil = "America/Sao_Paulo", russia = "Europe/Moscow", china = "Asia/Shanghai",
+  mexico = "America/Mexico_City", indonesia = "Asia/Jakarta", ["new zealand"] = "Pacific/Auckland",
+}
+
+local files, list = {}, nil
+
+-- TZif: https://www.rfc-editor.org/rfc/rfc8536
+local function load(id)
+  if files[id] ~= nil then return files[id] end
+  local d = id:find("^[%w_+-]+[/%w_+-]*$") and not id:find("..", 1, true) and zwei.fs.read(DIR .. id)
+  local z = false
+  if d and d:sub(1, 4) == "TZif" then
+    local function counts(at) return string.unpack(">i4i4i4i4i4i4", d, at + 20) end
+    local isut, isstd, leap, n, types, chars = counts(1)
+    local at, size = 45, 4
+    if d:sub(5, 5) >= "2" then
+      at = at + n * 5 + types * 6 + chars + leap * 8 + isstd + isut
+      isut, isstd, leap, n, types, chars = counts(at)
+      at, size = at + 44, 8
+    end
+    z = { times = {}, idx = {}, types = {} }
+    local fmt = size == 8 and ">i8" or ">i4"
+    for i = 1, n do z.times[i] = string.unpack(fmt, d, at + (i - 1) * size) end
+    at = at + n * size
+    for i = 1, n do z.idx[i] = d:byte(at + i - 1) + 1 end
+    at = at + n
+    local names = at + types * 6
+    for i = 1, types do
+      local off, dst, ai = string.unpack(">i4BB", d, at + (i - 1) * 6)
+      z.types[i] = { off = off, dst = dst == 1, abbr = d:match("^[^\0]*", names + ai) }
+    end
+  end
+  files[id] = z
+  return z
+end
+
+local M = {}
+
+---Offset from UTC in seconds and the abbreviation for zone `id` at unix time `t`, or nil.
+function M.offset(id, t)
+  local z = load(id)
+  if not z or #z.types == 0 then return nil end
+  t = t or os.time()
+  local lo, hi = 1, #z.times
+  if hi == 0 or t < z.times[1] then
+    for _, ty in ipairs(z.types) do if not ty.dst then return ty.off, ty.abbr end end
+    return z.types[1].off, z.types[1].abbr
+  end
+  while lo < hi do
+    local mid = (lo + hi + 1) // 2
+    if z.times[mid] <= t then lo = mid else hi = mid - 1 end
+  end
+  local ty = z.types[z.idx[lo]]
+  return ty.off, ty.abbr
+end
+
+function M.here(t)
+  local s = os.date("%z", t or os.time())
+  local sign, h, m = s:match("^([+-])(%d%d)(%d%d)$")
+  if not sign then return 0 end
+  return (sign == "-" and -1 or 1) * (tonumber(h) * 3600 + tonumber(m) * 60)
+end
+
+function M.city(id)
+  return (id:match("([^/]+)$") or id):gsub("_", " ")
+end
+
+---Every zone in zone.tab: `{id, city, country}`, plus UTC.
+function M.all()
+  if list then return list end
+  local names = {}
+  for line in (zwei.fs.read(DIR .. "iso3166.tab") or ""):gmatch("[^\n]+") do
+    local cc, name = line:match("^(%u%u)\t(.+)$")
+    if cc then names[cc] = name end
+  end
+  list = { { id = "UTC", city = "UTC", country = "Coordinated Universal Time" } }
+  for line in (zwei.fs.read(DIR .. "zone.tab") or ""):gmatch("[^\n]+") do
+    local cc, id = line:match("^(%u%u)\t%S+\t(%S+)")
+    if cc then list[#list + 1] = { id = id, city = M.city(id), country = names[cc] or cc } end
+  end
+  table.sort(list, function(a, b) return a.city < b.city end)
+  return list
+end
+
+---Zones for a city, country, abbreviation or zone name. `loose` also takes city prefixes.
+function M.find(text, loose)
+  local q = zwei.str.trim(tostring(text or "")):lower():gsub("%s+", " "):gsub("[?.!]+$", "")
+  if q == "" then return {} end
+  local out, seen = {}, {}
+  local function add(id) if not seen[id] then seen[id], out[#out + 1] = true, id end end
+  if ALIAS[q] then add(ALIAS[q]) end
+  local country, prefix, later = {}, {}, {}
+  for _, z in ipairs(M.all()) do
+    local city, id = z.city:lower(), z.id:lower()
+    if city == q or id == q then add(z.id)
+    elseif z.country:lower() == q then country[#country + 1] = z.id
+    elseif loose and #q >= 3 and city:sub(1, #q) == q then prefix[#prefix + 1] = z.id
+    elseif loose and #q >= 3 and z.country:lower():sub(1, #q) == q then later[#later + 1] = z.id end
+  end
+  for _, id in ipairs(country) do add(id) end
+  if #out == 0 then
+    for _, id in ipairs(prefix) do add(id) end
+    for _, id in ipairs(later) do add(id) end
+  end
+  return out
+end
+
+---What the clock shows in zone `id` at `t`: `{id, city, time, abbr, offset (from here), day (-1, 0, 1), hour, t}`.
+function M.at(id, t)
+  t = t or os.time()
+  local off, abbr = M.offset(id, t)
+  if not off then return nil end
+  local there = t + off
+  local d = os.date("!*t", there)
+  local mine, theirs = os.date("%Y%m%d", t), os.date("!%Y%m%d", there)
+  return { id = id, city = M.city(id), time = os.date("!%H:%M", there), abbr = abbr, offset = off - M.here(t),
+           day = theirs == mine and 0 or (theirs > mine and 1 or -1), hour = d.hour, t = t, wday = os.date("!%A", there) }
+end
+
+---The unix time when the wall clock in zone `id` reads the date and time fields of local time `t`.
+function M.wall(id, t)
+  local guess = t + M.here(t)
+  local off = M.offset(id, guess) or 0
+  return guess - (M.offset(id, guess - off) or off)
+end
+
+return M

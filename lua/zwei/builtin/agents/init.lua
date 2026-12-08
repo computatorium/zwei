@@ -19,17 +19,9 @@ local S = { card = nil, sessions = {}, plans = nil, at = 0, busy = false }
 
 local function opt() return zwei.opt.agents end
 
-local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local q <const> = zwei.str.shell
 
-local bin
 ---Path of the zwei command, or nil.
-function M.cli()
-  if bin then return bin end
-  local bundle = N.host("app.bundle", {})
-  local helper = bundle and (bundle .. "/Contents/Helpers/zwei")
-  bin = helper and N.fs_exists(helper) and helper or N.which("zwei")
-  return bin
-end
 
 local function harness(id) return zwei.tbl.find(HARNESSES, function(h) return h.id == id end) end
 
@@ -65,7 +57,7 @@ function M.prepare(dir)
 end
 
 local function zwei_cmd(args)
-  local b = M.cli()
+  local b = zwei.sys.cli()
   if not b then return nil, "needs the zwei command" end
   local argv = { b }
   for _, a in ipairs(args) do argv[#argv + 1] = a end

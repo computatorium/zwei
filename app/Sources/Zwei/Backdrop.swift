@@ -1,5 +1,42 @@
 import AppKit
 
+final class HUDPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+
+    /// A borderless overlay drawn with the theme's surface, as the launcher is: toasts, Large Type, progress.
+    static func overlay(level: NSWindow.Level, radius: CGFloat) -> HUDPanel {
+        let p = HUDPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.level = level
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        let b = Backdrop(frame: .zero, stabilizesGlass: true)
+        b.radiusCap = radius
+        p.contentView = b
+        p.restyle()
+        return p
+    }
+
+    var surface: Backdrop? { contentView as? Backdrop }
+
+    /// Follow the current theme: surface, corner and shadow.
+    func restyle() {
+        let t = Theme.current
+        surface?.apply(t)
+        if hasShadow != t.shadow { hasShadow = t.shadow }
+        invalidateShadow()
+    }
+
+    /// Replace what the surface shows.
+    func show(_ view: NSView) {
+        guard let surface else { return }
+        surface.content.subviews.forEach { $0.removeFromSuperview() }
+        view.frame = surface.bounds
+        view.autoresizingMask = [.width, .height]
+        surface.content.addSubview(view)
+    }
+}
+
 final class Backdrop: NSView {
     let content = NSView()
     var onDrop: ((NSDraggingInfo) -> Bool)?
@@ -15,12 +52,31 @@ final class Backdrop: NSView {
         self.init(frame: frame, stabilizesGlass: false)
     }
 
-    init(frame: NSRect, stabilizesGlass: Bool) {
+    init(frame: NSRect, stabilizesGlass: Bool, within: Bool = false, theme: Theme = .current) {
         self.stabilizesGlass = stabilizesGlass
+        self.within = within
         super.init(frame: frame)
         wantsLayer = true
         content.autoresizingMask = [.width, .height]
-        apply(Theme.current)
+        apply(theme)
+    }
+
+    /// The colour laid over the material; resolve inside the surface's appearance.
+    static func overlay(_ t: Theme) -> NSColor? {
+        let bg = t.background ?? .windowBackgroundColor
+        var overlay = t.material == "solid" || t.opacity <= 0 ? nil : bg.withAlphaComponent(bg.alphaComponent * t.opacity)
+        if t.material == "blur", let tint = t.tint {
+            overlay = overlay.map { $0.blended(withFraction: tint.alphaComponent, of: tint.withAlphaComponent(1)) ?? tint } ?? tint
+        }
+        return overlay
+    }
+
+    /// The appearance content takes so it keeps its contrast over a see-through surface.
+    static func ink(_ t: Theme, in appearance: NSAppearance) -> NSAppearance? {
+        guard t.material != "solid" else { return nil }
+        var ink: NSAppearance?
+        appearance.performAsCurrentDrawingAppearance { ink = overlay(t).flatMap(Theme.glassContentAppearance(over:)) }
+        return ink
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -45,7 +101,15 @@ final class Backdrop: NSView {
         applyCorner()
     }
 
+    /// Liquid Glass renders short views as denser, greyer controls. The glass keeps at least this
+    /// height, reaching above the clipped bounds, so a one-line launcher looks like a full one.
+    static let glassFloor: CGFloat = 80
+
     private func applyCorner() {
+        if let g = surface as? NSGlassEffectView {
+            let f = NSRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height, Self.glassFloor))
+            if g.frame != f { g.frame = f }
+        }
         let r = Theme.clampedRadius(requestedRadius, for: bounds.size)
         let glass = surface as? NSGlassEffectView
         let surfaceRadius = glass?.cornerRadius ?? surface?.layer?.cornerRadius
@@ -80,7 +144,7 @@ final class Backdrop: NSView {
             surface?.removeFromSuperview()
             let s = make(t)
             s.frame = bounds
-            s.autoresizingMask = [.width, .height]
+            s.autoresizingMask = s is NSGlassEffectView ? [] : [.width, .height]
             addSubview(s)
             surface = s
             if let field, field.window != nil, window?.makeFirstResponder(field) == true, let range {
@@ -90,33 +154,38 @@ final class Backdrop: NSView {
         content.wantsLayer = true
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let bg = t.background ?? .windowBackgroundColor
-            let overlay = material == "solid" || t.opacity <= 0 ? nil : bg.withAlphaComponent(bg.alphaComponent * t.opacity)
+            let overlay = Self.overlay(t)
             content.layer?.backgroundColor = overlay?.cgColor
             if stabilizesGlass {
-                let ink = surface is NSGlassEffectView ? overlay.flatMap(Theme.glassContentAppearance(over:)) : nil
+                let ink = material == "solid" ? nil : overlay.flatMap(Theme.glassContentAppearance(over:))
                 if content.appearance != ink { content.appearance = ink }
             }
             if let g = surface as? NSGlassEffectView {
                 g.tintColor = t.tint
+            } else if let v = surface as? NSVisualEffectView {
+                v.material = effectiveAppearance.isDark ? .hudWindow : .popover
             } else if let s = surface {
                 s.layer?.cornerCurve = .continuous
                 s.layer?.masksToBounds = true
                 if material == "solid" {
                     s.layer?.backgroundColor = bg.cgColor
+                    // The window shadow already draws an edge; a border on top of it doubles it.
                     s.layer?.borderColor = t.line.cgColor
-                    s.layer?.borderWidth = 1
+                    s.layer?.borderWidth = t.shadow ? 0 : 1
                 }
             }
         }
-        corner(t.radius)
+        corner(min(t.radius, radiusCap))
     }
+
+    /// The largest corner radius this surface takes from the theme.
+    var radiusCap: CGFloat = .infinity
 
     private func make(_ t: Theme) -> NSView {
         content.frame = bounds
         switch t.material {
         case "blur":
             let v = NSVisualEffectView()
-            v.material = .hudWindow
             v.blendingMode = within ? .withinWindow : .behindWindow
             v.state = .active
             v.wantsLayer = true
@@ -137,7 +206,7 @@ final class Backdrop: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        guard !applying, let t = theme, material == "solid" || t.opacity > 0 else { return }
+        guard !applying, let t = theme, material == "solid" || material == "blur" || t.opacity > 0 else { return }
         applying = true
         apply(t)
         applying = false

@@ -2,7 +2,8 @@ local N <const> = _zwei_native
 
 local probes <const> = {}
 local cache = {}
-local apps, app_gen, rescan, shortcuts
+local apps, app_gen, rescan, shortcuts, shortcuts_at
+local UNCACHED <const> = { opt = true, shortcut = true }
 
 local function clear_apps()
   apps = nil
@@ -97,8 +98,8 @@ function probes.opt(v)
 end
 
 function probes.shortcut(v)
-  if not shortcuts then
-    shortcuts = {}
+  if not shortcuts or os.time() - shortcuts_at >= 60 then
+    shortcuts, shortcuts_at = {}, os.time()
     for name in N.proc_run_sync({ "shortcuts", "list" }, {}).stdout:gmatch("[^\n]+") do shortcuts[name] = true end
   end
   if shortcuts[v] then return true end
@@ -122,7 +123,7 @@ local function one(req)
   if not probe then return false, "Unknown requirement " .. req end
   local ok, reason, fix = probe(value)
   ok = ok and true or false
-  cache[req] = { ok, not ok and reason or nil, not ok and fix or nil }
+  if not UNCACHED[kind] then cache[req] = { ok, not ok and reason or nil, not ok and fix or nil } end
   return ok, not ok and reason or nil, not ok and fix or nil
 end
 
@@ -145,6 +146,14 @@ function has.all(needs)
     if not ok then return false, reason, fix end
   end
   return true
+end
+
+function has.why(x)
+  if x.needs then
+    local ok, why, fix = has.all(x.needs)
+    if not ok then return why or "Unavailable", fix end
+  end
+  if x.disabled then return x.disabled == true and "Unavailable" or x.disabled end
 end
 
 function has.define(kind, fn) probes[kind] = fn end

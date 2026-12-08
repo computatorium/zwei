@@ -278,7 +278,11 @@ pub fn editor_luarc(paths: &Paths, dir: &Path) -> std::io::Result<std::path::Pat
     } else {
         use std::io::Write;
         std::fs::create_dir_all(dir)?;
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
             Ok(mut f) => f.write_all(text.as_bytes())?,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),

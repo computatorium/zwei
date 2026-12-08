@@ -8,7 +8,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use zwei_core::{flow, ipc, packages, paths::Paths, runtime, Client, Core};
 
-const VERSIONS: &[&str] = &["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const VERSIONS: &[&str] = &[
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
 const LEGACY: &str = "2025-11-25";
 const VKEY: &str = "io.modelcontextprotocol/protocolVersion";
 
@@ -33,7 +39,9 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let mut list: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     list.sort();
     for p in list {
-        if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+        if p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        {
             continue;
         }
         if p.is_dir() {
@@ -119,10 +127,16 @@ impl Srv {
         }
     }
 
+    fn drop_core(&mut self) {
+        if let Some(c) = self.core.take() {
+            c.shutdown();
+        }
+    }
+
     fn core(&mut self) -> Rc<Core> {
         let s = stamp(&self.paths);
         if s != self.stamp {
-            self.core = None;
+            self.drop_core();
         }
         if self.core.is_none() {
             let c = Core::new(None);
@@ -167,10 +181,15 @@ impl Srv {
 
     fn reload(&mut self) -> R {
         if self.live() {
-            ipc::request(&self.paths, "reload", JV::Null, Some(Duration::from_secs(10)))?;
+            ipc::request(
+                &self.paths,
+                "reload",
+                JV::Null,
+                Some(Duration::from_secs(10)),
+            )?;
             std::thread::sleep(Duration::from_millis(400));
         } else {
-            self.core = None;
+            self.drop_core();
         }
         let st = self.call("status", JV::Null)?;
         Ok(json!({ "engine": self.engine(), "errors": st["errors"] }))
@@ -225,32 +244,6 @@ fn ids(g: &JV) -> Vec<(String, String)> {
         })
         .collect()
 }
-
-const CHECK: &str = r#"
-local fl = require "zwei.flow"
-local out = {}
-local chunk, e = loadfile(P)
-if not chunk then return zwei.json.encode { { msg = e } } end
-local ok, f = pcall(chunk)
-if not ok then return zwei.json.encode { { msg = tostring(f) } } end
-if type(f) ~= "table" or type(rawget(f, "nodes")) ~= "table" then
-  return zwei.json.encode { { msg = "the file must end with `return f`" } }
-end
-for i, n in ipairs(f.nodes) do
-  local kind = rawget(n, "kind")
-  local k = fl.kinds[kind]
-  if not k then
-    out[#out + 1] = { node = i, msg = "unknown node kind " .. tostring(kind) }
-  else
-    local ports = { err = true }
-    for _, p in ipairs(k.ports or { "out" }) do ports[p] = true end
-    for _, w in ipairs(rawget(n, "edges")) do
-      if not ports[w.port] then out[#out + 1] = { node = i, msg = "no output port " .. tostring(w.port) } end
-    end
-  end
-end
-return #out == 0 and "[]" or zwei.json.encode(out)
-"#;
 
 const TRACE_START: &str = r#"
 local N, fl = _zwei_native, require "zwei.flow"
@@ -454,7 +447,9 @@ impl Srv {
                     if let Some(pages) = schema["pages"].as_array_mut() {
                         for page in pages.iter_mut() {
                             if let Some(opts) = page["options"].as_array_mut() {
-                                opts.retain(|o| o["key"].as_str().is_some_and(|k| k.starts_with(p)));
+                                opts.retain(|o| {
+                                    o["key"].as_str().is_some_and(|k| k.starts_with(p))
+                                });
                             }
                         }
                         pages.retain(|pg| pg["options"].as_array().is_some_and(|o| !o.is_empty()));
@@ -466,8 +461,15 @@ impl Srv {
                 let mut list = self.call("packages", JV::Null)?;
                 let disk = packages::list(&self.paths);
                 for p in list.as_array_mut().into_iter().flatten() {
-                    let installed = p["install_name"].as_str().unwrap_or_else(|| p["name"].as_str().unwrap_or_default());
-                    if let Some(d) = disk.as_array().into_iter().flatten().find(|d| d["name"] == installed) {
+                    let installed = p["install_name"]
+                        .as_str()
+                        .unwrap_or_else(|| p["name"].as_str().unwrap_or_default());
+                    if let Some(d) = disk
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|d| d["name"] == installed)
+                    {
                         for k in ["path", "source", "rev", "linked"] {
                             p[k] = d[k].clone();
                         }
@@ -476,9 +478,13 @@ impl Srv {
                 list
             }
             "pkg_enable" | "pkg_disable" => {
-                let m = if name == "pkg_enable" { "packages.enable" } else { "packages.disable" };
+                let m = if name == "pkg_enable" {
+                    "packages.enable"
+                } else {
+                    "packages.disable"
+                };
                 let r = self.call(m, json!({ "name": need(a, "name")? }))?;
-                self.core = None;
+                self.drop_core();
                 if self.live() {
                     std::thread::sleep(Duration::from_millis(400));
                 }
@@ -544,7 +550,8 @@ impl Srv {
                 let mut rows = Vec::new();
                 for p in self.flows(arg(a, "path")) {
                     let src = read(&p)?;
-                    let out = flow::formatted(&flow::parse(&src)).map_err(|err| format!("{}: {err}", p.display()))?;
+                    let out = flow::formatted(&flow::parse(&src))
+                        .map_err(|err| format!("{}: {err}", p.display()))?;
                     if !write {
                         return Ok(out);
                     }
@@ -587,16 +594,28 @@ impl Srv {
                     return Ok(runtime::llms());
                 }
                 let files = self.type_sources();
-                if let Some((_, s)) = files.iter().find(|(n, _)| n == f || n.ends_with(&format!("/{f}"))) {
+                if let Some((_, s)) = files
+                    .iter()
+                    .find(|(n, _)| n == f || n.ends_with(&format!("/{f}")))
+                {
                     return Ok(s.clone());
                 }
-                let mut names: Vec<String> = files.iter().map(|(n, s)| format!("{n} ({} lines)", s.lines().count())).collect();
+                let mut names: Vec<String> = files
+                    .iter()
+                    .map(|(n, s)| format!("{n} ({} lines)", s.lines().count()))
+                    .collect();
                 names.push("llms.txt".into());
-                let head = if f.is_empty() { String::new() } else { format!("no type file `{f}`; files:\n") };
+                let head = if f.is_empty() {
+                    String::new()
+                } else {
+                    format!("no type file `{f}`; files:\n")
+                };
                 return Ok(head + &names.join("\n"));
             }
             "guide" => return Ok(section(runtime::guide(), arg(a, "section"))),
-            "help_search" => return self.help_search(need(a, "query")?, (num(a, "limit", 5.0) as usize).max(1)),
+            "help_search" => {
+                return self.help_search(need(a, "query")?, (num(a, "limit", 5.0) as usize).max(1))
+            }
             "runtime_read" => {
                 let p = arg(a, "path");
                 if !p.is_empty() {
@@ -623,30 +642,18 @@ impl Srv {
 
     fn check(&mut self, p: &Path) -> R {
         let src = read(p)?;
-        let g = flow::parse(&src);
-        let names = ids(&g);
-        let found = self.lua_json(&bind(CHECK, &[("P", lua_str(&p.to_string_lossy()))]))?;
+        let found = self.call("flow.check", json!({ "path": p }))?;
         let mut problems: Vec<String> = found
             .as_array()
             .into_iter()
             .flatten()
-            .map(|f| {
-                let msg = f["msg"].as_str().unwrap_or("").to_string();
-                match f["node"].as_u64().and_then(|i| names.get((i as usize).checked_sub(1)?)) {
-                    Some((id, kind)) => format!("{id} ({kind}): {msg}"),
-                    None => msg,
-                }
-            })
+            .filter_map(|v| v.as_str().map(String::from))
             .collect();
-        match flow::formatted(&g) {
-            Err(error) => problems.push(error),
-            Ok(out) if out != src => problems.push("not in canonical form; run flow_fmt".into()),
-            Ok(_) => {}
-        }
-        Ok(json!({
-            "path": p, "ok": problems.is_empty(), "problems": problems,
-            "nodes": names.len(), "wires": g["wires"].as_array().map_or(0, |a| a.len()),
-        }))
+        let (nodes, wires, problem) = flow::lint(&src, "the `flow_fmt` tool");
+        problems.extend(problem);
+        Ok(
+            json!({ "path": p, "ok": problems.is_empty(), "problems": problems, "nodes": nodes, "wires": wires }),
+        )
     }
 
     fn trace(&mut self, a: &JV) -> R {
@@ -664,7 +671,10 @@ impl Srv {
         while res.is_ok() && start.elapsed() < limit {
             self.settle(0.15);
             let v = self.lua_json(TRACE_POLL)?;
-            let now = (v["n"].as_u64().unwrap_or(0), v["open"].as_i64().unwrap_or(0));
+            let now = (
+                v["n"].as_u64().unwrap_or(0),
+                v["open"].as_i64().unwrap_or(0),
+            );
             if now == last && now.1 <= 0 && now.0 > 0 {
                 break;
             }
@@ -690,17 +700,26 @@ impl Srv {
         let mut lines: Vec<String> = Vec::new();
         if self.live() {
             if let Ok(v) = self.call("log", JV::Null) {
-                lines = v.as_array().into_iter().flatten().map(|l| match l {
-                    JV::String(s) => s.clone(),
-                    o => o.to_string(),
-                }).collect();
+                lines = v
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|l| match l {
+                        JV::String(s) => s.clone(),
+                        o => o.to_string(),
+                    })
+                    .collect();
             }
         } else {
             let c = self.core();
             if let Ok(s) = std::fs::read_to_string(&self.paths.log) {
                 lines.extend(s.lines().map(String::from));
             } else if let Ok(v) = c.call(Client::Remote, "log", JV::Null) {
-                lines.extend(v.into_json().as_array().into_iter().flatten().map(|l| l.as_str().map(String::from).unwrap_or_else(|| l.to_string())));
+                lines.extend(v.into_json().as_array().into_iter().flatten().map(|l| {
+                    l.as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| l.to_string())
+                }));
             }
         }
         let g = arg(a, "grep");
@@ -744,63 +763,121 @@ impl Srv {
 
     fn help_search(&mut self, query: &str, limit: usize) -> Result<String, String> {
         let hits = self.help_call("help.search", json!({ "query": query, "limit": limit }))?;
-        let mut sections = hits.as_array().into_iter().flatten().map(|hit| {
-            let page = arg(hit, "page");
-            let anchor = arg(hit, "anchor");
-            let uri = if anchor.is_empty() { format!("zwei://help/{page}") } else { format!("zwei://help/{page}#{anchor}") };
-            let title = arg(hit, "title");
-            let body: String = arg(hit, "md").chars().take(2000).collect();
-            format!("## {title}\n{uri}\n\n{body}")
-        }).collect::<Vec<_>>();
-        let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+        let mut sections = hits
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|hit| {
+                let page = arg(hit, "page");
+                let anchor = arg(hit, "anchor");
+                let uri = if anchor.is_empty() {
+                    format!("zwei://help/{page}")
+                } else {
+                    format!("zwei://help/{page}#{anchor}")
+                };
+                let title = arg(hit, "title");
+                let body: String = arg(hit, "md").chars().take(2000).collect();
+                format!("## {title}\n{uri}\n\n{body}")
+            })
+            .collect::<Vec<_>>();
+        let words: Vec<String> = query
+            .to_lowercase()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
         if !words.is_empty() {
             for part in runtime::guide().split("\n## ") {
                 let text = part.to_lowercase();
                 if words.iter().all(|word| text.contains(word)) {
                     let body: String = part.chars().take(2000).collect();
-                    sections.push(format!("[AGENTS.md] ## {}", body.trim_start_matches('#').trim_start()));
+                    sections.push(format!(
+                        "[AGENTS.md] ## {}",
+                        body.trim_start_matches('#').trim_start()
+                    ));
                 }
             }
         }
         if sections.is_empty() {
-            return Ok("no matching help section; try fewer words, or types_search for a signature".into());
+            return Ok(
+                "no matching help section; try fewer words, or types_search for a signature".into(),
+            );
         }
         sections.truncate(limit);
         Ok(sections.join("\n\n---\n\n"))
     }
 
     fn resources(&mut self) -> Vec<JV> {
-        let r = |uri: String, name: String, mime: &str, desc: &str| {
-            json!({ "uri": uri, "name": name, "mimeType": mime, "description": desc })
-        };
+        let r = |uri: String, name: String, mime: &str, desc: &str| json!({ "uri": uri, "name": name, "mimeType": mime, "description": desc });
         let mut out = vec![
-            r("zwei://guide".into(), "AGENTS.md".into(), "text/markdown", "Guide for agents writing Zwei plugins, workflows and mini-apps"),
-            r("zwei://llms.txt".into(), "llms.txt".into(), "text/plain", "Compact signatures of the whole Lua API"),
+            r(
+                "zwei://guide".into(),
+                "AGENTS.md".into(),
+                "text/markdown",
+                "Guide for agents writing Zwei plugins, workflows and mini-apps",
+            ),
+            r(
+                "zwei://llms.txt".into(),
+                "llms.txt".into(),
+                "text/plain",
+                "Compact signatures of the whole Lua API",
+            ),
         ];
         for (n, _) in self.type_sources() {
-            out.push(r(format!("zwei://types/{n}"), n.clone(), "text/x-lua", "LuaLS type definitions"));
+            out.push(r(
+                format!("zwei://types/{n}"),
+                n.clone(),
+                "text/x-lua",
+                "LuaLS type definitions",
+            ));
         }
         if let Ok(JV::Array(pages)) = self.help_call("help.pages", JV::Null) {
             for page in &pages {
-                out.push(r(format!("zwei://help/{}", arg(page, "id")), arg(page, "title").into(), "text/markdown", arg(page, "summary")));
+                out.push(r(
+                    format!("zwei://help/{}", arg(page, "id")),
+                    arg(page, "title").into(),
+                    "text/markdown",
+                    arg(page, "summary"),
+                ));
             }
         }
         let mut cfg = Vec::new();
         walk(&self.paths.config, 0, &mut cfg);
-        for f in cfg.iter().filter(|f| f.extension().is_some_and(|e| e == "lua")) {
+        for f in cfg
+            .iter()
+            .filter(|f| f.extension().is_some_and(|e| e == "lua"))
+        {
             let n = f.file_name().unwrap().to_string_lossy();
-            out.push(r(format!("zwei://config/{n}"), n.to_string(), "text/x-lua", "User config (read-only here)"));
+            out.push(r(
+                format!("zwei://config/{n}"),
+                n.to_string(),
+                "text/x-lua",
+                "User config (read-only here)",
+            ));
         }
         for f in self.flows("") {
             let n = f.file_name().unwrap().to_string_lossy();
-            out.push(r(format!("zwei://flows/{n}"), n.to_string(), "text/x-lua", "Workflow"));
+            out.push(r(
+                format!("zwei://flows/{n}"),
+                n.to_string(),
+                "text/x-lua",
+                "Workflow",
+            ));
         }
         let mut pk = Vec::new();
         walk(&self.paths.plugins, 3, &mut pk);
         for f in pk.iter().filter(|f| is_text(f)).take(300) {
             if let Ok(rel) = f.strip_prefix(&self.paths.plugins) {
                 let rel = rel.to_string_lossy();
-                out.push(r(format!("zwei://packages/{rel}"), rel.to_string(), if rel.ends_with(".lua") { "text/x-lua" } else { "text/plain" }, "Installed package file"));
+                out.push(r(
+                    format!("zwei://packages/{rel}"),
+                    rel.to_string(),
+                    if rel.ends_with(".lua") {
+                        "text/x-lua"
+                    } else {
+                        "text/plain"
+                    },
+                    "Installed package file",
+                ));
             }
         }
         out
@@ -821,9 +898,15 @@ impl Srv {
             "help" => {
                 let (name, anchor) = rel.split_once('#').unwrap_or((rel, ""));
                 let pages = self.help_call("help.pages", JV::Null)?;
-                let page = pages.as_array().into_iter().flatten().find(|p| {
-                    arg(p, "id") == name || arg(p, "file").strip_prefix("zwei/help/") == Some(name)
-                }).ok_or_else(|| format!("no help page {name}"))?;
+                let page = pages
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|p| {
+                        arg(p, "id") == name
+                            || arg(p, "file").strip_prefix("zwei/help/") == Some(name)
+                    })
+                    .ok_or_else(|| format!("no help page {name}"))?;
                 let id = arg(page, "id");
                 let text = if id == "cli" {
                     crate::cli_markdown()
@@ -834,19 +917,29 @@ impl Srv {
                 if anchor.is_empty() {
                     (text, "text/markdown")
                 } else {
-                    let section = crate::section(&text, anchor).ok_or_else(|| format!("no section {anchor} in {name}"))?;
+                    let section = crate::section(&text, anchor)
+                        .ok_or_else(|| format!("no section {anchor} in {name}"))?;
                     (section, "text/markdown")
                 }
             }
             "llms.txt" => (runtime::llms(), "text/plain"),
             "types" => (
-                self.type_sources().into_iter().find(|(n, _)| n == rel).map(|(_, s)| s).ok_or_else(|| format!("no type file {rel}"))?,
+                self.type_sources()
+                    .into_iter()
+                    .find(|(n, _)| n == rel)
+                    .map(|(_, s)| s)
+                    .ok_or_else(|| format!("no type file {rel}"))?,
                 "text/x-lua",
             ),
             "config" => (file(&self.paths.config)?, "text/x-lua"),
             "flows" => (file(&self.paths.config.join("flows"))?, "text/x-lua"),
             "packages" => (file(&self.paths.plugins)?, "text/plain"),
-            "runtime" => (runtime::file(rel).map(|s| s.into_owned()).ok_or_else(|| format!("no runtime file {rel}"))?, "text/x-lua"),
+            "runtime" => (
+                runtime::file(rel)
+                    .map(|s| s.into_owned())
+                    .ok_or_else(|| format!("no runtime file {rel}"))?,
+                "text/x-lua",
+            ),
             _ => return Err(format!("unknown resource {uri}")),
         })
     }
@@ -860,24 +953,42 @@ fn section(doc: &str, want: &str) -> String {
     let parts: Vec<String> = doc
         .split("\n## ")
         .skip(1)
-        .filter(|s| s.lines().next().is_some_and(|h| h.to_lowercase().contains(&w)))
+        .filter(|s| {
+            s.lines()
+                .next()
+                .is_some_and(|h| h.to_lowercase().contains(&w))
+        })
         .map(|s| format!("## {s}"))
         .collect();
     if parts.is_empty() {
-        let heads: Vec<&str> = doc.split("\n## ").skip(1).filter_map(|s| s.lines().next()).collect();
-        return format!("no section matching `{want}`; sections: {}", heads.join(", "));
+        let heads: Vec<&str> = doc
+            .split("\n## ")
+            .skip(1)
+            .filter_map(|s| s.lines().next())
+            .collect();
+        return format!(
+            "no section matching `{want}`; sections: {}",
+            heads.join(", ")
+        );
     }
     parts.join("\n")
 }
 
 fn prompts() -> JV {
-    let p = |name: &str, desc: &str| {
-        json!({ "name": name, "description": desc, "arguments": [{ "name": "idea", "description": "what it should do", "required": true }] })
-    };
+    let p = |name: &str, desc: &str| json!({ "name": name, "description": desc, "arguments": [{ "name": "idea", "description": "what it should do", "required": true }] });
     json!([
-        p("new_package", "Build a Zwei package (commands, sources, options) and verify it"),
-        p("new_workflow", "Build a Zwei workflow file and verify it round-trips and runs"),
-        p("new_miniapp", "Build a Zwei mini-app view (ui tree or gfx canvas) inside a package"),
+        p(
+            "new_package",
+            "Build a Zwei package (commands, sources, options) and verify it"
+        ),
+        p(
+            "new_workflow",
+            "Build a Zwei workflow file and verify it round-trips and runs"
+        ),
+        p(
+            "new_miniapp",
+            "Build a Zwei mini-app view (ui tree or gfx canvas) inside a package"
+        ),
     ])
 }
 
@@ -888,7 +999,9 @@ fn prompt(name: &str, idea: &str) -> Result<JV, String> {
         "new_miniapp" => format!("Build a Zwei mini-app that does this: {idea}\n\nRead `guide` section Mini-apps, and look at `runtime_read` zwei/builtin/pomodoro/init.lua or zwei/scaffold.lua for patterns. Scaffold a package with `pkg_new`, add the view as a command's `view`, keep state on `self`, never yield in ui/draw, `reload` until clean, and check with `eval`/`log`."),
         other => return Err(format!("unknown prompt `{other}`")),
     };
-    Ok(json!({ "description": name, "messages": [{ "role": "user", "content": { "type": "text", "text": task } }] }))
+    Ok(
+        json!({ "description": name, "messages": [{ "role": "user", "content": { "type": "text", "text": task } }] }),
+    )
 }
 
 fn error(id: &JV, code: i64, msg: &str, data: Option<JV>) -> JV {
@@ -907,7 +1020,12 @@ impl Srv {
         let modern = p["_meta"][VKEY].as_str();
         if let Some(v) = modern {
             if !VERSIONS.contains(&v) {
-                return Some(error(&id, -32022, "Unsupported protocol version", Some(json!({ "supported": VERSIONS, "requested": v }))));
+                return Some(error(
+                    &id,
+                    -32022,
+                    "Unsupported protocol version",
+                    Some(json!({ "supported": VERSIONS, "requested": v })),
+                ));
             }
         }
         let caps = json!({ "tools": {}, "resources": {}, "prompts": {} });
@@ -915,8 +1033,14 @@ impl Srv {
         let res: Result<JV, (i64, String)> = match method {
             "initialize" => {
                 let want = p["protocolVersion"].as_str().unwrap_or(LEGACY);
-                let v = if VERSIONS[1..].contains(&want) { want } else { LEGACY };
-                Ok(json!({ "protocolVersion": v, "capabilities": caps, "serverInfo": info, "instructions": INSTRUCTIONS }))
+                let v = if VERSIONS[1..].contains(&want) {
+                    want
+                } else {
+                    LEGACY
+                };
+                Ok(
+                    json!({ "protocolVersion": v, "capabilities": caps, "serverInfo": info, "instructions": INSTRUCTIONS }),
+                )
             }
             "server/discover" => Ok(json!({
                 "supportedVersions": VERSIONS, "capabilities": caps,
@@ -929,7 +1053,11 @@ impl Srv {
                 if !tools().iter().any(|t| t["name"] == name) {
                     Err((-32602, format!("unknown tool `{name}`")))
                 } else {
-                    let args = p.get("arguments").cloned().filter(|a| a.is_object()).unwrap_or_else(|| json!({}));
+                    let args = p
+                        .get("arguments")
+                        .cloned()
+                        .filter(|a| a.is_object())
+                        .unwrap_or_else(|| json!({}));
                     let (text, bad) = match self.tool(name, &args) {
                         Ok(t) => (t, false),
                         Err(e) => (e, true),
@@ -946,12 +1074,18 @@ impl Srv {
             "resources/read" => {
                 let uri = p["uri"].as_str().unwrap_or("");
                 match self.resource(uri) {
-                    Ok((text, mime)) => Ok(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
+                    Ok((text, mime)) => {
+                        Ok(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] }))
+                    }
                     Err(e) => Err((-32002, e)),
                 }
             }
             "prompts/list" => Ok(json!({ "prompts": prompts() })),
-            "prompts/get" => prompt(p["name"].as_str().unwrap_or(""), p["arguments"]["idea"].as_str().unwrap_or("")).map_err(|e| (-32602, e)),
+            "prompts/get" => prompt(
+                p["name"].as_str().unwrap_or(""),
+                p["arguments"]["idea"].as_str().unwrap_or(""),
+            )
+            .map_err(|e| (-32602, e)),
             _ => Err((-32601, format!("method not found: {method}"))),
         };
         Some(match res {
@@ -967,10 +1101,24 @@ impl Srv {
 }
 
 pub fn serve(paths: Paths) -> Result<(), String> {
-    let mut srv = Srv { paths, core: None, stamp: 0 };
+    let mut srv = Srv {
+        paths,
+        core: None,
+        stamp: 0,
+    };
     let stdout = std::io::stdout();
-    for line in std::io::stdin().lock().lines() {
-        let line = line.map_err(|e| e.to_string())?;
+    let mut stdin = std::io::stdin().lock();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if stdin
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| e.to_string())?
+            == 0
+        {
+            break;
+        }
+        let line = String::from_utf8_lossy(&buf);
         if line.trim().is_empty() {
             continue;
         }
@@ -988,6 +1136,7 @@ pub fn serve(paths: Paths) -> Result<(), String> {
             out.flush().map_err(|e| e.to_string())?;
         }
     }
+    srv.drop_core();
     Ok(())
 }
 
@@ -996,7 +1145,10 @@ pub fn serve(paths: Paths) -> Result<(), String> {
 pub fn source(paths: &Paths, dir: &Path) -> Result<usize, String> {
     use std::os::unix::fs::PermissionsExt;
     let mut n = 0;
-    for name in runtime::runtime_files().into_iter().filter(|n| n.starts_with("zwei/")) {
+    for name in runtime::runtime_files()
+        .into_iter()
+        .filter(|n| n.starts_with("zwei/"))
+    {
         let target = dir.join(name);
         let text = runtime::file(name).unwrap_or_default();
         if std::fs::read_to_string(&target).ok().as_deref() == Some(text.as_ref()) {
@@ -1006,7 +1158,8 @@ pub fn source(paths: &Paths, dir: &Path) -> Result<usize, String> {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644));
-        std::fs::write(&target, text.as_bytes()).map_err(|e| format!("{}: {e}", target.display()))?;
+        std::fs::write(&target, text.as_bytes())
+            .map_err(|e| format!("{}: {e}", target.display()))?;
         let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444));
         n += 1;
     }
@@ -1016,20 +1169,12 @@ pub fn source(paths: &Paths, dir: &Path) -> Result<usize, String> {
 
 // Registering the server with agent tools.
 
-fn which(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")?
-        .to_string_lossy()
-        .split(':')
-        .map(|d| Path::new(d).join(name))
-        .find(|p| p.is_file())
-}
-
 /// The command to register: a PATH entry for this binary when there is one,
 /// so updates that replace the binary keep working.
 pub fn exe() -> PathBuf {
     let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("zwei"));
     let real = std::fs::canonicalize(&me).unwrap_or_else(|_| me.clone());
-    match which("zwei") {
+    match zwei_core::paths::which("zwei") {
         Some(p) if std::fs::canonicalize(&p).ok().as_ref() == Some(&real) => p,
         _ => me,
     }
@@ -1091,7 +1236,13 @@ fn lex(s: &str) -> Vec<(J, usize, usize)> {
                 out.push((J::Comma, st, i));
             }
             _ => {
-                while i < b.len() && !matches!(b[i], b' ' | b'\t' | b'\n' | b'\r' | b',' | b'}' | b']' | b':' | b'/') {
+                i += 1;
+                while i < b.len()
+                    && !matches!(
+                        b[i],
+                        b' ' | b'\t' | b'\n' | b'\r' | b',' | b'}' | b']' | b':' | b'/'
+                    )
+                {
                     i += 1;
                 }
                 out.push((J::Lit, st, i));
@@ -1108,7 +1259,10 @@ fn indent(s: &str, pad: &str) -> String {
 fn has_entry(table: &JV, top: &str, name: &str, val: &JV) -> Result<bool, String> {
     match table.get(name) {
         Some(existing) if existing == val => Ok(true),
-        Some(_) => Err(format!("has a different `{top}.{name}` entry; replace it with\n\"{name}\": {}", pretty(val))),
+        Some(_) => Err(format!(
+            "has a different `{top}.{name}` entry; replace it with\n\"{name}\": {}",
+            pretty(val)
+        )),
         None => Ok(false),
     }
 }
@@ -1151,7 +1305,11 @@ fn upsert(text: &str, top: &str, name: &str, val: &JV) -> Result<Option<String>,
         match kind {
             J::Open(_) => depth += 1,
             J::Close(_) => depth -= 1,
-            J::Str if depth == 1 && text[st..en] == key && toks.get(k + 1).map(|t| t.0) == Some(J::Colon) => {
+            J::Str
+                if depth == 1
+                    && text[st..en] == key
+                    && toks.get(k + 1).map(|t| t.0) == Some(J::Colon) =>
+            {
                 match toks.get(k + 2) {
                     Some(&(J::Open(b'{'), _, e)) => {
                         at = Some((e, toks.get(k + 3).map(|t| t.0) == Some(J::Close(b'}'))))
@@ -1164,18 +1322,30 @@ fn upsert(text: &str, top: &str, name: &str, val: &JV) -> Result<Option<String>,
         }
     }
     let (pos, empty, entry) = match at {
-        Some((pos, empty)) => (pos, empty, format!("    \"{name}\": {}", indent(&pretty(val), "    "))),
+        Some((pos, empty)) => (
+            pos,
+            empty,
+            format!("    \"{name}\": {}", indent(&pretty(val), "    ")),
+        ),
         None => {
             let Some(&(J::Open(b'{'), _, pos)) = toks.first() else {
                 return Err("not a JSON object".into());
             };
             let empty = toks.get(1).map(|t| t.0) == Some(J::Close(b'}'));
             let body = indent(&pretty(val), "    ");
-            (pos, empty, format!("  \"{top}\": {{\n    \"{name}\": {body}\n  }}"))
+            (
+                pos,
+                empty,
+                format!("  \"{top}\": {{\n    \"{name}\": {body}\n  }}"),
+            )
         }
     };
     let sep = if empty { "\n" } else { "," };
-    Ok(Some(format!("{}\n{entry}{sep}{}", &text[..pos], &text[pos..])))
+    Ok(Some(format!(
+        "{}\n{entry}{sep}{}",
+        &text[..pos],
+        &text[pos..]
+    )))
 }
 
 fn tilde(p: &Path, home: &Path) -> String {
@@ -1198,7 +1368,8 @@ fn put(path: &Path, text: &str, home: &Path, dry: bool) -> Result<String, String
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    zwei_core::writer::atomic(path, text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(format!("{shown}: {verb}d"))
 }
 
@@ -1212,42 +1383,97 @@ fn entry(path: &Path, top: &str, val: JV, home: &Path, dry: bool) -> Result<Stri
     match upsert(&text, top, "zwei", &val).map_err(|e| format!("{shown}: {e}"))? {
         None => Ok(format!("{shown}: {top}.zwei unchanged")),
         Some(new) => {
-            let verb = if text.trim().is_empty() { "create" } else { "add" };
+            let verb = if text.trim().is_empty() {
+                "create"
+            } else {
+                "add"
+            };
             if dry {
-                return Ok(format!("{shown}: would {verb} {top}.zwei = {}", serde_json::to_string(&val).unwrap_or_default()));
+                return Ok(format!(
+                    "{shown}: would {verb} {top}.zwei = {}",
+                    serde_json::to_string(&val).unwrap_or_default()
+                ));
             }
-            if let Some(d) = path.parent() {
-                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-            }
-            std::fs::write(path, new).map_err(|e| format!("{}: {e}", path.display()))?;
+            zwei_core::writer::atomic(path, new.as_bytes())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             Ok(format!("{shown}: set {top}.zwei"))
         }
     }
 }
 
-fn toml_upsert(text: &str, cmd: &str) -> Option<String> {
+/// Set `[mcp_servers.zwei]` in Codex's TOML. `Ok(None)` means it is already there.
+/// Only our own two-key table is replaced; any other shape is left for the user.
+fn toml_upsert(text: &str, cmd: &str) -> Result<Option<String>, String> {
     let block = format!(
         "[mcp_servers.zwei]\ncommand = {}\nargs = [\"mcp\"]\n",
         serde_json::to_string(cmd).unwrap_or_default()
     );
+    let refuse = || {
+        Err(format!(
+            "has an `mcp_servers.zwei` entry Zwei can't update; replace it with\n{block}"
+        ))
+    };
     let lines: Vec<&str> = text.lines().collect();
-    let Some(s) = lines.iter().position(|l| l.trim() == "[mcp_servers.zwei]") else {
+    let inside = continued(&lines);
+    let key = |l: &str| {
+        l.split('#')
+            .next()
+            .unwrap_or("")
+            .replace([' ', '\t', '"', '\''], "")
+    };
+    let header = |i: usize| !inside[i] && lines[i].trim_start().starts_with('[');
+    let mut ours = None;
+    let mut table = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        if inside[i] {
+            continue;
+        }
+        let k = key(l);
+        if header(i) {
+            table = k;
+            if table == "[mcp_servers.zwei]" {
+                if ours.is_some() {
+                    return refuse();
+                }
+                ours = Some(i);
+            } else if table.starts_with("[mcp_servers.zwei.") || table.starts_with("[[mcp_servers")
+            {
+                return refuse();
+            }
+        } else if (table.is_empty()
+            && ["mcp_servers=", "mcp_servers.zwei=", "mcp_servers.zwei."]
+                .iter()
+                .any(|p| k.starts_with(p)))
+            || (table == "[mcp_servers]" && (k.starts_with("zwei=") || k.starts_with("zwei.")))
+        {
+            return refuse();
+        }
+    }
+    let Some(s) = ours else {
         let mut out = text.trim_end().to_string();
         if !out.is_empty() {
             out.push_str("\n\n");
         }
-        return Some(out + &block);
+        return Ok(Some(out + &block));
     };
-    let end = lines[s + 1..]
-        .iter()
-        .position(|l| l.trim_start().starts_with('['))
-        .map_or(lines.len(), |i| s + 1 + i);
+    let end = (s + 1..lines.len())
+        .find(|&i| header(i))
+        .unwrap_or(lines.len());
     let mut e = end;
     while e > s + 1 && lines[e - 1].trim().is_empty() {
         e -= 1;
     }
     if lines[s..e].join("\n") + "\n" == block {
-        return None;
+        return Ok(None);
+    }
+    let mut keys = lines[s + 1..e]
+        .iter()
+        .map(|l| key(l))
+        .filter(|k| !k.is_empty());
+    if inside[s + 1..e].contains(&true)
+        || !keys.all(|k| k.starts_with("command=") || k == "args=[mcp]")
+    {
+        return refuse();
     }
     let mut out = lines[..s].join("\n");
     if s > 0 {
@@ -1258,7 +1484,56 @@ fn toml_upsert(text: &str, cmd: &str) -> Option<String> {
         out.push_str(&lines[e..].join("\n"));
         out.push('\n');
     }
-    Some(out)
+    Ok(Some(out))
+}
+
+/// Which TOML lines start inside a value from an earlier line: a multi-line string or array.
+fn continued(lines: &[&str]) -> Vec<bool> {
+    let (mut depth, mut quote) = (0i32, None::<&[u8]>);
+    lines
+        .iter()
+        .map(|l| {
+            let inside = depth > 0 || quote.is_some();
+            let b = l.as_bytes();
+            let mut i = if inside || !l.trim_start().starts_with('[') {
+                0
+            } else {
+                b.len()
+            };
+            while i < b.len() {
+                if let Some(q) = quote {
+                    if b[i..].starts_with(q) {
+                        quote = None;
+                        i += q.len();
+                    } else {
+                        i += if q[0] == b'"' && b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    continue;
+                }
+                match b[i] {
+                    b'#' => break,
+                    b'"' | b'\'' => {
+                        let triple: &[u8] = if b[i] == b'"' { b"\"\"\"" } else { b"'''" };
+                        if b[i..].starts_with(triple) {
+                            quote = Some(triple);
+                            i += 3;
+                            continue;
+                        }
+                        let c = b[i];
+                        i += 1;
+                        while i < b.len() && b[i] != c {
+                            i += if c == b'"' && b[i] == b'\\' { 2 } else { 1 };
+                        }
+                    }
+                    b'[' => depth += 1,
+                    b']' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            inside
+        })
+        .collect()
 }
 
 fn claude_dir(home: &Path) -> PathBuf {
@@ -1281,7 +1556,7 @@ fn skill(dir: &Path, home: &Path, dry: bool) -> Result<Vec<String>, String> {
 
 fn claude(home: &Path, cmd: &str, dry: bool) -> Result<Vec<String>, String> {
     let mut out = skill(&claude_dir(home).join("skills/zwei"), home, dry)?;
-    let Some(bin) = which("claude") else {
+    let Some(bin) = zwei_core::paths::which("claude") else {
         let file = match std::env::var_os("CLAUDE_CONFIG_DIR") {
             Some(d) => PathBuf::from(d).join(".claude.json"),
             None => home.join(".claude.json"),
@@ -1299,17 +1574,36 @@ fn claude(home: &Path, cmd: &str, dry: bool) -> Result<Vec<String>, String> {
         out.push("mcp server zwei already registered (claude mcp get zwei)".into());
         return Ok(out);
     }
-    let add = ["mcp", "add", "--transport", "stdio", "--scope", "user", "zwei", "--", cmd, "mcp"];
+    let add = [
+        "mcp",
+        "add",
+        "--transport",
+        "stdio",
+        "--scope",
+        "user",
+        "zwei",
+        "--",
+        cmd,
+        "mcp",
+    ];
     if dry {
         out.push(format!("would run `claude {}`", add.join(" ")));
         return Ok(out);
     }
     if exists {
-        let _ = Command::new(&bin).args(["mcp", "remove", "zwei", "--scope", "user"]).output();
+        let _ = Command::new(&bin)
+            .args(["mcp", "remove", "zwei", "--scope", "user"])
+            .output();
     }
-    let o = Command::new(&bin).args(add).output().map_err(|e| format!("claude: {e}"))?;
+    let o = Command::new(&bin)
+        .args(add)
+        .output()
+        .map_err(|e| format!("claude: {e}"))?;
     if !o.status.success() {
-        return Err(format!("claude mcp add failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
+        return Err(format!(
+            "claude mcp add failed: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
     }
     out.push("registered with `claude mcp add --scope user zwei`".into());
     Ok(out)
@@ -1328,7 +1622,12 @@ fn snippets(path: &Path, home: &Path, dry: bool) -> Result<String, String> {
     } else {
         match serde_json::from_str(&text) {
             Ok(m) => m,
-            Err(_) => return Ok(format!("{}: has comments; add the Zwei snippets by hand", tilde(path, home))),
+            Err(_) => {
+                return Ok(format!(
+                    "{}: has comments; add the Zwei snippets by hand",
+                    tilde(path, home)
+                ))
+            }
         }
     };
     let mut n = 0;
@@ -1362,18 +1661,34 @@ pub fn install(target: &str, home: &Path, dry: bool) -> Result<Vec<String>, Stri
     Ok(match target {
         "claude" => claude(home, &cmd, dry)?,
         "codex" => {
-            let dir = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
+            let dir = std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex"));
             let path = dir.join("config.toml");
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            };
             let mut out = skill(&dir.join("skills/zwei"), home, dry)?;
-            out.push(match toml_upsert(&text, &cmd) {
-                None => format!("{}: mcp_servers.zwei unchanged", tilde(&path, home)),
-                Some(new) => put(&path, &new, home, dry)?,
-            });
+            out.push(
+                match toml_upsert(&text, &cmd)
+                    .map_err(|e| format!("{}: {e}", tilde(&path, home)))?
+                {
+                    None => format!("{}: mcp_servers.zwei unchanged", tilde(&path, home)),
+                    Some(new) => put(&path, &new, home, dry)?,
+                },
+            );
             out
         }
         "pi" => skill(&home.join(".pi/agent/skills/zwei"), home, dry)?,
-        "gemini" => vec![entry(&home.join(".gemini/settings.json"), "mcpServers", json!({ "command": cmd, "args": ["mcp"] }), home, dry)?],
+        "gemini" => vec![entry(
+            &home.join(".gemini/settings.json"),
+            "mcpServers",
+            json!({ "command": cmd, "args": ["mcp"] }),
+            home,
+            dry,
+        )?],
         "opencode" => vec![entry(
             &home.join(".config/opencode/opencode.json"),
             "mcp",
@@ -1381,10 +1696,28 @@ pub fn install(target: &str, home: &Path, dry: bool) -> Result<Vec<String>, Stri
             home,
             dry,
         )?],
-        "cursor" => vec![entry(&home.join(".cursor/mcp.json"), "mcpServers", stdio, home, dry)?],
-        "vscode" => vec![entry(&home.join("Library/Application Support/Code/User/mcp.json"), "servers", stdio, home, dry)?],
+        "cursor" => vec![entry(
+            &home.join(".cursor/mcp.json"),
+            "mcpServers",
+            stdio,
+            home,
+            dry,
+        )?],
+        "vscode" => vec![entry(
+            &home.join("Library/Application Support/Code/User/mcp.json"),
+            "servers",
+            stdio,
+            home,
+            dry,
+        )?],
         "zed" => vec![
-            entry(&home.join(".config/zed/settings.json"), "context_servers", json!({ "command": cmd, "args": ["mcp"], "env": {} }), home, dry)?,
+            entry(
+                &home.join(".config/zed/settings.json"),
+                "context_servers",
+                json!({ "command": cmd, "args": ["mcp"], "env": {} }),
+                home,
+                dry,
+            )?,
             snippets(&home.join(".config/zed/snippets/lua.json"), home, dry)?,
         ],
         "nvim" => vec![format!(
@@ -1405,28 +1738,84 @@ mod tests {
         let src = "// zed\n{\n  \"theme\": \"One\", // dark\n}\n";
         let out = upsert(src, "context_servers", "zwei", &v).unwrap().unwrap();
         assert!(out.contains("// dark"));
-        assert!(upsert(&out, "context_servers", "zwei", &v).unwrap().is_none());
-        let strict = upsert("{\"a\": 1}", "servers", "zwei", &v).unwrap().unwrap();
+        assert!(upsert(&out, "context_servers", "zwei", &v)
+            .unwrap()
+            .is_none());
+        let strict = upsert("{\"a\": 1}", "servers", "zwei", &v)
+            .unwrap()
+            .unwrap();
         assert!(upsert(&strict, "servers", "zwei", &v).unwrap().is_none());
     }
 
     #[test]
     fn existing_mcp_entry() {
         let val = json!({ "command": "zwei", "args": ["mcp"] });
-        for text in [r#"{"servers":{"zwei":{"command":"custom"}}}"#, r#"{"servers":{"zwei":null}}"#] {
+        for text in [
+            r#"{"servers":{"zwei":{"command":"custom"}}}"#,
+            r#"{"servers":{"zwei":null}}"#,
+        ] {
             for prefix in ["", "// Workspace servers\n"] {
                 assert!(upsert(&format!("{prefix}{text}"), "servers", "zwei", &val)
-                    .unwrap_err().contains("different `servers.zwei`"));
+                    .unwrap_err()
+                    .contains("different `servers.zwei`"));
             }
         }
     }
 
     #[test]
     fn toml() {
-        let a = toml_upsert("model = \"x\"\n\n[other]\nk = 1\n", "/bin/zwei").unwrap();
-        assert!(toml_upsert(&a, "/bin/zwei").is_none());
-        let b = toml_upsert(&a, "/usr/bin/zwei").unwrap();
-        assert!(b.contains("[other]") && b.contains("/usr/bin/zwei") && !b.contains("\"/bin/zwei\""));
+        let a = toml_upsert("model = \"x\"\n\n[other]\nk = 1\n", "/bin/zwei")
+            .unwrap()
+            .unwrap();
+        assert!(toml_upsert(&a, "/bin/zwei").unwrap().is_none());
+        let b = toml_upsert(&a, "/usr/bin/zwei").unwrap().unwrap();
+        assert!(
+            b.contains("[other]") && b.contains("/usr/bin/zwei") && !b.contains("\"/bin/zwei\"")
+        );
+        for theirs in [
+            "[mcp_servers.zwei]\ncommand = \"zwei\"\nargs = [\"mcp\"]\nstartup_timeout_sec = 30\n",
+            "[mcp_servers.zwei]\ncommand = \"zwei\"\n[mcp_servers.zwei.env]\nA = \"1\"\n",
+            "[mcp_servers]\nzwei = { command = \"zwei\" }\n",
+            "mcp_servers = { zwei = { command = \"zwei\" } }\n",
+            "mcp_servers.zwei.command = \"zwei\"\n",
+            "[ mcp_servers . \"zwei\" ]\ncommand = \"zwei\"\n[mcp_servers.zwei]\ncommand = \"x\"\n",
+        ] {
+            assert!(
+                toml_upsert(theirs, "/bin/zwei")
+                    .unwrap_err()
+                    .contains("can't update"),
+                "{theirs}"
+            );
+        }
+        for ours in [
+            "model = \"o3\"\nmcp_servers.foo.command = \"foo\"\nmcp_servers_x = 1\n\n[mcp_servers.other]\ncommand = \"x\"\n",
+            "[mcp_servers]\nfoo = { command = \"foo\" }\n",
+            "[profiles.a]\nargs = [\n  \"x\",\n[\"nested\"],\n]\nnote = \"\"\"\n[mcp_servers.zwei]\n\"\"\"\n",
+        ] {
+            let out = toml_upsert(ours, "/bin/zwei").unwrap().unwrap();
+            assert!(out.starts_with(ours.trim_end()) && out.ends_with("[mcp_servers.zwei]\ncommand = \"/bin/zwei\"\nargs = [\"mcp\"]\n"), "{ours}");
+            assert!(toml_upsert(&out, "/bin/zwei").unwrap().is_none(), "{ours}");
+        }
+    }
+
+    #[test]
+    fn jsonc_lexer_always_advances() {
+        for text in [
+            "/",
+            "{/}",
+            "{\"a\": 1 / 2}",
+            "{\"a\": /x}",
+            "/*",
+            "{\"a\"",
+            "\"\\",
+        ] {
+            let toks = lex(text);
+            assert!(toks.iter().all(|&(_, st, en)| en > st), "{text}");
+            assert!(
+                upsert(text, "servers", "zwei", &json!({})).is_err(),
+                "{text}"
+            );
+        }
     }
 
     #[test]

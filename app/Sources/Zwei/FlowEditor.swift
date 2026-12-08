@@ -20,6 +20,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var mainItem = NSSplitViewItem()
     private var codeItem = NSSplitViewItem()
     private let workspace = NSView()
+    private let backdrop = Backdrop(frame: .zero, stabilizesGlass: true)
     private var designing = false
     private lazy var designer = WorkflowDesigner(
         source: { [weak self] in self?.code.string ?? "" },
@@ -35,9 +36,9 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     )
     private let codeScroll = NSScrollView()
     private let codePane = CodePane()
-    private let inspectorPanel = HoverGlass()
-    private lazy var toolsPane = WorkflowPane("Toolbox", toolbox, width: 282, initial: .left, split: split, owner: window)
-    private lazy var detailsPane = WorkflowPane("Inspector", inspectorPanel, width: 270, initial: .right, split: split, owner: window)
+    private let inspectorPanel = NSView()
+    private lazy var toolsPane = WorkflowPane("Toolbox", toolbox, width: 240, initial: .left, split: split, owner: window)
+    private lazy var detailsPane = WorkflowPane("Inspector", inspectorPanel, width: 260, initial: .right, split: split, owner: window)
 
     var kinds: [String: Kind] = [:]
     var ordered: [Kind] = []
@@ -112,8 +113,9 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
         canvas.editor = self
         toolbox.editor = self
-        toolbox.dockedRight = toolsPane.position == .right
-        toolsPane.moved = { [weak self] in self?.toolbox.dockedRight = $0 == .right }
+        toolsPane.moved = { [weak self] in
+            if $0 == .hidden { self?.toolbox.cancelQuickAdd() }
+        }
         list.editor = self
         inspector.editor = self
         code.delegate = self
@@ -124,8 +126,8 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         codePane.scroll = codeScroll
 
         let host = NSHostingView(rootView: InspectorView(model: inspector))
-        inspectorPanel.cornerRadius = 20
-        inspectorPanel.contentView = host
+        host.autoresizingMask = [.width, .height]
+        inspectorPanel.addSubview(host)
 
         stage.canvas = canvas
         stage.model.new = { [weak self] in self?.newFlow() }
@@ -153,7 +155,19 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         codeItem.minimumThickness = 320
         split.splitViewItems = [side, mainItem, codeItem]
         split.splitView.autosaveName = "zwei.flows.split3"
-        window.contentViewController = split
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        let root = NSViewController()
+        root.view = backdrop
+        root.addChild(split)
+        let v = split.view
+        v.translatesAutoresizingMaskIntoConstraints = false
+        backdrop.content.addSubview(v)
+        NSLayoutConstraint.activate([
+            v.leadingAnchor.constraint(equalTo: backdrop.content.leadingAnchor), v.trailingAnchor.constraint(equalTo: backdrop.content.trailingAnchor),
+            v.topAnchor.constraint(equalTo: backdrop.content.topAnchor), v.bottomAnchor.constraint(equalTo: backdrop.content.bottomAnchor),
+        ])
+        window.contentViewController = root
         window.setContentSize(NSSize(width: 1180, height: 760))
         window.center()
         window.setFrameAutosaveName("zwei.flows")
@@ -214,6 +228,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     private func updatePanes() {
         let active = path != nil && !designing && mode.isSelected(forSegment: 0)
+        if !active { toolbox.cancelQuickAdd() }
         toolsPane.setAvailable(active)
         detailsPane.setAvailable(active && inspector.id != nil)
     }
@@ -298,9 +313,11 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return true
     }
 
-    func change(_ fn: (inout Graph) -> Void) {
-        guard finishSaving(), savedDiagnostic == nil, canEditGraph() else { return }
-        undo.append((graph, code.string))
+    /// `joining` folds this change into the previous undo step.
+    @discardableResult
+    func change(when valid: (Graph) -> Bool = { _ in true }, joining: Bool = false, _ fn: (inout Graph) -> Void) -> Bool {
+        guard finishSaving(), savedDiagnostic == nil, canEditGraph(), valid(graph) else { return false }
+        if !joining || undo.isEmpty { undo.append((graph, code.string)) }
         if undo.count > 200 { undo.removeFirst() }
         var g = graph
         fn(&g)
@@ -308,12 +325,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         canvas.reload()
         inspector.refresh()
         regenerate()
-    }
-
-    func committed() {
-        guard finishSaving(), savedDiagnostic == nil else { return }
-        guard canEditGraph() else { if let path { load(path) }; return }
-        regenerate()
+        return true
     }
 
     func undoLast() {
@@ -473,16 +485,22 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     @discardableResult
-    func addNode(kind: String, at p: CGPoint, from: (String, String)? = nil, args preset: [[String: Any]]? = nil, name: String? = nil) -> String? {
+    func addNode(kind: String, at p: CGPoint, from: (String, String)? = nil, args preset: [[String: Any]]? = nil, name: String? = nil, replacing old: FWire? = nil) -> String? {
         guard let k = kinds[kind] else { return nil }
         let id = uniqueID(for: name.map(Self.ident) ?? kind)
         let grid = CGFloat(Double(FlowPrefs.grid))
         let pos = CGPoint(x: (p.x / grid).rounded() * grid, y: (p.y / grid).rounded() * grid)
         let args = preset ?? defaults(k)
-        change { g in
+        guard change(when: { g in
+            g.node(id) == nil && (old.map { !k.trigger && !k.passive && g.wires.contains($0) } ?? true)
+        }, { g in
             g.nodes.append(FNode(id: id, kind: kind, args: args, comment: "", pos: pos))
-            if let (src, port) = from, !k.trigger, !k.passive { g.wires.append(FWire(from: src, port: port, to: id)) }
-        }
+            if let old, let i = g.wires.lastIndex(of: old) {
+                g.wires[i].to = id
+            } else if let (src, port) = from, g.node(src) != nil, !k.trigger, !k.passive {
+                g.wires.append(FWire(from: src, port: port, to: id))
+            }
+        }) else { return nil }
         select(.node(id))
         return id
     }
@@ -500,14 +518,15 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         LuaLexer.keywords.contains(value) ? value + "_" : value
     }
 
-    func add(_ e: Entry, at p: CGPoint, from: (String, String)? = nil) {
-        addNode(kind: e.kind, at: p, from: from, args: e.args, name: e.args == nil ? nil : (e.sub.isEmpty ? e.title : e.sub + " " + e.title))
+    func add(_ e: Entry, at p: CGPoint, from: (String, String)? = nil, replacing old: FWire? = nil) {
+        addNode(kind: e.kind, at: p, from: from, args: e.args, name: e.args == nil ? nil : (e.sub.isEmpty ? e.title : e.sub + " " + e.title), replacing: old)
     }
 
     func duplicate(_ id: String) {
         guard let n = graph.node(id) else { return }
         let nid = uniqueID(for: n.kind)
-        change { g in g.nodes.append(FNode(id: nid, kind: n.kind, args: n.args, comment: n.comment, pos: CGPoint(x: n.pos.x + 40, y: n.pos.y + 90))) }
+        guard change({ g in g.nodes.append(FNode(id: nid, kind: n.kind, args: n.args, comment: n.comment, pos: CGPoint(x: n.pos.x + 40, y: n.pos.y + 90))) })
+        else { return }
         select(.node(nid))
     }
 
@@ -519,23 +538,33 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         select(.none)
     }
 
-    func connect(from: String, port: String, to: String) {
-        guard from != to, kinds[graph.node(to)?.kind ?? ""]?.trigger != true, kinds[graph.node(to)?.kind ?? ""]?.passive != true,
-              !graph.wires.contains(where: { $0.from == from && $0.port == port && $0.to == to }) else { return }
-        change { g in g.wires.append(FWire(from: from, port: port, to: to)) }
+    func connect(from: String, port: String, to: String, replacing old: FWire? = nil) {
+        guard from != to, old?.to != to else { return }
+        change(when: { g in
+            guard g.node(from) != nil, let node = g.node(to),
+                  kinds[node.kind]?.trigger != true, kinds[node.kind]?.passive != true else { return false }
+            return (old.map { g.wires.contains($0) } ?? true)
+                && !g.wires.contains { $0.from == from && $0.port == port && $0.to == to }
+        }) { g in
+            if let old, let i = g.wires.lastIndex(of: old) {
+                g.wires[i].to = to
+            } else {
+                g.wires.append(FWire(from: from, port: port, to: to))
+            }
+        }
     }
 
     func rename(_ old: String, _ new: String) {
         let clean = Self.safeIdentifier(new.lowercased().replacingOccurrences(of: "[^a-z0-9_]", with: "_", options: .regularExpression))
         guard !clean.isEmpty, clean.first?.isLetter == true, graph.node(clean) == nil,
               clean != graph.v, clean != graph.module else { return }
-        change { g in
+        guard change({ g in
             for i in g.nodes.indices where g.nodes[i].id == old { g.nodes[i].id = clean }
             for i in g.wires.indices {
                 if g.wires[i].from == old { g.wires[i].from = clean }
                 if g.wires[i].to == old { g.wires[i].to = clean }
             }
-        }
+        }) else { return }
         select(.node(clean))
     }
 
@@ -848,7 +877,17 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { finishDocument() }
 
+    func windowDidResignKey(_ notification: Notification) { canvas.cancelWireDrag() }
+
+    /// The window takes the launcher's surface: material, tint and ink.
+    func applyTheme() {
+        backdrop.apply(Theme.current)
+        canvas.needsDisplay = true
+    }
+
     func windowWillClose(_ notification: Notification) {
+        canvas.cancelWireDrag()
+        toolbox.cancelQuickAdd()
         for pane in [toolsPane, detailsPane] { pane.stopDrag(); pane.setAvailable(false) }
         Core.call("flow.trace", ["on": false])
     }
@@ -997,15 +1036,15 @@ final class FlowCanvas: NSView {
     private var springs: [String: (h: CGFloat, v: CGFloat)] = [:]
     private var pulses: [(wire: String, t0: CFTimeInterval)] = []
     private var tracking: NSTrackingArea?
-    private var pendingPoint: (Int, Int, CGPoint)?
+    private var wirePreview: (index: Int, original: FWire, wire: FWire)?
     private var menuKinds: [[Int]: Entry] = [:]
     private var menuPick: ((Entry) -> Void)?
 
     enum Drag {
         case node(String, CGPoint, CGPoint, Bool)
-        case connect(String, String, CGPoint)
-        case point(Int, Int, Bool)
-        case tension(Int, CGFloat, CGFloat)
+        case connect(String, String, CGPoint?)
+        case point(Int, Bool, CGPoint)
+        case tension(CGFloat)
         case pan(CGPoint)
     }
 
@@ -1049,6 +1088,8 @@ final class FlowCanvas: NSView {
     }
 
     func reload() {
+        cancelWireDrag()
+        editor?.toolbox.cancelQuickAdd()
         let g = graph
         for id in nodes.keys where g.node(id) == nil { nodes.removeValue(forKey: id)?.removeFromSuperview() }
         for n in g.nodes {
@@ -1087,7 +1128,7 @@ final class FlowCanvas: NSView {
 
     /// Moves the view to `p` at zoom `z`, easing when motion is on.
     func go(pan p: CGPoint, zoom z: CGFloat, animated: Bool) {
-        guard animated, Motion.on, window != nil else {
+        guard animated, Motion.on, !Theme.current.reduceMotion, window != nil else {
             tween = nil
             pan = p
             zoom = z
@@ -1134,12 +1175,18 @@ final class FlowCanvas: NSView {
     static func key(_ w: FWire) -> String { "\(w.from).\(w.port)>\(w.to)" }
 
     func wirePath(_ i: Int) -> CGPath? {
-        let g = graph
-        guard i >= 0, i < g.wires.count else { return nil }
-        let w = g.wires[i]
+        let wires = graph.wires
+        guard wires.indices.contains(i) else { return nil }
+        if case .connect(_, _, .some) = drag, wirePreview?.index == i { return nil }
+        let w = displayedWire(i, wires[i])
         guard let a = outPort(w.from, w.port), let b = inPort(w.to) else { return nil }
         let h = springs[Self.key(w)]?.h ?? reach(a, b, w.tension)
         return Self.curve(toView(a), toView(b), w.points.map(toView), h * zoom, w.tension)
+    }
+
+    private func displayedWire(_ i: Int, _ wire: FWire) -> FWire {
+        if let preview = wirePreview, preview.index == i, preview.original == wire { return preview.wire }
+        return wire
     }
 
     static func curve(_ a: CGPoint, _ b: CGPoint, _ mid: [CGPoint], _ h: CGFloat, _ tension: CGFloat) -> CGPath {
@@ -1225,7 +1272,7 @@ final class FlowCanvas: NSView {
             ctx.setStrokeColor((sel ? accent : base.withAlphaComponent(hov ? 0.95 : 0.55)).cgColor)
             ctx.strokePath()
             if sel {
-                for q in g.wires[i].points.map(toView) {
+                for q in displayedWire(i, g.wires[i]).points.map(toView) {
                     let r = CGRect(x: q.x - 5.5, y: q.y - 5.5, width: 11, height: 11)
                     ctx.setFillColor(NSColor.windowBackgroundColor.cgColor)
                     ctx.fillEllipse(in: r)
@@ -1235,7 +1282,7 @@ final class FlowCanvas: NSView {
                 }
             }
         }
-        if case let .connect(id, port, to) = drag, let a = outPort(id, port).map(toView) {
+        if case let .connect(id, port, to?) = drag, let a = outPort(id, port).map(toView) {
             ctx.addPath(Self.curve(a, to, [], reach(a, to, 1), 1))
             ctx.setLineDash(phase: 0, lengths: [7, 6])
             ctx.setStrokeColor(accent.cgColor)
@@ -1301,7 +1348,7 @@ final class FlowCanvas: NSView {
 
     func pulse(node id: String, state: String, value: String) {
         nodes[id]?.flash(state: state, value: value)
-        if state == "done" {
+        if state == "done", !Theme.current.reduceMotion {
             for w in graph.wires where w.from == id { pulses.append((Self.key(w), CACurrentMediaTime())) }
         }
         animate()
@@ -1324,7 +1371,8 @@ final class FlowCanvas: NSView {
             place()
             if t < 1 { busy = true } else { tween = nil }
         }
-        for w in graph.wires {
+        for (i, wire) in graph.wires.enumerated() {
+            let w = displayedWire(i, wire)
             guard let a = outPort(w.from, w.port), let b = inPort(w.to) else { continue }
             let target = reach(a, b, w.tension)
             let k = Self.key(w)
@@ -1366,26 +1414,42 @@ final class FlowCanvas: NSView {
         NSCursor.arrow.set()
     }
 
+    func cancelWireDrag() {
+        switch drag {
+        case .connect?, .point?, .tension?:
+            drag = nil
+            wirePreview = nil
+            hover = .none
+            refresh()
+            animate()
+        default: break
+        }
+    }
+
     override func mouseDown(with e: NSEvent) {
+        cancelWireDrag()
         window?.makeFirstResponder(self)
         guard let editor else { return }
+        editor.toolbox.cancelQuickAdd()
         let p = convert(e.locationInWindow, from: nil)
         if let (w, k) = waypoint(at: p) {
             if e.clickCount == 2 {
                 editor.change { g in if w < g.wires.count, k < g.wires[w].points.count { g.wires[w].points.remove(at: k) } }
             } else {
-                drag = .point(w, k, false)
+                let wire = graph.wires[w]
+                wirePreview = (w, wire, wire)
+                drag = .point(k, false, p)
             }
             return
         }
         switch hit(p) {
         case let .out(id, port):
-            drag = .connect(id, port, p)
+            drag = .connect(id, port, nil)
         case let .input(id):
             if let i = graph.wires.lastIndex(where: { $0.to == id }) {
                 let w = graph.wires[i]
-                editor.change { g in g.wires.removeAll { $0 == w } }
-                drag = .connect(w.from, w.port, p)
+                wirePreview = (i, w, w)
+                drag = .connect(w.from, w.port, nil)
             }
         case let .node(id):
             editor.select(.node(id))
@@ -1394,18 +1458,18 @@ final class FlowCanvas: NSView {
             NSCursor.closedHand.set()
         case let .wire(i):
             editor.select(.wire(i))
+            let w = graph.wires[i]
+            wirePreview = (i, w, w)
             if e.modifierFlags.contains(.option) {
-                drag = .tension(i, p.y, graph.wires[i].tension)
+                drag = .tension(p.y)
             } else {
                 let world = toWorld(p)
-                let w = graph.wires[i]
                 var at = w.points.count
                 if let a = outPort(w.from, w.port) {
                     let chain = [a] + w.points
                     if let k = chain.indices.dropFirst().first(where: { world.x < chain[$0].x }) { at = k - 1 }
                 }
-                drag = .point(i, at, false)
-                pendingPoint = (i, at, world)
+                drag = .point(at, true, p)
             }
         case .none:
             editor.select(.none)
@@ -1443,18 +1507,20 @@ final class FlowCanvas: NSView {
             case let .input(t) where t != id: hover = .input(t)
             default: hover = .none
             }
-        case let .point(w, k, _)?:
-            if let (pw, pk, world) = pendingPoint, pw == w, pk == k {
-                pendingPoint = nil
-                editor.change { g in if w < g.wires.count { g.wires[w].points.insert(world, at: min(k, g.wires[w].points.count)) } }
+        case let .point(k, insert, start)?:
+            if var preview = wirePreview {
+                preview.wire = preview.original
+                if p != start {
+                    if insert { preview.wire.points.insert(toWorld(p), at: k) }
+                    else { preview.wire.points[k] = toWorld(p) }
+                }
+                wirePreview = preview
             }
-            if w < editor.graph.wires.count, k < editor.graph.wires[w].points.count {
-                editor.graph.wires[w].points[k] = toWorld(p)
-            }
-            drag = .point(w, k, true)
-        case let .tension(w, y0, t0)?:
-            if w < editor.graph.wires.count {
-                editor.graph.wires[w].tension = max(0.2, min(2.5, t0 + (y0 - p.y) / 120))
+        case let .tension(y0)?:
+            if var preview = wirePreview {
+                let t = preview.original.tension
+                preview.wire.tension = p.y == y0 ? t : max(0.2, min(2.5, t + (y0 - p.y) / 120))
+                wirePreview = preview
                 animate()
             }
         case let .pan(last)?:
@@ -1472,7 +1538,8 @@ final class FlowCanvas: NSView {
         let p = convert(e.locationInWindow, from: nil)
         let d = drag
         drag = nil
-        pendingPoint = nil
+        let preview = wirePreview
+        wirePreview = nil
         switch d {
         case let .node(id, _, origin, moved)?:
             if editor.toolbox.removing {
@@ -1482,17 +1549,21 @@ final class FlowCanvas: NSView {
                 if let i = editor.graph.nodes.firstIndex(where: { $0.id == id }) { editor.graph.nodes[i].pos = origin }
                 editor.change { g in if let i = g.nodes.firstIndex(where: { $0.id == id }) { g.nodes[i].pos = now } }
             }
-        case let .connect(id, port, _)?:
+        case let .connect(id, port, .some)?:
             hover = .none
+            let old = preview?.original
             switch hit(p) {
-            case let .node(t), let .input(t): editor.connect(from: id, port: port, to: t)
-            case .none: quickAdd(at: p, from: (id, port))
+            case let .node(t), let .input(t): editor.connect(from: id, port: port, to: t, replacing: old)
+            case .none: quickAdd(at: p, from: (id, port), replacing: old)
             default: break
             }
-        case let .point(_, _, moved)?:
-            if moved { editor.committed() }
-        case .tension?:
-            editor.committed()
+        case .point?, .tension?:
+            if let preview, preview.wire != preview.original {
+                let i = preview.index
+                editor.change(when: { $0.wires.indices.contains(i) && $0.wires[i] == preview.original }) {
+                    $0.wires[i] = preview.wire
+                }
+            }
         default: break
         }
         needsDisplay = true
@@ -1502,11 +1573,11 @@ final class FlowCanvas: NSView {
 
     override func scrollWheel(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
+        let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 8
         if e.modifierFlags.contains(.command) {
-            zoom(by: 1 + e.scrollingDeltaY * 0.01, at: p)
+            zoom(by: max(0.5, 1 + e.scrollingDeltaY * k * 0.01), at: p)
             return
         }
-        let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 8
         tween = nil
         pan = CGPoint(x: pan.x + e.scrollingDeltaX * k, y: pan.y + e.scrollingDeltaY * k)
         place()
@@ -1597,7 +1668,10 @@ final class FlowCanvas: NSView {
         case "cmd+i": if case .node = selected { editor.inspector.focusName = true }
         case "cmd+d": if case let .node(id) = selected { editor.duplicate(id) }
         case "cmd+l": editor.autoLayout()
-        case "escape": editor.select(.none)
+        case "escape":
+            cancelWireDrag()
+            editor.toolbox.cancelQuickAdd()
+            editor.select(.none)
         case "space", "enter": quickAdd(at: CGPoint(x: bounds.midX, y: bounds.midY), from: nil)
         default: super.keyDown(with: e)
         }
@@ -1613,7 +1687,10 @@ final class FlowCanvas: NSView {
             if icon { r["icon"] = e.icon.contains(":") ? e.icon : "symbol:" + e.icon }
             return r
         }
-        let entries = editor.entries.filter { !inputsOnly || editor.kinds[$0.kind]?.trigger != true }
+        let entries = editor.entries.filter {
+            let kind = editor.kinds[$0.kind]
+            return !inputsOnly || (kind?.trigger != true && kind?.passive != true)
+        }
         let favorites = entries.filter { editor.toolbox.isFavorite($0) }
         if !favorites.isEmpty {
             out.append(["name": "Favorites", "icon": "symbol:star",
@@ -1647,14 +1724,14 @@ final class FlowCanvas: NSView {
         if let k = menuKinds[rest], k.disabled.isEmpty { menuPick?(k) }
     }
 
-    func quickAdd(at p: CGPoint, from: (String, String)?) {
+    func quickAdd(at p: CGPoint, from: (String, String)?, replacing old: FWire? = nil) {
         let world = toWorld(p)
         let at = CGPoint(x: world.x - (from == nil ? Self.size.width / 2 : 0), y: world.y - Self.size.height / 2)
         if let tb = editor?.toolbox, !tb.isHidden, tb.window != nil {
-            tb.quickAdd(at: at, from: from)
+            tb.quickAdd(at: at, from: from, replacing: old)
             return
         }
-        let items = kindMenu({ [weak self] e in self?.editor?.add(e, at: at, from: from) }, inputsOnly: from != nil)
+        let items = kindMenu({ [weak self] e in self?.editor?.add(e, at: at, from: from, replacing: old) }, inputsOnly: from != nil)
         drag = nil
         needsDisplay = true
         displayIfNeeded()
@@ -1705,7 +1782,7 @@ final class FlowCanvas: NSView {
                     let mid = CGPoint(x: (a.x + b.x) / 2 - Self.size.width / 2, y: (a.y + b.y) / 2 - Self.size.height / 2)
                     guard let nid = editor.addNode(kind: k.kind, at: mid, from: (w.from, w.port), args: k.args,
                                                   name: k.args == nil ? nil : (k.sub.isEmpty ? k.title : k.sub + " " + k.title)) else { return }
-                    editor.change { g in
+                    editor.change(joining: true) { g in
                         g.wires.removeAll { $0 == w }
                         g.wires.append(FWire(from: nid, port: "out", to: w.to))
                     }
@@ -1833,7 +1910,12 @@ final class PortLayer: NSView {
                     let l = NSAttributedString(string: k?.label(name) ?? name, attributes: [
                         .font: NSFont.systemFont(ofSize: 10 * z, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor,
                     ])
-                    l.draw(at: CGPoint(x: p.x + 10 * z, y: p.y - l.size().height / 2))
+                    let at = CGPoint(x: p.x + 10 * z, y: p.y - l.size().height / 2)
+                    let back = CGRect(origin: at, size: l.size()).insetBy(dx: -4 * z, dy: -1 * z)
+                    ctx.setFillColor((Theme.current.background ?? .windowBackgroundColor).withAlphaComponent(0.94).cgColor)
+                    ctx.addPath(CGPath(roundedRect: back, cornerWidth: back.height / 2, cornerHeight: back.height / 2, transform: nil))
+                    ctx.fillPath()
+                    l.draw(at: at)
                 }
             }
         }
@@ -1966,7 +2048,6 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     weak var editor: FlowEditor?
     var entries: [Entry] = [] { didSet { filter() } }
     var groups: [String] = []
-    var dockedRight = false { didSet { if oldValue != dockedRight { needsLayout = true } } }
     private static let modeKey = "zwei.flows.toolbox.mode"
     private static let categoryKey = "zwei.flows.toolbox.category"
     private static let favoritesKey = "zwei.flows.toolbox.favorites"
@@ -2003,11 +2084,11 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     private var categories: [Category] = []
     private var favorites = Set(UserDefaults.standard.stringArray(forKey: Toolbox.favoritesKey) ?? [])
     private var open: Set<String> = []
-    private var pending: (CGPoint, (String, String)?)?
+    private var pending: (CGPoint, (String, String)?, FWire?)?
     var removing = false {
         didSet {
             guard removing != oldValue else { return }
-            glass.tintColor = removing ? NSColor.systemRed.withAlphaComponent(0.45) : nil
+            content.layer?.backgroundColor = removing ? NSColor.systemRed.withAlphaComponent(0.4).cgColor : nil
             trash.isHidden = !removing
             scroll.isHidden = removing
             search.isHidden = removing
@@ -2016,16 +2097,13 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             if removing { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
         }
     }
-    private let glass = HoverGlass()
     private let content = NSView()
     private let search = NSSearchField()
-    private let options = NSButton(image: NSImage(systemSymbolName: "line.3.horizontal.decrease.circle",
-                                                       accessibilityDescription: "Toolbox Options")!,
+    private let options = NSButton(image: NSImage(systemSymbolName: "line.3.horizontal.decrease",
+                                                       accessibilityDescription: "View Options")!,
                                    target: nil, action: nil)
     private let table = ToolboxTable()
-    private let categoryTable = ToolboxTable()
     private let scroll = NSScrollView()
-    private let categoryScroll = NSScrollView()
     private let empty = NSTextField(labelWithString: "")
     private let trash = NSImageView(image: NSImage(systemSymbolName: "trash", accessibilityDescription: "Remove")!)
     private enum Row {
@@ -2036,57 +2114,50 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     private var rows: [Row] = []
     override init(frame: NSRect) {
         super.init(frame: frame)
-        glass.cornerRadius = 20
-        glass.contentView = content
-        addSubview(glass)
+        content.wantsLayer = true
+        content.layer?.cornerRadius = 12
+        content.layer?.cornerCurve = .continuous
+        addSubview(content)
         search.placeholderString = "Search Blocks"
+        search.controlSize = .large
         search.delegate = self
-        options.bezelStyle = .rounded
+        options.bezelStyle = .accessoryBarAction
         options.isBordered = false
+        options.symbolConfiguration = .init(pointSize: 14, weight: .regular)
+        options.contentTintColor = .secondaryLabelColor
         options.target = self
         options.action = #selector(showOptions)
-        options.toolTip = "Toolbox Options"
-        options.setAccessibilityLabel("Toolbox Options")
-        for (list, scroller, label) in [(table, scroll, "Workflow Blocks"), (categoryTable, categoryScroll, "Block Categories")] {
-            let col = NSTableColumn(identifier: .init(label))
-            col.resizingMask = .autoresizingMask
-            list.addTableColumn(col)
-            list.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-            list.headerView = nil
-            list.backgroundColor = .clear
-            list.style = .plain
-            list.intercellSpacing = NSSize(width: 0, height: 2)
-            list.dataSource = self
-            list.delegate = self
-            list.setAccessibilityLabel(label)
-            scroller.documentView = list
-            scroller.drawsBackground = false
-            scroller.hasVerticalScroller = true
-            scroller.scrollerStyle = .overlay
-        }
+        options.toolTip = "View Options"
+        options.setAccessibilityLabel("View Options")
+        let col = NSTableColumn(identifier: .init("Workflow Blocks"))
+        col.resizingMask = .autoresizingMask
+        table.addTableColumn(col)
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.headerView = nil
+        table.backgroundColor = .clear
+        table.style = .plain
+        table.intercellSpacing = NSSize(width: 0, height: 2)
+        table.dataSource = self
+        table.delegate = self
+        table.setAccessibilityLabel("Workflow Blocks")
+        scroll.documentView = table
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.automaticallyAdjustsContentInsets = false
         table.target = self
         table.doubleAction = #selector(add)
         table.action = #selector(clicked)
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
         table.choose = { [weak self] in self?.chooseBlock() ?? false }
         table.context = { [weak self] row in self?.contextMenu(for: row) }
-        categoryTable.target = self
-        categoryTable.action = #selector(pickCategory)
-        categoryTable.choose = { [weak self] in self?.selectCategory() ?? false }
-        categoryTable.context = { [weak self] row in
-            guard let self, self.categories.indices.contains(row) else { return self?.contextMenu(for: -1) }
-            let category = self.categories[row]
-            return Menus.build([["name": "Show " + category.title, "icon": "symbol:line.3.horizontal.decrease.circle"]]) { [weak self] _ in
-                self?.setCategory(category)
-            }
-        }
         empty.alignment = .center
         empty.textColor = .secondaryLabelColor
         empty.lineBreakMode = .byTruncatingTail
         trash.symbolConfiguration = .init(pointSize: 32, weight: .medium)
         trash.contentTintColor = .white
         trash.isHidden = true
-        for v in [search, options, categoryScroll, scroll, empty, trash] as [NSView] { content.addSubview(v) }
+        for v in [search, options, scroll, empty, trash] as [NSView] { content.addSubview(v) }
         filter()
     }
 
@@ -2094,23 +2165,12 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
 
     override func layout() {
         super.layout()
-        glass.frame = bounds
-        let b = content.bounds.isEmpty ? bounds : content.bounds
-        search.frame = NSRect(x: 10, y: b.height - 40, width: max(0, b.width - 46), height: 28)
-        options.frame = NSRect(x: b.width - 35, y: b.height - 39, width: 25, height: 25)
-        let body = NSRect(x: 4, y: 6, width: max(0, b.width - 8), height: max(0, b.height - 52))
-        let split = mode == .categories && body.width >= 190
-        categoryScroll.isHidden = removing || !split
-        if split {
-            let width = min(120, max(71, floor(body.width * 0.38)))
-            let blocksWidth = body.width - width - 5
-            let categoryX = dockedRight ? body.maxX - width : body.minX
-            let blocksX = dockedRight ? body.minX : body.minX + width + 5
-            categoryScroll.frame = NSRect(x: categoryX, y: body.minY, width: width, height: body.height)
-            scroll.frame = NSRect(x: blocksX, y: body.minY, width: blocksWidth, height: body.height)
-        } else {
-            scroll.frame = body
-        }
+        content.frame = bounds
+        let b = bounds
+        search.frame = NSRect(x: 10, y: b.height - 38, width: max(0, b.width - 48), height: 28)
+        options.frame = NSRect(x: b.width - 36, y: b.height - 38, width: 28, height: 28)
+        let body = NSRect(x: 0, y: 0, width: b.width, height: max(0, b.height - 46))
+        scroll.frame = body
         empty.frame = NSRect(x: scroll.frame.minX + 5, y: body.midY - 10, width: max(0, scroll.frame.width - 10), height: 20)
         empty.isHidden = removing || !rows.isEmpty
         trash.frame = NSRect(x: b.midX - 28, y: b.midY - 28, width: 56, height: 56)
@@ -2140,15 +2200,6 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         filter()
     }
 
-    @objc private func pickCategory() { _ = selectCategory() }
-
-    private func selectCategory() -> Bool {
-        let row = categoryTable.selectedRow
-        guard categories.indices.contains(row) else { return false }
-        setCategory(categories[row])
-        return true
-    }
-
     private func filter() {
         let q = search.stringValue.lowercased().split(whereSeparator: \.isWhitespace)
         let previous = rows.indices.contains(table.selectedRow) ? rows[table.selectedRow] : nil
@@ -2157,7 +2208,8 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             return nil
         }
         let available = entries.indices.filter {
-            pending?.1 == nil || editor?.kinds[entries[$0].kind]?.trigger != true
+            let kind = editor?.kinds[entries[$0].kind]
+            return pending?.1 == nil || (kind?.trigger != true && kind?.passive != true)
         }
         let availableGroups = Set(available.map { entries[$0].group })
         categories = [.all, .favorites] + groups.filter { availableGroups.contains($0) }.map(Category.group)
@@ -2211,10 +2263,8 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         } else {
             table.deselectAll(nil)
         }
-        categoryTable.reloadData()
-        if let row = categories.firstIndex(of: shown) {
-            categoryTable.selectRowIndexes([row], byExtendingSelection: false)
-        }
+        options.contentTintColor = shown == .all ? .secondaryLabelColor : .controlAccentColor
+        search.placeholderString = shown == .all ? "Search Blocks" : "Search " + shown.title
         empty.stringValue = shown == .favorites && q.isEmpty ? "No Favorite Blocks" : "No Matching Blocks"
         needsLayout = true
     }
@@ -2310,9 +2360,15 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         return true
     }
 
+    func cancelQuickAdd() {
+        guard pending != nil else { return }
+        pending = nil
+        filter()
+    }
+
     /// Use the search field as the quick-add palette: the chosen block lands at `at`.
-    func quickAdd(at: CGPoint, from: (String, String)?) {
-        pending = (at, from)
+    func quickAdd(at: CGPoint, from: (String, String)?, replacing old: FWire?) {
+        pending = (at, from, old)
         search.stringValue = ""
         filter()
         window?.makeFirstResponder(search)
@@ -2346,9 +2402,9 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             return
         }
         let c = editor.canvas
-        if let (at, from) = pending {
+        if let (at, from, old) = pending {
             pending = nil
-            editor.add(e, at: at, from: from)
+            editor.add(e, at: at, from: from, replacing: old)
         } else {
             let w = c.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
             var from: (String, String)?
@@ -2374,41 +2430,24 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        tableView === categoryTable ? categories.count : rows.count
+        rows.count
     }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
-        guard tableView === table else { return false }
         if case .group = rows[row] { return true }
         return false
     }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard tableView === table else { return 27 }
         if case .group = rows[row] { return 26 }
         return 28
     }
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        if tableView === categoryTable || selectable(row) { return true }
+        if selectable(row) { return true }
         if rows.indices.contains(row), case .sub = rows[row] { return true }
         return false
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        if tableView === categoryTable {
-            let cell = NSTableCellView()
-            let label = NSTextField(labelWithString: categories[row].title)
-            label.font = .systemFont(ofSize: 12, weight: .medium)
-            label.lineBreakMode = .byTruncatingTail
-            label.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 7),
-                label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -3),
-                label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            ])
-            cell.toolTip = categories[row].title
-            return cell
-        }
         let cell = NSTableCellView()
         let t = NSTextField(labelWithString: "")
         t.lineBreakMode = .byTruncatingTail
@@ -2476,7 +2515,7 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        guard tableView === table, selectable(row), case let .entry(i, _) = rows[row] else { return nil }
+        guard selectable(row), case let .entry(i, _) = rows[row] else { return nil }
         let item = NSPasteboardItem()
         item.setString("block:" + entries[i].toolboxID, forType: flowKind)
         return item

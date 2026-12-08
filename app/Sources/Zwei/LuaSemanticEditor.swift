@@ -40,7 +40,9 @@ class LuaSemanticTextView: NSTextView {
         didSet { if luaTypes != oldValue { updateLuaAnalysis() } }
     }
 
-    private let worker = LuaSemanticWorker()
+    /// One worker and type index for every editor; its state is only touched on its queue.
+    private static let shared = LuaSemanticWorker()
+    private var worker: LuaSemanticWorker { Self.shared }
     private var analysis: LuaSemantic?
     private var pending: (work: DispatchWorkItem, ticket: LuaAnalysisTicket)?
     private var revision = 0

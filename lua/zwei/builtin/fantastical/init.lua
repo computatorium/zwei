@@ -25,7 +25,9 @@ end
 local function agenda(days)
   return function()
     return { title = days == 1 and "Today" or ("Next " .. days .. " Days"), icon = ICON, placeholder = "Search events",
-             items = function() return K.items("fantastical", "agenda", { days = days }) end }
+             items = function() return K.items("fantastical", "agenda", { days = days }) end,
+             empty = { icon = "calendar", title = "No Events", subtitle = days == 1 and "Nothing on your calendar today."
+                                                                    or ("Nothing in the next " .. days .. " days.") } }
   end
 end
 

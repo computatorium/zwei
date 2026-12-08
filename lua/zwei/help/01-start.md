@@ -25,7 +25,7 @@ Start typing. Zwei matches what you type against the names of apps, commands, fi
 - Results you choose often rise to the top. Zwei also learns which result you pick for a given search.
 - When the field is empty, press ↓ or Tab to see **Suggestions**: the things you used most recently.
 - At the bottom of the list, **Use “text” with…** rows search the web for what you typed.
-- Type a sum such as `24*7` or a conversion such as `5 km to mi` to see the answer as the first result. Return copies it.
+- Type a sum such as `24*7`, a conversion such as `5 km to mi` or `20 usd to eur`, or a question such as `15% of 80`, `days until dec 25` or `time in Tokyo` to see the answer as the first result. Return copies it. See [Quick answers](search.md#quick-answers).
 
 See [Search and Files](search.md) for prefixes, file search and ranking.
 

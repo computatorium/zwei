@@ -106,7 +106,7 @@ zwei flow check ~/.config/zwei/flows/*.lua
 | App Event | When an app launches, quits or comes to the front |
 | Clipboard Changed | When you copy something |
 | Folder Changed | When files change in a folder |
-| Link | When a `zwei://route?input=…` link is opened |
+| Link | When a `zwei://route?input=…` link is opened and you allow it |
 
 A workflow can have several triggers.
 

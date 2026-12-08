@@ -16,9 +16,13 @@ for _, id in ipairs(IDS) do
   G.module = mod
   local levels = keys(G.levels, { easy = 1, medium = 2, hard = 3 })
   local looks = keys(G.looks, { glass = 0 })
-  options[#options + 1] = { id .. ".difficulty", "medium", choices = levels, title = "Difficulty", group = G.title }
-  options[#options + 1] = { id .. ".first", "you", choices = { "you", "computer", "alternate" }, title = "First Move", group = G.title }
-  options[#options + 1] = { id .. ".look", looks[1], choices = looks, title = "Look", group = G.title }
+  local firsts = G.firsts or { "you", "computer", "alternate" }
+  local group = G.title
+  options[#options + 1] = { id .. ".opponent", "computer", choices = { "computer", "friend" }, title = "Opponent",
+                            group = group }
+  options[#options + 1] = { id .. ".difficulty", "medium", choices = levels, title = "Difficulty", group = group }
+  options[#options + 1] = { id .. ".first", firsts[1], choices = firsts, title = G.first or "First Move", group = group }
+  options[#options + 1] = { id .. ".look", looks[1], choices = looks, title = "Look", group = group }
   commands[#commands + 1] = { G.title, icon = G.icon, keywords = { "game", "play" }, run = function() game.play(G) end }
 end
 

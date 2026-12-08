@@ -88,8 +88,7 @@ struct DisplayList {
 
     private static func font(_ size: CGFloat, _ w: UInt8, _ d: UInt8) -> NSFont {
         let weight: NSFont.Weight = [.regular, .medium, .semibold, .bold, .light, .heavy][min(Int(w), 5)]
-        let base = Theme.current.fontName.isEmpty || d != 0
-            ? NSFont.systemFont(ofSize: size, weight: weight) : Theme.current.font(size, weight)
+        let base = d != 0 ? NSFont.systemFont(ofSize: size, weight: weight) : Theme.current.font(size, weight)
         let design: NSFontDescriptor.SystemDesign = d == 1 ? .monospaced : d == 2 ? .rounded : d == 3 ? .serif : .default
         guard d != 0, let desc = base.fontDescriptor.withDesign(design) else { return base }
         return NSFont(descriptor: desc, size: size) ?? base
@@ -105,9 +104,9 @@ struct DisplayList {
     }
 
     mutating func draw(in ctx: CGContext, theme: Theme) -> [Glass] {
-        var color = NSColor.labelColor
+        var color = theme.text
         var paint: Paint?
-        var font = NSFont.systemFont(ofSize: 13)
+        var font = theme.font(13)
         var stack: [(NSColor, Paint?, NSFont)] = []
         var glass: [Glass] = []
         ctx.setLineCap(.round)
@@ -333,6 +332,8 @@ struct DisplayList {
 
 final class GlassPlates: NSView {
     private var panes: [NSGlassEffectView] = []
+    /// Opaque stand-ins for glass under a solid theme or Reduce Transparency.
+    private var plates: [NSView] = []
     private let container = NSGlassEffectContainerView()
 
     override init(frame: NSRect) {
@@ -349,19 +350,43 @@ final class GlassPlates: NSView {
 
     func place(_ glass: [DisplayList.Glass]) {
         guard let host = container.contentView else { return }
-        while panes.count > glass.count { panes.removeLast().removeFromSuperview() }
-        while panes.count < glass.count {
+        let t = Theme.current
+        let solid = t.material == "solid"
+        let want = solid ? 0 : glass.count
+        while panes.count > want { panes.removeLast().removeFromSuperview() }
+        while panes.count < want {
             let g = HoverGlass()
             host.addSubview(g)
             panes.append(g)
         }
+        while plates.count > glass.count - want { plates.removeLast().removeFromSuperview() }
+        while plates.count < glass.count - want {
+            let v = NSView()
+            v.wantsLayer = true
+            host.addSubview(v)
+            plates.append(v)
+        }
+        func frame(_ g: DisplayList.Glass) -> NSRect {
+            host.isFlipped ? g.rect : NSRect(x: g.rect.minX, y: bounds.height - g.rect.maxY, width: g.rect.width, height: g.rect.height)
+        }
         for (pane, g) in zip(panes, glass) {
-            let r = host.isFlipped ? g.rect : NSRect(x: g.rect.minX, y: bounds.height - g.rect.maxY, width: g.rect.width, height: g.rect.height)
+            let r = frame(g)
             if pane.frame != r { pane.frame = r }
             if pane.cornerRadius != g.radius { pane.cornerRadius = g.radius }
             let style: NSGlassEffectView.Style = g.clear ? .clear : .regular
             if pane.style != style { pane.style = style }
             if pane.tintColor != g.tint { pane.tintColor = g.tint }
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            for (plate, g) in zip(plates, glass) {
+                plate.frame = frame(g)
+                guard let l = plate.layer else { continue }
+                l.cornerRadius = g.radius
+                l.cornerCurve = .continuous
+                l.backgroundColor = (g.tint ?? t.color("surface")).cgColor
+                l.borderColor = t.line.cgColor
+                l.borderWidth = 1
+            }
         }
     }
 }
@@ -388,6 +413,13 @@ final class CanvasView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// `.onSetNeedsDisplay` scales the old bitmap to a new size, so the panel's open animation stretched the first frame.
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changed { needsDisplay = true }
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

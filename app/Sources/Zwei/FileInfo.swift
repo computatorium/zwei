@@ -29,7 +29,8 @@ final class Spec {
     var meta: [(String, String)] = []
     var body = Body.none
     var file: String?
-    var later: (() -> [(String, String)])?
+    /// Slow extras, run off the preview queue; stop when `live` turns false.
+    var later: ((_ live: () -> Bool) -> [(String, String)])?
     var header = true
 
     func copy() -> Spec {
@@ -47,12 +48,22 @@ final class Spec {
 enum FileInfo {
     static let codeLimit = 256 * 1024
     private static let structuredLimit = 2 * 1024 * 1024
-    private static let cache = NSCache<NSString, Spec>()
+    private static let cache: NSCache<NSString, Spec> = {
+        let c = NSCache<NSString, Spec>()
+        c.countLimit = 64
+        return c
+    }()
     private static let sizeLock = NSLock()
     private static var storedSize: CGFloat = 12
+    private static var storedTheme = Theme()
     static var size: CGFloat {
         get { sizeLock.withLock { storedSize } }
         set { sizeLock.withLock { storedSize = newValue } }
+    }
+    /// The theme previews draw with: a copy taken on the main thread, so preview queues never read `Theme.current`.
+    static var theme: Theme {
+        get { sizeLock.withLock { storedTheme } }
+        set { sizeLock.withLock { storedTheme = newValue } }
     }
 
     static func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
@@ -154,7 +165,7 @@ enum FileInfo {
 
     static func code(_ s: String, lang: String?, end: Bool = false) -> Body {
         let lines = s.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
-        return .code(Syntax.highlight(s, lang: lang, size: size), lines: lines, end: end)
+        return .code(Syntax.highlight(s, lang: lang, size: size, ink: theme.text), lines: lines, end: end)
     }
 
     // MARK: entry
@@ -170,7 +181,7 @@ enum FileInfo {
             s.icon = NSImage(systemSymbolName: "questionmark.folder", accessibilityDescription: nil)
             return s
         }
-        let stamp = "\(path)|\(rv.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(rv.fileSize ?? 0)|\(size)|\(Syntax.fontName)|\(archiveContents)" as NSString
+        let stamp = "\(path)|\(rv.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(rv.fileSize ?? 0)|\(size)|\(Syntax.fontName)|\(theme.previewKey)|\(archiveContents)" as NSString
         if let hit = cache.object(forKey: stamp) { return hit }
         if rv.isSymbolicLink == true || rv.isAliasFile == true && rv.isDirectory != true {
             let target = rv.isSymbolicLink == true ? (try? FileManager.default.destinationOfSymbolicLink(atPath: path)).map {
@@ -385,7 +396,7 @@ enum FileInfo {
         for (k, v) in front.prefix(4) { s.add(k.capitalized, v) }
         let words = rest.split { $0 == " " || $0 == "\n" }.count
         s.add("Words", NumberFormatter.localizedString(from: words as NSNumber, number: .decimal) + " · \(max(1, words / 230)) min read")
-        s.body = .prose(Markdown.render(rest, size: size + 1, base: url.deletingLastPathComponent()))
+        s.body = .prose(Markdown.render(rest, size: size + 1, base: url.deletingLastPathComponent(), theme: theme))
     }
 
     private static func svg(_ s: Spec, _ url: URL) {
@@ -577,7 +588,9 @@ enum FileInfo {
         let ps = name(kCTFontPostScriptNameKey) ?? ""
         s.add("Installed", NSFontManager.shared.availableFonts.contains(ps) ? "Yes" : "No")
         let out = NSMutableAttributedString()
-        func line(_ t: String, _ size: CGFloat, _ color: NSColor = .labelColor, after: CGFloat = 10) {
+        let th = theme
+        func line(_ t: String, _ size: CGFloat, _ color: NSColor? = nil, after: CGFloat = 10) {
+            let color = color ?? th.text
             let p = NSMutableParagraphStyle()
             p.paragraphSpacing = after
             let font = CTFontCreateWithFontDescriptor(d, size, nil) as NSFont
@@ -606,7 +619,7 @@ enum FileInfo {
         return (who, team)
     }
 
-    private static func dirSize(_ url: URL, limit: Double = 4) -> Int64? {
+    private static func dirSize(_ url: URL, limit: Double = 4, live: () -> Bool = { true }) -> Int64? {
         let start = Date()
         var total: Int64 = 0
         guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey], options: [], errorHandler: nil) else { return nil }
@@ -615,7 +628,7 @@ enum FileInfo {
             let v = try? f.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey])
             total += Int64(v?.totalFileAllocatedSize ?? v?.fileAllocatedSize ?? 0)
             n += 1
-            if n % 2000 == 0 && Date().timeIntervalSince(start) > limit { return nil }
+            if n % 200 == 0 && (!live() || Date().timeIntervalSince(start) > limit) { return nil }
         }
         return total
     }
@@ -640,7 +653,7 @@ enum FileInfo {
         if let item = MDItemCreate(nil, url.path as CFString), let used = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date { s.add("Last Opened", date(used)) }
         s.add("Copyright", info["NSHumanReadableCopyright"] as? String)
         s.add("Size", "Calculating…")
-        s.later = { [("Size", dirSize(url, limit: 8).map(bytes) ?? "Large")] }
+        s.later = { live in [("Size", dirSize(url, limit: 8, live: live).map(bytes) ?? "Large")] }
         s.icon = icon(url.path, 64)
         s.body = .image(icon(url.path, 256), frame: false)
     }
@@ -668,7 +681,7 @@ enum FileInfo {
         s.add("Contents", items.isEmpty ? "Empty" : [dirs > 0 ? "\(dirs) folder\(dirs == 1 ? "" : "s")" : nil, files > 0 ? "\(files) file\(files == 1 ? "" : "s")" : nil].compactMap { $0 }.joined(separator: ", "))
         s.add("Size", "Calculating…")
         if FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) { s.add("Repository", "Git") }
-        s.later = { [("Size", dirSize(url, limit: 3).map(bytes) ?? "Large")] }
+        s.later = { live in [("Size", dirSize(url, limit: 3, live: live).map(bytes) ?? "Large")] }
         s.body = shown.isEmpty ? .none : .list(Array(shown))
     }
 
@@ -1027,8 +1040,8 @@ enum FileInfo {
         s.icon = NSImage(systemSymbolName: "link.circle.fill", accessibilityDescription: nil)
         let para = NSMutableParagraphStyle()
         para.paragraphSpacing = 8
-        let out = NSMutableAttributedString(string: (u?.host ?? t) + "\n", attributes: [.font: NSFont.systemFont(ofSize: 22, weight: .semibold), .foregroundColor: NSColor.labelColor, .paragraphStyle: para])
-        out.append(NSAttributedString(string: t, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.linkColor, .link: u as Any]))
+        let out = NSMutableAttributedString(string: (u?.host ?? t) + "\n", attributes: [.font: theme.makeFont(22, .semibold), .foregroundColor: theme.text, .paragraphStyle: para])
+        out.append(NSAttributedString(string: t, attributes: [.font: theme.makeFont(13), .foregroundColor: NSColor.linkColor, .link: u as Any]))
         s.body = .prose(out)
     }
 
@@ -1081,7 +1094,7 @@ enum FileInfo {
             s.add("Repeats", e["RRULE"].map { $0.components(separatedBy: "FREQ=").dropFirst().first?.split(separator: ";").first.map { String($0).capitalized } ?? $0 })
             s.add("Organizer", e["ORGANIZER"])
             s.add("Link", e["URL"])
-            if let d = e["DESCRIPTION"] { s.body = .prose(NSAttributedString(string: d, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])) }
+            if let d = e["DESCRIPTION"] { s.body = .prose(NSAttributedString(string: d, attributes: [.font: theme.makeFont(13), .foregroundColor: theme.text])) }
             return
         }
         let cal = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)
@@ -1091,7 +1104,7 @@ enum FileInfo {
     }
 
     private static func contact(_ s: Spec, _ url: URL) {
-        guard let t = try? String(contentsOf: url, encoding: .utf8) ?? String(contentsOf: url, encoding: .isoLatin1) else { return }
+        guard let t = (try? String(contentsOf: url, encoding: .utf8)) ?? (try? String(contentsOf: url, encoding: .isoLatin1)) else { return }
         let cards = t.components(separatedBy: "BEGIN:VCARD").dropFirst()
         guard let first = cards.first else { return }
         var photo: NSImage?
@@ -1170,7 +1183,7 @@ enum FileInfo {
     }
 
     private static func mail(_ s: Spec, _ url: URL) {
-        guard var raw = try? String(contentsOf: url, encoding: .utf8) ?? String(contentsOf: url, encoding: .isoLatin1) else { return }
+        guard var raw = (try? String(contentsOf: url, encoding: .utf8)) ?? (try? String(contentsOf: url, encoding: .isoLatin1)) else { return }
         if url.pathExtension == "emlx", let nl = raw.firstIndex(of: "\n") { raw = String(raw[raw.index(after: nl)...]) }
         raw = raw.replacingOccurrences(of: "\r\n", with: "\n")
         func split(_ part: String) -> ([String: String], String) {
@@ -1228,7 +1241,7 @@ enum FileInfo {
         }
         if !files.isEmpty { s.add("Attachments", files.joined(separator: ", ")) }
         s.body = .prose(NSAttributedString(string: text.trimmingCharacters(in: .whitespacesAndNewlines),
-                                           attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]))
+                                           attributes: [.font: theme.makeFont(13), .foregroundColor: theme.text]))
     }
 }
 

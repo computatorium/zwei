@@ -74,7 +74,8 @@ impl Frecency {
             *count = count.saturating_add(1);
         }
         if self.learned.len() > 4000 {
-            self.learned.retain(|_, m| m.values().copied().map(u64::from).sum::<u64>() > 1);
+            self.learned
+                .retain(|_, m| m.values().copied().map(u64::from).sum::<u64>() > 1);
         }
         self.dirty = true;
     }

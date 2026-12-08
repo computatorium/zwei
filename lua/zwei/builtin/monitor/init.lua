@@ -82,6 +82,27 @@ local function chart(list, color, top, label)
     end } }
 end
 
+local function kill(p, force)
+  zwei.go(function()
+    local r = zwei.proc.run(force and { "kill", "-9", tostring(p.pid) } or { "kill", tostring(p.pid) })
+    if not r.ok then zwei.toast("Can't quit " .. p.name .. ". It may belong to macOS.", { kind = "error" }) end
+  end)
+end
+
+local function top()
+  local list = zwei.proc.list()
+  table.sort(list, function(a, b) return a.cpu > b.cpu end)
+  local out = {}
+  for i = 1, math.min(8, #list) do
+    local p = list[i]
+    out[i] = { p.name, detail = string.format("%.1f%% · %d MB", p.cpu, p.mem // 1048576), items = {
+      { "Quit", icon = "symbol:xmark.circle", run = function() kill(p) end },
+      { "Force Quit", icon = "symbol:bolt.circle", run = function() kill(p, true) end },
+    } }
+  end
+  return out
+end
+
 return {
   name = "monitor", title = "System Monitor", icon = "symbol:waveform.path.ecg", order = 61,
   needs = { "host" },
@@ -112,6 +133,7 @@ return {
         "-",
         { "Memory", icon = "symbol:memorychip", detail = gb(now.used) .. " of " .. gb(now.total) .. " · " .. pct(now.mem) },
         { "Network", icon = "symbol:network", detail = "↓ " .. rate(now.rx) .. "/s  ↑ " .. rate(now.tx) .. "/s" },
+        { "Top Processes", icon = "symbol:list.number", items = top },
         "-",
         { "Show", items = styles },
         { "Open Activity Monitor", icon = "symbol:gauge.with.dots.needle.33percent",

@@ -1,0 +1,260 @@
+-- Quantities: values with units, dimensional arithmetic, conversion and functions.
+local U <const> = require "zwei.builtin.calc.units"
+
+local M = {}
+
+local RATES <const> = { rates = true }
+local function fail() error(false, 0) end
+
+-- Quantities: n in the units u (a list of { d = unit, p = power }), pct for percentages.
+local function Q(n, u, pct) return { n = n, u = u, pct = pct or nil } end
+
+local function dim(u)
+  local v = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+  for _, t in ipairs(u or {}) do
+    for i = 1, 10 do v[i] = v[i] + t.d.dim[i] * t.p end
+  end
+  return U.key(v)
+end
+
+local function factor(u)
+  local f = 1
+  for _, t in ipairs(u or {}) do
+    if not t.d.f then error(RATES, 0) end
+    f = f * t.d.f ^ t.p
+  end
+  return f
+end
+
+local function affine(u) return u and #u == 1 and u[1].p == 1 and u[1].d.off and u[1].d end
+local function si(q)
+  local a = affine(q.u)
+  if a then return q.n * a.f + a.off end
+  return q.n * factor(q.u)
+end
+local function from_si(v, u)
+  local a = affine(u)
+  if a then return (v - a.off) / a.f end
+  return v / factor(u)
+end
+
+local function what(u)
+  if not u then return "a number", "Numbers" end
+  local k = U.kind(dim(u))
+  local name = k and k.name or "these units"
+  return U.name(u), name:sub(1, 1):upper() .. name:sub(2)
+end
+
+local function mismatch(verb, a, b)
+  local an, ak = what(a)
+  local bn, bk = what(b)
+  local join = verb == "convert" and " to " or " and "
+  error({ dim = true, title = "Can't " .. verb .. " " .. an .. join .. bn,
+          subtitle = ak == bk and "These units don't match" or (ak .. " and " .. bk:lower() .. " are different quantities") }, 0)
+end
+
+local function reciprocal(a, b)
+  local x, y = {}, {}
+  for n in a:gmatch("-?%d+") do x[#x + 1] = tonumber(n) end
+  for n in b:gmatch("-?%d+") do y[#y + 1] = tonumber(n) end
+  for i = 1, 10 do
+    if x[i] + y[i] ~= 0 then return false end
+  end
+  return true
+end
+
+---Value of q in the units u.
+local function to(q, u, verb)
+  local a, b = dim(q.u), dim(u)
+  if a == b then return from_si(si(q), u) end
+  if a == U.ZERO and b == U.ANGLE then return from_si(q.n, u) end
+  if a ~= U.ZERO and reciprocal(a, b) then return from_si(1 / si(q), u) end
+  mismatch(verb or "convert", q.u, u)
+end
+
+local function merge(a, b, s)
+  local out, k = {}, 1
+  for i, t in ipairs(a or {}) do out[i] = { d = t.d, p = t.p } end
+  for _, t in ipairs(b or {}) do
+    local p, hit = t.p * s, nil
+    for _, o in ipairs(out) do
+      if o.d == t.d then hit = o break end
+    end
+    if not hit then
+      for _, o in ipairs(out) do
+        if o.d.kind == t.d.kind and not o.d.off and not t.d.off and o.d.f and t.d.f then
+          k, hit = k * (t.d.f / o.d.f) ^ p, o
+          break
+        end
+      end
+    end
+    if hit then hit.p = hit.p + p else out[#out + 1] = { d = t.d, p = p } end
+  end
+  local u = {}
+  for _, o in ipairs(out) do
+    if o.p ~= 0 then u[#u + 1] = o end
+  end
+  return #u > 0 and u or nil, k
+end
+
+-- Products of derived units read better in one named unit: 3 kWh / 2 h is 1.5 kW.
+local function tidy(q)
+  if not q.u or (#q.u == 1 and q.u[1].p == 1) then return q end
+  local kind = U.kind(dim(q.u))
+  if not kind then return q end
+  local derived = kind.simplify
+  for _, t in ipairs(q.u) do derived = derived or t.d.compound end
+  if not derived or not factor(q.u) then return q end
+  local v = si(q)
+  local d = U.best(kind, v, q.u[1].d.us)
+  if not d then return q end
+  return Q(v / d.f, { { d = d, p = 1 } })
+end
+
+local function mul(a, b, s, simplify)
+  local u, k = merge(a.u, b.u, s)
+  local n = (s == 1 and a.n * b.n or a.n / b.n) * k
+  local q = Q(n, u, a.pct and not b.u and not b.pct)
+  return simplify and tidy(q) or q
+end
+
+local function add(a, b, s)
+  if b.pct and not a.pct then return Q(a.n * (1 + s * b.n), a.u) end
+  if not a.u and not b.u then return Q(a.n + s * b.n, nil, a.pct and b.pct) end
+  if not a.u or not b.u then fail() end
+  local n
+  if affine(a.u) and affine(b.u) then
+    n = b.n * b.u[1].d.f / a.u[1].d.f
+  elseif dim(a.u) == dim(b.u) then
+    n = to(b, a.u)
+  else
+    mismatch(s > 0 and "add" or "subtract", a.u, b.u)
+  end
+  return Q(a.n + s * n, a.u)
+end
+
+local function plain(q, name)
+  if q.u then
+    error({ dim = true, title = (name or "This") .. " needs a plain number", subtitle = "Remove the units and try again" }, 0)
+  end
+  return q.n
+end
+
+local function int(q, name)
+  local n = math.tointeger(plain(q, name))
+  if not n then error({ dim = true, title = name .. " needs whole numbers", subtitle = "Try round() first" }, 0) end
+  return n
+end
+
+local function pow(a, b)
+  local e = plain(b, "An exponent")
+  if not a.u then return Q(a.n ^ e) end
+  local u = {}
+  for i, t in ipairs(a.u) do
+    local p = t.p * e
+    if p ~= math.floor(p) then
+      error({ dim = true, title = "Can't raise " .. U.name(a.u) .. " to " .. e, subtitle = "Use whole powers of units" }, 0)
+    end
+    u[i] = { d = t.d, p = math.tointeger(p) }
+  end
+  return Q(a.n ^ e, u)
+end
+
+local function root(a, k)
+  if not a.u then
+    if k == 3 or (k % 2 == 1 and a.n < 0) then return Q(a.n < 0 and -((-a.n) ^ (1 / k)) or a.n ^ (1 / k)) end
+    return Q(a.n ^ (1 / k))
+  end
+  return pow(a, Q(1 / k))
+end
+
+local function fact(q)
+  local n = int(q, "Factorial")
+  if n < 0 or n > 170 then error({ dim = true, title = "Factorial needs a whole number from 0 to 170" }, 0) end
+  local r = 1.0
+  for i = 2, n do r = r * i end
+  return Q(r)
+end
+
+local function gcd(a, b)
+  while b ~= 0 do a, b = b, a % b end
+  return math.abs(a)
+end
+
+local function angle(q, name)
+  if not q.u then return q.n end
+  if dim(q.u) == U.ANGLE then return si(q) end
+  error({ dim = true, title = name .. " needs an angle or a number", subtitle = "Try sin(30°) or sin(pi/6)" }, 0)
+end
+
+local function num(f, name) return function(a) return Q(f(plain(a, name))) end end
+local function trig(f, name)
+  return function(a)
+    local r = f(angle(a, name))
+    return Q(math.abs(r) < 1e-15 and 0 or r)
+  end
+end
+local function keep(f) return function(a) return Q(f(a.n), a.u, a.pct) end end
+local function many(f)
+  return function(...)
+    local args, ns = { ... }, {}
+    for i, q in ipairs(args) do ns[i] = i == 1 and q.n or (q.u or args[1].u) and to(q, args[1].u, "compare") or q.n end
+    return Q(f(ns), args[1].u, args[1].pct)
+  end
+end
+local function sum(ns) local s = 0 for _, n in ipairs(ns) do s = s + n end return s end
+local function hyp(x) return math.sqrt(x * x + 1) end
+
+local FUNCS <const> = {
+  sqrt = function(a) return root(a, 2) end, cbrt = function(a) return root(a, 3) end,
+  root = function(a, b) return root(a, plain(b, "root")) end,
+  abs = keep(math.abs), floor = keep(math.floor), ceil = keep(math.ceil),
+  trunc = keep(function(x) return x < 0 and math.ceil(x) or math.floor(x) end),
+  round = function(a, b)
+    local m = 10 ^ (b and plain(b, "round") or 0)
+    local x = a.n * m
+    return Q((x < 0 and -math.floor(-x + 0.5) or math.floor(x + 0.5)) / m, a.u, a.pct)
+  end,
+  sign = num(function(x) return x > 0 and 1 or x < 0 and -1 or 0 end),
+  ln = num(math.log, "ln"), exp = num(math.exp, "exp"),
+  log = function(a, b)
+    if b then return Q(math.log(plain(a, "log")) / math.log(plain(b, "log"))) end
+    return Q(math.log(plain(a, "log"), 10))
+  end,
+  log2 = num(function(x) return math.log(x, 2) end, "log2"), log10 = num(function(x) return math.log(x, 10) end, "log10"),
+  sin = trig(math.sin, "sin"), cos = trig(math.cos, "cos"), tan = trig(math.tan, "tan"),
+  sec = trig(function(x) return 1 / math.cos(x) end, "sec"), csc = trig(function(x) return 1 / math.sin(x) end, "csc"),
+  cot = trig(function(x) return 1 / math.tan(x) end, "cot"),
+  asin = num(math.asin, "asin"), acos = num(math.acos, "acos"),
+  atan = function(a, b) return Q(b and math.atan(plain(a, "atan"), plain(b, "atan")) or math.atan(plain(a, "atan"))) end,
+  sinh = num(function(x) return (math.exp(x) - math.exp(-x)) / 2 end, "sinh"),
+  cosh = num(function(x) return (math.exp(x) + math.exp(-x)) / 2 end, "cosh"),
+  tanh = num(function(x) local a, b = math.exp(x), math.exp(-x) return (a - b) / (a + b) end, "tanh"),
+  asinh = num(function(x) return math.log(x + hyp(x)) end, "asinh"),
+  acosh = num(function(x) return math.log(x + math.sqrt(x * x - 1)) end, "acosh"),
+  atanh = num(function(x) return 0.5 * math.log((1 + x) / (1 - x)) end, "atanh"),
+  min = many(function(ns) return math.min(table.unpack(ns)) end),
+  max = many(function(ns) return math.max(table.unpack(ns)) end),
+  sum = many(sum), avg = many(function(ns) return sum(ns) / #ns end),
+  hypot = many(function(ns) local s = 0 for _, n in ipairs(ns) do s = s + n * n end return math.sqrt(s) end),
+  gcd = function(a, b) return Q(gcd(int(a, "gcd"), int(b, "gcd"))) end,
+  lcm = function(a, b)
+    local x, y = int(a, "lcm"), int(b, "lcm")
+    return Q(x == 0 and 0 or math.abs(x // gcd(x, y) * y))
+  end,
+  fact = fact,
+  ncr = function(a, b)
+    local n, k = int(a, "nCr"), int(b, "nCr")
+    local r = 1
+    for i = 1, k do r = r * (n - k + i) / i end
+    return Q(math.floor(r + 0.5))
+  end,
+}
+FUNCS.factorial, FUNCS.arcsin, FUNCS.arccos, FUNCS.arctan, FUNCS.atan2 = fact, FUNCS.asin, FUNCS.acos, FUNCS.atan,
+  FUNCS.atan
+FUNCS.mean, FUNCS.average, FUNCS.choose, FUNCS.lg = FUNCS.avg, FUNCS.avg, FUNCS.ncr, FUNCS.log10
+
+M.Q, M.dim, M.si, M.to, M.fail, M.FUNCS = Q, dim, si, to, fail, FUNCS
+M.merge, M.mul, M.add, M.pow, M.fact, M.int, M.mismatch = merge, mul, add, pow, fact, int, mismatch
+
+return M

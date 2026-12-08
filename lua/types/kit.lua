@@ -120,8 +120,16 @@
 ---@field arc zwei.kit.arc Arc
 ---@field brave zwei.kit.brave Brave
 ---@field edge zwei.kit.edge Microsoft Edge
----@field firefox zwei.kit.firefox Firefox
+---@field vivaldi zwei.kit.vivaldi Vivaldi
+---@field chromium zwei.kit.chromium Chromium
+---@field opera zwei.kit.opera Opera
+---@field operagx zwei.kit.operagx Opera GX
 ---@field orion zwei.kit.orion Orion
+---@field firefox zwei.kit.firefox Firefox
+---@field zen zwei.kit.zen Zen
+---@field librewolf zwei.kit.librewolf LibreWolf
+---@field waterfox zwei.kit.waterfox Waterfox
+---@field floorp zwei.kit.floorp Floorp
 ---@field xcode zwei.kit.xcode Xcode
 ---@field vscode zwei.kit.vscode Visual Studio Code
 ---@field cursor zwei.kit.cursor Cursor
@@ -1017,19 +1025,16 @@ function safari.title() end
 ---Switch to Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function safari.focus(window, index) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function safari.focus(window, index, app) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function safari.close(window, index) end
-
----Add to Reading List
----@param url string Url
----@overload fun(p: {url: string}): any
-function safari.reading(url) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function safari.close(window, index, app) end
 
 ---Needs Develop › Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1037,8 +1042,13 @@ function safari.reading(url) end
 ---@return any # result of the script
 function safari.js(code) end
 
+---Add to Reading List
+---@param url string Url
+---@overload fun(p: {url: string}): any
+function safari.reading(url) end
+
 ---Tabs
----@return table[] # {title, url, window, index, active}
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
 function safari.tabs() end
 
 ---Google Chrome: Tabs, history, bookmarks and profiles
@@ -1051,24 +1061,32 @@ local chrome = {}
 function chrome.open(url) end
 
 ---Current URL
----@return any # URL of the active tab
+---@return any # URL of the front tab
 function chrome.url() end
 
 ---Current Title
----@return any # title of the active tab
+---@return any # title of the front tab
 function chrome.title() end
 
 ---Switch to Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function chrome.focus(window, index) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function chrome.focus(window, index, app) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function chrome.close(window, index) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function chrome.close(window, index, app) end
+
+---Needs Allow JavaScript from Apple Events
+---@param code string Code
+---@overload fun(p: {code: string}): any
+---@return any # result of the script
+function chrome.js(code) end
 
 ---Open Profile
 ---@param profile string Profile, Default, Profile 1, … or its name
@@ -1081,25 +1099,19 @@ function chrome.profile(profile) end
 ---@overload fun(p: {url: string?, incognito: boolean?}): any
 function chrome.window(url, incognito) end
 
----Needs Allow JavaScript from Apple Events
----@param code string Code
----@overload fun(p: {code: string}): any
----@return any # result of the script
-function chrome.js(code) end
-
 ---Tabs
----@return table[] # {title, url, window, index, active, incognito}
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
 function chrome.tabs() end
 
 ---History
 ---@param query string? Query
----@param profile string? Profile
+---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
 ---@return table[] # {title, url, time}
 function chrome.history(query, profile) end
 
 ---Bookmarks
----@param profile string? Profile
+---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
 ---@return table[] # {title, url, folder}
 function chrome.bookmarks(profile) end
@@ -1118,29 +1130,26 @@ local arc = {}
 function arc.open(url) end
 
 ---Current URL
----@return any # URL of the active tab
+---@return any # URL of the front tab
 function arc.url() end
 
 ---Current Title
----@return any # title of the active tab
+---@return any # title of the front tab
 function arc.title() end
 
 ---Switch to Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function arc.focus(window, index) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function arc.focus(window, index, app) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function arc.close(window, index) end
-
----Open Profile
----@param profile string Profile, Default, Profile 1, … or its name
----@overload fun(p: {profile: string}): any
-function arc.profile(profile) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function arc.close(window, index, app) end
 
 ---Needs Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1148,19 +1157,24 @@ function arc.profile(profile) end
 ---@return any # result of the script
 function arc.js(code) end
 
+---Open Profile
+---@param profile string Profile, Default, Profile 1, … or its name
+---@overload fun(p: {profile: string}): any
+function arc.profile(profile) end
+
 ---Tabs
----@return table[] # {title, url, window, index, active, incognito}
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
 function arc.tabs() end
 
 ---History
 ---@param query string? Query
----@param profile string? Profile
+---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
 ---@return table[] # {title, url, time}
 function arc.history(query, profile) end
 
 ---Bookmarks
----@param profile string? Profile
+---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
 ---@return table[] # {title, url, folder}
 function arc.bookmarks(profile) end
@@ -1179,24 +1193,32 @@ local brave = {}
 function brave.open(url) end
 
 ---Current URL
----@return any # URL of the active tab
+---@return any # URL of the front tab
 function brave.url() end
 
 ---Current Title
----@return any # title of the active tab
+---@return any # title of the front tab
 function brave.title() end
 
 ---Switch to Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function brave.focus(window, index) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function brave.focus(window, index, app) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function brave.close(window, index) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function brave.close(window, index, app) end
+
+---Needs Allow JavaScript from Apple Events
+---@param code string Code
+---@overload fun(p: {code: string}): any
+---@return any # result of the script
+function brave.js(code) end
 
 ---Open Profile
 ---@param profile string Profile, Default, Profile 1, … or its name
@@ -1209,25 +1231,19 @@ function brave.profile(profile) end
 ---@overload fun(p: {url: string?, incognito: boolean?}): any
 function brave.window(url, incognito) end
 
----Needs Allow JavaScript from Apple Events
----@param code string Code
----@overload fun(p: {code: string}): any
----@return any # result of the script
-function brave.js(code) end
-
 ---Tabs
----@return table[] # {title, url, window, index, active, incognito}
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
 function brave.tabs() end
 
 ---History
 ---@param query string? Query
----@param profile string? Profile
+---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
 ---@return table[] # {title, url, time}
 function brave.history(query, profile) end
 
 ---Bookmarks
----@param profile string? Profile
+---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
 ---@return table[] # {title, url, folder}
 function brave.bookmarks(profile) end
@@ -1246,24 +1262,32 @@ local edge = {}
 function edge.open(url) end
 
 ---Current URL
----@return any # URL of the active tab
+---@return any # URL of the front tab
 function edge.url() end
 
 ---Current Title
----@return any # title of the active tab
+---@return any # title of the front tab
 function edge.title() end
 
 ---Switch to Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function edge.focus(window, index) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function edge.focus(window, index, app) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function edge.close(window, index) end
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function edge.close(window, index, app) end
+
+---Needs Allow JavaScript from Apple Events
+---@param code string Code
+---@overload fun(p: {code: string}): any
+---@return any # result of the script
+function edge.js(code) end
 
 ---Open Profile
 ---@param profile string Profile, Default, Profile 1, … or its name
@@ -1276,25 +1300,19 @@ function edge.profile(profile) end
 ---@overload fun(p: {url: string?, incognito: boolean?}): any
 function edge.window(url, incognito) end
 
----Needs Allow JavaScript from Apple Events
----@param code string Code
----@overload fun(p: {code: string}): any
----@return any # result of the script
-function edge.js(code) end
-
 ---Tabs
----@return table[] # {title, url, window, index, active, incognito}
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
 function edge.tabs() end
 
 ---History
 ---@param query string? Query
----@param profile string? Profile
+---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
 ---@return table[] # {title, url, time}
 function edge.history(query, profile) end
 
 ---Bookmarks
----@param profile string? Profile
+---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
 ---@return table[] # {title, url, folder}
 function edge.bookmarks(profile) end
@@ -1302,6 +1320,317 @@ function edge.bookmarks(profile) end
 ---Profiles
 ---@return table[] # {dir, name, user}
 function edge.profiles() end
+
+---Vivaldi: Tabs, history, bookmarks and profiles
+---@class zwei.kit.vivaldi
+local vivaldi = {}
+
+---Open URL
+---@param url string Url
+---@overload fun(p: {url: string}): any
+function vivaldi.open(url) end
+
+---Current URL
+---@return any # URL of the front tab
+function vivaldi.url() end
+
+---Current Title
+---@return any # title of the front tab
+function vivaldi.title() end
+
+---Switch to Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function vivaldi.focus(window, index, app) end
+
+---Close Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function vivaldi.close(window, index, app) end
+
+---Needs Allow JavaScript from Apple Events
+---@param code string Code
+---@overload fun(p: {code: string}): any
+---@return any # result of the script
+function vivaldi.js(code) end
+
+---Open Profile
+---@param profile string Profile, Default, Profile 1, … or its name
+---@overload fun(p: {profile: string}): any
+function vivaldi.profile(profile) end
+
+---New Window
+---@param url string? Url
+---@param incognito boolean? Private
+---@overload fun(p: {url: string?, incognito: boolean?}): any
+function vivaldi.window(url, incognito) end
+
+---Tabs
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
+function vivaldi.tabs() end
+
+---History
+---@param query string? Query
+---@param profile string? Profile, folder or name; the last used when empty
+---@overload fun(p: {query: string?, profile: string?}): any
+---@return table[] # {title, url, time}
+function vivaldi.history(query, profile) end
+
+---Bookmarks
+---@param profile string? Profile, folder or name; the last used when empty
+---@overload fun(p: {profile: string?}): any
+---@return table[] # {title, url, folder}
+function vivaldi.bookmarks(profile) end
+
+---Profiles
+---@return table[] # {dir, name, user}
+function vivaldi.profiles() end
+
+---Chromium: Tabs, history, bookmarks and profiles
+---@class zwei.kit.chromium
+local chromium = {}
+
+---Open URL
+---@param url string Url
+---@overload fun(p: {url: string}): any
+function chromium.open(url) end
+
+---Current URL
+---@return any # URL of the front tab
+function chromium.url() end
+
+---Current Title
+---@return any # title of the front tab
+function chromium.title() end
+
+---Switch to Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function chromium.focus(window, index, app) end
+
+---Close Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function chromium.close(window, index, app) end
+
+---Needs Allow JavaScript from Apple Events
+---@param code string Code
+---@overload fun(p: {code: string}): any
+---@return any # result of the script
+function chromium.js(code) end
+
+---Open Profile
+---@param profile string Profile, Default, Profile 1, … or its name
+---@overload fun(p: {profile: string}): any
+function chromium.profile(profile) end
+
+---New Window
+---@param url string? Url
+---@param incognito boolean? Private
+---@overload fun(p: {url: string?, incognito: boolean?}): any
+function chromium.window(url, incognito) end
+
+---Tabs
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
+function chromium.tabs() end
+
+---History
+---@param query string? Query
+---@param profile string? Profile, folder or name; the last used when empty
+---@overload fun(p: {query: string?, profile: string?}): any
+---@return table[] # {title, url, time}
+function chromium.history(query, profile) end
+
+---Bookmarks
+---@param profile string? Profile, folder or name; the last used when empty
+---@overload fun(p: {profile: string?}): any
+---@return table[] # {title, url, folder}
+function chromium.bookmarks(profile) end
+
+---Profiles
+---@return table[] # {dir, name, user}
+function chromium.profiles() end
+
+---Opera: Tabs, history, bookmarks and profiles
+---@class zwei.kit.opera
+local opera = {}
+
+---Open URL
+---@param url string Url
+---@overload fun(p: {url: string}): any
+function opera.open(url) end
+
+---Current URL
+---@return any # URL of the front tab
+function opera.url() end
+
+---Current Title
+---@return any # title of the front tab
+function opera.title() end
+
+---Switch to Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function opera.focus(window, index, app) end
+
+---Close Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function opera.close(window, index, app) end
+
+---Needs Allow JavaScript from Apple Events
+---@param code string Code
+---@overload fun(p: {code: string}): any
+---@return any # result of the script
+function opera.js(code) end
+
+---Open Profile
+---@param profile string Profile, Default, Profile 1, … or its name
+---@overload fun(p: {profile: string}): any
+function opera.profile(profile) end
+
+---New Window
+---@param url string? Url
+---@param incognito boolean? Private
+---@overload fun(p: {url: string?, incognito: boolean?}): any
+function opera.window(url, incognito) end
+
+---Tabs
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
+function opera.tabs() end
+
+---History
+---@param query string? Query
+---@param profile string? Profile, folder or name; the last used when empty
+---@overload fun(p: {query: string?, profile: string?}): any
+---@return table[] # {title, url, time}
+function opera.history(query, profile) end
+
+---Bookmarks
+---@param profile string? Profile, folder or name; the last used when empty
+---@overload fun(p: {profile: string?}): any
+---@return table[] # {title, url, folder}
+function opera.bookmarks(profile) end
+
+---Profiles
+---@return table[] # {dir, name, user}
+function opera.profiles() end
+
+---Opera GX: Tabs, history, bookmarks and profiles
+---@class zwei.kit.operagx
+local operagx = {}
+
+---Open URL
+---@param url string Url
+---@overload fun(p: {url: string}): any
+function operagx.open(url) end
+
+---Current URL
+---@return any # URL of the front tab
+function operagx.url() end
+
+---Current Title
+---@return any # title of the front tab
+function operagx.title() end
+
+---Switch to Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function operagx.focus(window, index, app) end
+
+---Close Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function operagx.close(window, index, app) end
+
+---Needs Allow JavaScript from Apple Events
+---@param code string Code
+---@overload fun(p: {code: string}): any
+---@return any # result of the script
+function operagx.js(code) end
+
+---Open Profile
+---@param profile string Profile, Default, Profile 1, … or its name
+---@overload fun(p: {profile: string}): any
+function operagx.profile(profile) end
+
+---New Window
+---@param url string? Url
+---@param incognito boolean? Private
+---@overload fun(p: {url: string?, incognito: boolean?}): any
+function operagx.window(url, incognito) end
+
+---Tabs
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
+function operagx.tabs() end
+
+---History
+---@param query string? Query
+---@param profile string? Profile, folder or name; the last used when empty
+---@overload fun(p: {query: string?, profile: string?}): any
+---@return table[] # {title, url, time}
+function operagx.history(query, profile) end
+
+---Bookmarks
+---@param profile string? Profile, folder or name; the last used when empty
+---@overload fun(p: {profile: string?}): any
+---@return table[] # {title, url, folder}
+function operagx.bookmarks(profile) end
+
+---Profiles
+---@return table[] # {dir, name, user}
+function operagx.profiles() end
+
+---Orion: Open URLs and switch tabs
+---@class zwei.kit.orion
+local orion = {}
+
+---Open URL
+---@param url string Url
+---@overload fun(p: {url: string}): any
+function orion.open(url) end
+
+---Current URL
+---@return any # URL of the front tab
+function orion.url() end
+
+---Current Title
+---@return any # title of the front tab
+function orion.title() end
+
+---Switch to Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function orion.focus(window, index, app) end
+
+---Close Tab
+---@param window number Window
+---@param index number Index
+---@param app string? App, bundle id; the running one when empty
+---@overload fun(p: {window: number, index: number, app: string?}): any
+function orion.close(window, index, app) end
+
+---Tabs
+---@return table[] # {title, url, window, window_title, index, active, incognito, app}
+function orion.tabs() end
 
 ---Firefox: Open URLs, private windows, history and bookmarks
 ---@class zwei.kit.firefox
@@ -1327,24 +1656,101 @@ function firefox.history(query) end
 ---@return table[] # {title, url}
 function firefox.bookmarks() end
 
----Orion: Open URLs and switch tabs
----@class zwei.kit.orion
-local orion = {}
+---Zen: Open URLs, private windows, history and bookmarks
+---@class zwei.kit.zen
+local zen = {}
 
 ---Open URL
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
-function orion.open(url) end
+function zen.open(url) end
 
----Switch to Tab
----@param window number Window
----@param index number Index
----@overload fun(p: {window: number, index: number}): any
-function orion.focus(window, index) end
+---New Private Window
+---@param url string? Url
+---@overload fun(p: {url: string?}): any
+function zen.private(url) end
 
----Tabs
----@return table[] # {title, url, window, index}
-function orion.tabs() end
+---History
+---@param query string? Query
+---@overload fun(p: {query: string?}): any
+---@return table[] # {title, url, time}
+function zen.history(query) end
+
+---Bookmarks
+---@return table[] # {title, url}
+function zen.bookmarks() end
+
+---LibreWolf: Open URLs, private windows, history and bookmarks
+---@class zwei.kit.librewolf
+local librewolf = {}
+
+---Open URL
+---@param url string Url
+---@overload fun(p: {url: string}): any
+function librewolf.open(url) end
+
+---New Private Window
+---@param url string? Url
+---@overload fun(p: {url: string?}): any
+function librewolf.private(url) end
+
+---History
+---@param query string? Query
+---@overload fun(p: {query: string?}): any
+---@return table[] # {title, url, time}
+function librewolf.history(query) end
+
+---Bookmarks
+---@return table[] # {title, url}
+function librewolf.bookmarks() end
+
+---Waterfox: Open URLs, private windows, history and bookmarks
+---@class zwei.kit.waterfox
+local waterfox = {}
+
+---Open URL
+---@param url string Url
+---@overload fun(p: {url: string}): any
+function waterfox.open(url) end
+
+---New Private Window
+---@param url string? Url
+---@overload fun(p: {url: string?}): any
+function waterfox.private(url) end
+
+---History
+---@param query string? Query
+---@overload fun(p: {query: string?}): any
+---@return table[] # {title, url, time}
+function waterfox.history(query) end
+
+---Bookmarks
+---@return table[] # {title, url}
+function waterfox.bookmarks() end
+
+---Floorp: Open URLs, private windows, history and bookmarks
+---@class zwei.kit.floorp
+local floorp = {}
+
+---Open URL
+---@param url string Url
+---@overload fun(p: {url: string}): any
+function floorp.open(url) end
+
+---New Private Window
+---@param url string? Url
+---@overload fun(p: {url: string?}): any
+function floorp.private(url) end
+
+---History
+---@param query string? Query
+---@overload fun(p: {query: string?}): any
+---@return table[] # {title, url, time}
+function floorp.history(query) end
+
+---Bookmarks
+---@return table[] # {title, url}
+function floorp.bookmarks() end
 
 ---Xcode: Open projects, files at a line, simulators
 ---@class zwei.kit.xcode

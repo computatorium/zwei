@@ -88,10 +88,18 @@ enum Motion {
         layer.add(t, forKey: "fade")
     }
 
+    /// Brings new content in. A cross-fade would snapshot the old rows and stretch them while the panel resizes,
+    /// so only the incoming layer animates: opacity and a short slide, both on the compositor.
     static func slide(_ layer: CALayer?, _ dir: CGFloat) {
         guard on, let layer else { return }
         let f = feel
-        fade(layer, f.xfade)
+        let o = CABasicAnimation(keyPath: "opacity")
+        o.fromValue = layer.animation(forKey: "enter") == nil ? 0 : layer.presentation()?.opacity ?? 0
+        o.toValue = 1
+        o.duration = f.xfade
+        o.timingFunction = easeOut
+        layer.removeAnimation(forKey: "fade")
+        layer.add(o, forKey: "enter")
         guard f.nav > 0 else { return }
         let animation = CABasicAnimation(keyPath: "transform.translation.x")
         animation.fromValue = layer.animation(forKey: "slide") == nil ? f.nav * dir : layer.presentation()?.transform.m41 ?? 0
@@ -218,19 +226,10 @@ final class SelectionPill: NSView {
         let t = previewTheme ?? Theme.current
         l.cornerCurve = .continuous
         l.cornerRadius = Theme.clampedRadius(t.selectionRadius, for: bounds.size)
-        switch t.selection {
-        case "accent":
-            l.backgroundColor = Theme.accentPair(t.custom).0.cgColor
-            l.borderWidth = 0
-        case "outline":
-            l.backgroundColor = t.accent.withAlphaComponent(0.1).cgColor
-            l.borderColor = t.accent.cgColor
-            l.borderWidth = 1.5
-        default:
-            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            l.backgroundColor = t.text.withAlphaComponent(dark ? 0.1 : 0.08).cgColor
-            l.borderWidth = 0
-        }
+        let look = t.selectionLook(dark: effectiveAppearance.isDark)
+        l.backgroundColor = look.fill.cgColor
+        l.borderColor = look.border?.cgColor
+        l.borderWidth = look.width
     }
 
     override func viewDidChangeEffectiveAppearance() {

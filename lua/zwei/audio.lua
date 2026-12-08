@@ -37,7 +37,7 @@ function M.say(text, o)
   local argv = { "say" }
   if o.voice then argv[#argv + 1], argv[#argv + 2] = "-v", o.voice end
   if o.rate then argv[#argv + 1], argv[#argv + 2] = "-r", tostring(o.rate) end
-  argv[#argv + 1] = text
+  argv[#argv + 1], argv[#argv + 2] = "--", text
   return zwei.proc.spawn(argv)
 end
 

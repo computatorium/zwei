@@ -15,8 +15,31 @@ const VERSION_PATTERN = '[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?';
 function stop(int $status): void {
     http_response_code($status);
     header('Cache-Control: no-store');
-    header('Content-Type: text/plain; charset=utf-8');
+    $why = $status >= 500 ? 'The Zwei server is busy. Try again in a minute.'
+        : "The Zwei server returned error $status. Check the address, then try again.";
+    if (defined('SHELL_ERRORS')) {
+        // `curl … | sh` runs whatever comes back, so even errors are a script that explains itself.
+        header('Content-Type: text/x-shellscript; charset=utf-8');
+        echo "#!/bin/sh\nprintf '%s\\n' '$why' >&2\nexit 1\n";
+    } else {
+        header('Content-Type: text/plain; charset=utf-8');
+        echo "$why\n";
+    }
     exit;
+}
+
+/** The folder this site is served from, e.g. "" or "/zwei". */
+function base_path(): string {
+    return PHP_SAPI === 'cli-server' ? '' : rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/');
+}
+
+/** This site's host and base path, from the request, e.g. "example.com" or "example.com/zwei". */
+function site_address(): ?string {
+    $host = strtolower($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? '');
+    if (!preg_match('~^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d{1,5})?$~D', $host)) return null;
+    $host = preg_replace('~:(?:80|443)$~', '', $host);
+    $base = base_path();
+    return preg_match('~^(?:/[A-Za-z0-9._-]+)*$~D', $base) ? $host . $base : null;
 }
 
 function method(string $allowed = 'GET, HEAD'): void {
@@ -155,13 +178,20 @@ function release(bool $fresh = false): ?array {
     $status = null;
     $raw = $repo ? github_json("https://api.github.com/repos/$repo/releases/latest", true, '', $status) : null;
     if ($raw === null) {
-        if ($status === 404 && $file && !$cached) save_json($file, ['unpublished' => $repo]);
+        if ($file && !$cached) save_json($file, ['unpublished' => $repo]);
+        if ($file && $status !== 404) back_off($file);
         $seen = $fresh ? [] : ($cached ?? []);
         return $seen ?: null;
     }
     $seen = public_release($raw) ?? [];
     if ($file && $seen) save_json($file, $seen);
     return $seen ?: null;
+}
+
+/** Makes a failed GitHub request wait a minute before the next try, keeping what the cache holds. */
+function back_off(string $file): void {
+    global $config;
+    if (is_file($file)) touch($file, time() - $config['ttl'] + 60);
 }
 
 function public_manifest(?array $data, ?string $tag = null): ?array {
@@ -206,13 +236,12 @@ function manifest(): ?array {
     }
     $cache = private_dir('cache');
     $file = $cache ? "$cache/feed-" . $rel['tag_name'] . '.json' : null;
-    if ($file && is_file($file) && time() - filemtime($file) < $config['ttl']) {
-        $cached = public_manifest(read_json($file), $rel['tag_name']);
-        if ($cached) return $cached;
-    }
+    $cached = $file ? public_manifest(read_json($file), $rel['tag_name']) : null;
+    if ($cached && time() - filemtime($file) < $config['ttl']) return $cached;
     $feed = remote_manifest($rel);
     if ($file && $feed) save_json($file, $feed);
-    return $feed ?? $saved;
+    elseif ($cached) back_off($file);
+    return $feed ?? $cached ?? $saved;
 }
 
 function mirror(array $rel): bool {

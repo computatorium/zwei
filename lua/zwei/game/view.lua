@@ -1,54 +1,86 @@
 local anim <const> = require "zwei.anim"
 local gfx <const> = require "zwei.gfx"
 
-local BAR <const> = 52
+local BAR <const>, FOOT <const> = 52, 34
+local FIRSTS <const> = { "you", "computer", "alternate" }
+local duels = {}
 
 return function(G, game)
   local B = game.board(G.board)
   local bw, bh = B:size()
+  local W, H = bw + (G.panel or 0), BAR + bh + FOOT
   local key = "games." .. G.id .. "."
-  local V = { title = G.title, icon = G.icon, size = { bw, bh + BAR }, escape = false }
+  local firsts = G.firsts or FIRSTS
+  local total = B.cols * B.rows
+  local V = { title = G.title, icon = G.icon, size = { W, H }, escape = false }
 
   local function opt(name) return zwei.option.get(key .. name) end
   local function look() return G.looks[opt("look")] or select(2, next(G.looks)) end
   local function sound(name) if zwei.opt.games.sound then zwei.audio.play(name) end end
+  local function cells(m, s) return G.cells and G.cells(m, s) or { m } end
 
   local scores = zwei.store("games")
 
   function V:load()
     self.alternate = false
+    self.cursor = G.fall and (B.cols + 1) // 2 or B:index((B.cols + 1) // 2, (B.rows + 1) // 2)
     self:new()
   end
 
+  function V:close() self:cancel() end
+
+  function V:cancel()
+    for _, k in ipairs { "job", "hintjob" } do
+      if self[k] then self[k]:cancel() end
+      self[k] = nil
+    end
+    self.thinking = false
+  end
+
   function V:new()
+    self:cancel()
     self.gen = (self.gen or 0) + 1
     self.s = G.start()
-    self.history = {}
-    self.sel, self.last, self.hint, self.drag, self.result = nil, nil, nil, nil, nil
+    self.history, self.log = {}, {}
+    self.sel, self.last, self.hint, self.drag, self.result, self.line, self.choose = nil, nil, nil, nil, nil, nil, nil
     self.land, self.slide = {}, {}
-    self.cursor = self.cursor or math.ceil(B.cols * B.rows / 2)
+    self.two = opt("opponent") == "friend"
     local first = opt("first")
     if first == "alternate" then self.alternate = not self.alternate end
-    self.human = (first == "computer" or (first == "alternate" and not self.alternate)) and -1 or 1
+    self.human = (first == firsts[2] or (first == "alternate" and not self.alternate)) and -1 or 1
+    self.flip = G.flip and not self.two and self.human == -1
     self.win = { t = 0 }
     self:advance()
   end
 
+  -- Display slot <-> board cell; the same map both ways.
+  function V:d(i) return self.flip and total + 1 - i or i end
+  function V:center(i) return B:center(self:d(i)) end
+
   function V:mine() return self.two or self.s.turn == self.human end
+
+  function V:record(w)
+    if self.two then
+      local d = duels[G.id] or { [1] = 0, [-1] = 0, [0] = 0 }
+      d[w] = d[w] + 1
+      duels[G.id] = d
+      return sound(w == 0 and "Tink" or "Glass")
+    end
+    local rec = scores[G.id] or {}
+    local k = w == 0 and "draw" or (w == self.human and "win" or "loss")
+    rec[k] = (rec[k] or 0) + 1
+    rec.streak = k == "win" and (rec.streak or 0) + 1 or 0
+    rec.best = math.max(rec.best or 0, rec.streak)
+    scores[G.id] = rec
+    sound(k == "win" and "Glass" or k == "loss" and "Basso" or "Tink")
+  end
 
   function V:advance()
     local w, line = G.winner(self.s)
     if w ~= nil then
       self.result, self.line = w, line
       anim.tween(self.win, { t = 1 }, 0.45, "out")
-      local rec = scores[G.id] or { win = 0, loss = 0, draw = 0 }
-      if not self.two then
-        local k = w == 0 and "draw" or (w == self.human and "win" or "loss")
-        rec[k] = rec[k] + 1
-        scores[G.id] = rec
-        sound(k == "win" and "Glass" or k == "loss" and "Basso" or "Tink")
-      end
-      return
+      return self:record(w)
     end
     if not self:mine() then self:think() end
   end
@@ -57,14 +89,14 @@ return function(G, game)
     local gen, level = self.gen, G.levels[opt("difficulty")] or G.levels.medium
     self.thinking = true
     self:redraw()
-    zwei.go(function()
+    self.job = zwei.go(function()
       local t0 = zwei.time.now()
-      local m, err = game.search { rules = G.module, state = self.s, depth = level.depth, noise = level.noise,
-                                   budget = level.budget }
+      local m, err = game.search { rules = G.module, work = G.work, state = self.s, depth = level.depth,
+                                   noise = level.noise, budget = level.budget }
       local wait = 0.35 - (zwei.time.now() - t0)
       if wait > 0 then zwei.wait(wait) end
       if gen ~= self.gen then return end
-      self.thinking = false
+      self.thinking, self.job = false, nil
       if m == nil then
         if err then zwei.log.error(G.id, err) end
         return self:redraw()
@@ -76,11 +108,12 @@ return function(G, game)
   function V:apply(m, dragged)
     local before = self.s
     self.history[#self.history + 1] = before
+    self.log[#self.log + 1] = G.notation and G.notation(before, m) or nil
     self.s = G.play(before, m)
-    self.sel, self.hint = nil, nil
+    self.sel, self.hint, self.choose = nil, nil, nil
     self.last = {}
     local vacated, filled = {}, {}
-    for i = 1, B.cols * B.rows do
+    for i = 1, total do
       local a, b = G.at(before, i), G.at(self.s, i)
       if a ~= b then
         self.last[i] = true
@@ -97,19 +130,15 @@ return function(G, game)
         end
       end
       if from and not dragged then
-        local fx, fy = B:center(from)
-        local tx, ty = B:center(i)
+        local fx, fy = self:center(from)
+        local tx, ty = self:center(i)
         local sl = { x = fx, y = fy }
         self.slide[i] = sl
         anim.tween(sl, { x = tx, y = ty }, 0.22, "inout"):done(function() self.slide[i] = nil end)
       elseif not from then
         local l = { t = 0 }
         self.land[i] = l
-        if G.fall then
-          anim.tween(l, { t = 1 }, 0.42, "bounce")
-        else
-          anim.tween(l, { t = 1 }, 0.28, "back")
-        end
+        anim.tween(l, { t = 1 }, G.fall and 0.42 or 0.28, G.fall and "bounce" or "back")
       end
     end
     sound("Pop")
@@ -124,6 +153,10 @@ return function(G, game)
       self.sel = m.select
       return true
     end
+    if type(m) == "table" and m.choose then
+      self.choose = { moves = m.choose, at = 1 }
+      return true
+    end
     local legal = m ~= nil and G.legal(G, self.s, m) or nil
     if legal then
       self:apply(legal)
@@ -135,83 +168,194 @@ return function(G, game)
 
   function V:undo()
     if #self.history == 0 then return end
+    self:cancel()
     self.gen = self.gen + 1
-    self.thinking = false
     repeat
       self.s = table.remove(self.history)
+      table.remove(self.log)
     until #self.history == 0 or self:mine()
-    self.result, self.line, self.sel, self.last, self.hint = nil, nil, nil, nil, nil
+    self.result, self.line, self.sel, self.last, self.hint, self.choose = nil, nil, nil, nil, nil, nil
     self.win = { t = 0 }
     if not self:mine() then self:think() end
   end
 
   function V:hinted()
-    if self.result or not self:mine() then return end
+    if self.result or not self:mine() or self.thinking then return end
     local gen = self.gen
-    zwei.go(function()
-      local m = game.search { rules = G.module, state = self.s, depth = G.levels.hard.depth, budget = 1 }
+    if self.hintjob then self.hintjob:cancel() end
+    self.hintjob = zwei.go(function()
+      local m = game.search { rules = G.module, work = G.work, state = self.s, depth = G.levels.hard.depth, budget = 1 }
       if gen ~= self.gen or m == nil then return end
-      self.hint = G.hinted and G.hinted(m) or m
+      self.hint = m
       self:redraw()
-      zwei.wait(1.6)
-      if self.hint then
+      zwei.wait(2)
+      if self.hint == m then
         self.hint = nil
         self:redraw()
       end
     end)
   end
 
-  local function cells_of(m)
-    if type(m) == "number" and m > B.cols * B.rows and m >= 100 then return { m // 100, m % 100 } end
-    if type(m) == "number" and G.cell then return { G.cell(m) } end
-    return { m }
+  function V:status()
+    if self.result then
+      local why = G.reason and G.reason(self.s)
+      local text, icon
+      if self.result == 0 then
+        text, icon = "Draw", "equal.circle"
+      elseif self.two then
+        text, icon = (G.side and G.side(self.result) or "Player") .. " wins", "crown"
+      elseif self.result == self.human then
+        text, icon = "You win", "crown.fill"
+      else
+        text, icon = "You lose", "flag"
+      end
+      return why and text .. " · " .. why or text, icon
+    end
+    if self.thinking then return "Thinking…", "ellipsis" end
+    if self.choose then return "Promote to…", "arrow.up.circle" end
+    local note = G.status and G.status(self.s)
+    local side = G.side and G.side(self.s.turn) or (self.s.turn == 1 and "First" or "Second")
+    local text = self.two and side .. " to move" or "Your move"
+    return note and text .. " · " .. note or text, self.two and "circle.lefthalf.filled" or "hand.point.up"
   end
 
-  function V:status()
-    local turn = self.s.turn
-    local side = G.side and G.side(turn) or (turn == 1 and "First" or "Second")
+  function V:actions()
     if self.result then
-      if self.result == 0 then return "Draw", "equal.circle" end
-      if self.two then return side and ((G.side and G.side(self.result) or "") .. " wins") or "Game over", "crown" end
-      return self.result == self.human and "You win" or "You lose", self.result == self.human and "crown.fill" or "flag"
+      return { { "↩", "Play Again", function() self:new() end }, { "⌘Z", "Undo", function() self:undo() end },
+               { "⌘K", "More" } }
     end
-    if self.thinking then return "Thinking", "ellipsis" end
-    local note = G.status and G.status(self.s)
-    if self.two then return side .. " to move" .. (note and " · " .. note or ""), "circle.lefthalf.filled" end
-    return "Your move" .. (note and " · " .. note or ""), "hand.point.up"
+    return { { "⌘N", "New Game", function() self:new() end }, { "⌘Z", "Undo", function() self:undo() end },
+             { "?", "Hint", function() self:hinted() end }, { "⌘K", "More" } }
+  end
+
+  function V:tally()
+    if self.two then
+      local d = duels[G.id] or { [1] = 0, [-1] = 0, [0] = 0 }
+      local a, b = G.side and G.side(1) or "First", G.side and G.side(-1) or "Second"
+      return string.format("%s %d · %s %d · Draw %d", a, d[1], b, d[-1], d[0])
+    end
+    local rec = scores[G.id]
+    if not rec then return nil end
+    local s = string.format("W %d · D %d · L %d", rec.win or 0, rec.draw or 0, rec.loss or 0)
+    if (rec.streak or 0) > 1 then s = s .. " · Streak " .. rec.streak end
+    return s
   end
 
   local fit = { s = 1, x = 0, y = 0 }
 
   function V:draw(cw, ch)
-    local s = math.max(0.5, math.min(1.5, cw / bw, (ch or bh + BAR) / (bh + BAR)))
-    fit.s, fit.x, fit.y = s, (cw - bw * s) / 2, ((ch or bh + BAR) - (bh + BAR) * s) / 2
+    ch = ch or H
+    local s = math.max(0.5, math.min(1.5, cw / W, ch / H))
+    fit.s, fit.x, fit.y = s, (cw - W * s) / 2, (ch - H * s) / 2
     gfx.push()
     gfx.move(fit.x, fit.y)
     gfx.scale(s)
-    self:paint(bw)
+    self:paint()
     gfx.pop()
   end
 
-  function V:paint(w)
+  local function hit(self, x, y, w, h, fn) self.hits[#self.hits + 1] = { x, y, w, h, fn } end
+
+  function V:paint()
     local L = look()
     gfx.palette(L)
+    self.hits = {}
+
     local text, symbol = self:status()
-    gfx.color("dim")
-    gfx.symbol(symbol, 14 + 9, BAR / 2, 18)
+    local tally = self:tally()
+    gfx.color(self.result and self.result ~= 0 and (self.two or self.result == self.human) and "accent" or "dim")
+    gfx.symbol(symbol, 23, BAR / 2, 18)
     gfx.color("text")
     gfx.font(14, "semibold")
-    gfx.text(text, 38, BAR / 2, { valign = "middle" })
-    local rec = scores[G.id]
-    if rec and not self.two then
-      gfx.font(12, "medium", "rounded")
+    gfx.text(text, 38, tally and 18 or BAR / 2, { valign = "middle", w = W - 180, lines = 1 })
+    if tally then
+      gfx.font(11, "medium", "rounded")
       gfx.color("dim")
-      gfx.text(string.format("%d · %d · %d", rec.win, rec.draw, rec.loss), 0, BAR / 2,
-               { w = w - 16, align = "right", valign = "middle" })
+      gfx.text(tally, 38, 36, { valign = "middle", w = W - 180, lines = 1 })
     end
+
+    local label = self.result and "Play Again" or "New Game"
+    gfx.font(12, "semibold")
+    local lw = gfx.measure(label)
+    local pw, ph = lw + 26, 26
+    local px, py = W - 4 - pw, (BAR - ph) / 2
+    local over = gfx.over(px, py, pw, ph)
+    gfx.color(self.result and "accent" or "fill", over and 0.85 or 1)
+    gfx.rect("fill", px, py, pw, ph, ph / 2)
+    gfx.color(self.result and "white" or "text")
+    gfx.text(label, px, py + ph / 2, { w = pw, align = "center", valign = "middle" })
+    hit(self, px, py, pw, ph, function() self:new() end)
 
     gfx.push()
     gfx.move(0, BAR - 6)
+    self:board(L)
+    gfx.pop()
+    if G.panel then self:panel(bw + 4, BAR - 6, G.panel - 4, bh) end
+    self:footer(BAR - 6 + bh + 6)
+  end
+
+  function V:footer(y)
+    local list, tw = self:actions(), 0
+    for _, a in ipairs(list) do
+      gfx.font(11, "semibold")
+      a.kw = gfx.measure(a[1])
+      gfx.font(11)
+      a.w = a.kw + 5 + gfx.measure(a[2])
+      tw = tw + a.w + 16
+    end
+    local x = math.max(12, (W - tw + 16) / 2)
+    local mid = y + (FOOT - 6) / 2
+    for _, a in ipairs(list) do
+      local kw, w = a.kw, a.w
+      local over = a[3] and gfx.over(x - 4, mid - 10, w + 8, 20)
+      if over then
+        gfx.color("fill")
+        gfx.rect("fill", x - 4, mid - 10, w + 8, 20, 6)
+      end
+      gfx.font(11, "semibold")
+      gfx.color(self.result and a[2] == "Play Again" and "accent" or "text")
+      gfx.text(a[1], x, mid, { valign = "middle" })
+      gfx.font(11)
+      gfx.color("dim")
+      gfx.text(a[2], x + kw + 5, mid, { valign = "middle" })
+      if a[3] then hit(self, x - 4, mid - 10, w + 8, 20, a[3]) end
+      x = x + w + 16
+    end
+  end
+
+  function V:panel(x, y, w, h)
+    gfx.color("fill")
+    gfx.rect("fill", x, y, w, h, 14)
+    gfx.font(11, "semibold")
+    gfx.color("dim")
+    gfx.text("Moves", x + 12, y + 10)
+    local row, top = 19, y + 32
+    local max = (h - 42) // row
+    local n = (#self.log + 1) // 2
+    local first = math.max(1, n - max + 1)
+    for r = first, n do
+      local yy = top + (r - first) * row
+      gfx.font(11, "medium", "rounded")
+      gfx.color("dim")
+      gfx.text(r .. ".", x + 8, yy, { w = 24, align = "right" })
+      for k = 0, 1 do
+        local i = r * 2 - 1 + k
+        local san = self.log[i]
+        if san then
+          gfx.font(12, i == #self.log and "semibold" or "regular")
+          gfx.color(i == #self.log and "accent" or "text")
+          gfx.text(san, x + 38 + k * 46, yy - 1, { w = 46, lines = 1 })
+        end
+      end
+    end
+    if #self.log == 0 then
+      gfx.font(11)
+      gfx.color("faint")
+      gfx.text("No moves yet", x + 12, top)
+    end
+  end
+
+  function V:board(L)
     if (L.board or "glass") == "glass" then
       gfx.glass(4, 0, bw - 8, bh, 20)
     elseif L.board ~= "none" then
@@ -219,50 +363,51 @@ return function(G, game)
       gfx.rect("fill", 4, 0, bw - 8, bh, 20)
     end
 
+    local live = self:mine() and not self.result and not self.thinking and not self.choose
     local hover = B:at(gfx.mouse())
-    local targets = {}
+    local targets, hinted = {}, {}
     if self.sel and G.targets then
       for _, t in ipairs(G.targets(self.s, self.sel)) do targets[t] = true end
     end
-    local hinted = {}
-    if self.hint then for _, c in ipairs(cells_of(self.hint)) do hinted[c] = true end end
+    if self.hint then for _, c in ipairs(cells(self.hint, self.s)) do hinted[c] = true end end
+    local alert = G.alert and G.alert(self.s)
+    local ghost
+    if G.fall and live then
+      local col = hover and B:pos(hover) or (self.keys and B:pos(self.cursor))
+      local row = col and G.landing and G.landing(self.s, col)
+      if row then ghost = B:index(col, row) end
+    end
 
-    for i = 1, B.cols * B.rows do
-      local x, y, cw, ch = B:rect(i)
+    for j = 1, total do
+      local i = self:d(j)
+      local x, y, cw, ch = B:rect(j)
       if G.tile then
-        G.tile(i, x, y, cw, ch, L)
+        G.tile(i, x, y, cw, ch, L, self.flip)
       else
         gfx.color(L.tile or "fill")
         gfx.rect("fill", x, y, cw, ch, cw * 0.2)
       end
       local r = G.tile and 0 or cw * 0.2
-      if self.last and self.last[i] then
-        gfx.color("accent", 0.16)
+      local function tint(c, a)
+        gfx.color(c, a)
         gfx.rect("fill", x, y, cw, ch, r)
       end
-      if self.sel == i then
-        gfx.color("accent", 0.32)
-        gfx.rect("fill", x, y, cw, ch, r)
-      end
-      if hinted[i] then
-        gfx.color("green", 0.3)
-        gfx.rect("fill", x, y, cw, ch, r)
-      end
-      if hover == i and self:mine() and not self.result and not self.thinking then
-        gfx.color("text", 0.07)
-        gfx.rect("fill", x, y, cw, ch, r)
-      end
-      if self.keys and self.cursor == i then
+      if self.last and self.last[i] then tint("accent", 0.18) end
+      if alert == i then tint("red", 0.4) end
+      if self.sel == i then tint("accent", 0.34) end
+      if hinted[i] then tint("green", 0.32) end
+      if hover == j and live and not G.fall then tint("text", 0.07) end
+      if self.keys and self.cursor == j and not G.fall and live then
         gfx.color("accent")
         gfx.width(2)
         gfx.rect("line", x + 1, y + 1, cw - 2, ch - 2, r)
       end
     end
 
-    for i = 1, B.cols * B.rows do
+    for i = 1, total do
       local mark = G.at(self.s, i)
       if mark and mark ~= 0 and not (self.drag and self.drag.moved and self.drag.i == i) then
-        local cx, cy = B:center(i)
+        local cx, cy = self:center(i)
         local t = self.land[i] and self.land[i].t or 1
         local sl = self.slide[i]
         if sl then cx, cy = sl.x, sl.y end
@@ -275,8 +420,13 @@ return function(G, game)
       end
     end
 
+    if ghost then
+      local cx, cy = self:center(ghost)
+      G.piece(self.s.turn, cx, cy, B.cell, 1, L, true)
+    end
+
     for i in pairs(targets) do
-      local cx, cy = B:center(i)
+      local cx, cy = self:center(i)
       gfx.color("text", 0.22)
       if G.at(self.s, i) ~= 0 then
         gfx.width(3)
@@ -294,23 +444,68 @@ return function(G, game)
     end
 
     if self.line and self.win.t > 0 then
-      local ax, ay = B:center(self.line[1])
-      local zx, zy = B:center(self.line[#self.line])
       local t = self.win.t
       gfx.color("accent", 0.9)
+      gfx.width(3)
+      for _, i in ipairs(self.line) do
+        local cx, cy = self:center(i)
+        gfx.circle("line", cx, cy, B.cell * 0.46 * (0.6 + 0.4 * t))
+      end
+      local ax, ay = self:center(self.line[1])
+      local zx, zy = self:center(self.line[#self.line])
       gfx.width(B.cell * 0.09)
       gfx.cap("round")
       gfx.line(ax, ay, ax + (zx - ax) * t, ay + (zy - ay) * t)
     end
-    gfx.pop()
+
+    if self.choose then self:chooser(L) end
   end
 
-  local function cell(x, y) return B:at((x - fit.x) / fit.s, (y - fit.y) / fit.s - (BAR - 6)) end
+  function V:chooser(L)
+    local c = self.choose
+    local n, size = #c.moves, B.cell * 1.1
+    local w, h = n * size + 16, size + 16
+    local x, y = (bw - w) / 2, (bh - h) / 2
+    gfx.color("bg", 0.55)
+    gfx.rect("fill", 4, 0, bw - 8, bh, 20)
+    gfx.shadow(18, 0, 6)
+    gfx.color("bg")
+    gfx.rect("fill", x, y, w, h, 16)
+    gfx.shadow()
+    for k, m in ipairs(c.moves) do
+      local cx = x + 8 + (k - 1) * size
+      if k == c.at or gfx.over(cx, y + 8, size, size) then
+        gfx.color("accent", 0.25)
+        gfx.rect("fill", cx, y + 8, size, size, 10)
+      end
+      G.choice(self.s, m, cx + size / 2, y + 8 + size / 2, size * 0.9, L)
+    end
+    c.box = { x = x + 8, y = y + 8 + BAR - 6, size = size }
+  end
+
+  local function local_xy(x, y) return (x - fit.x) / fit.s, (y - fit.y) / fit.s end
+  local function cell(self, x, y)
+    local lx, ly = local_xy(x, y)
+    local j = B:at(lx, ly - (BAR - 6))
+    return j and self:d(j)
+  end
 
   function V:mousepressed(x, y, button)
     if button ~= 1 then return end
     self.keys = false
-    local i = cell(x, y)
+    local lx, ly = local_xy(x, y)
+    if self.choose then
+      local b = self.choose.box
+      local k = b and ly >= b.y and ly < b.y + b.size and math.floor((lx - b.x) / b.size) + 1
+      local m = k and self.choose.moves[k]
+      if m then return self:apply(m) end
+      self.choose, self.sel = nil, nil
+      return
+    end
+    for _, h in ipairs(self.hits or {}) do
+      if lx >= h[1] and lx < h[1] + h[3] and ly >= h[2] and ly < h[2] + h[4] then return h[5]() end
+    end
+    local i = cell(self, x, y)
     if not i then
       self.sel = nil
       return
@@ -331,41 +526,66 @@ return function(G, game)
     local d = self.drag
     self.drag = nil
     if not d or not d.moved then return end
-    local i = cell(x, y)
+    local i = cell(self, x, y)
     if i and i ~= d.i then
       local m = G.pick(self.s, i, d.i)
+      if type(m) == "table" and m.choose then
+        self.choose = { moves = m.choose, at = 1 }
+        return
+      end
       local legal = m ~= nil and type(m) ~= "table" and G.legal(G, self.s, m) or nil
       if legal then return self:apply(legal, true) end
     end
   end
 
-  local moves <const> = { left = { -1, 0 }, right = { 1, 0 }, up = { 0, -1 }, down = { 0, 1 },
+  local steps <const> = { left = { -1, 0 }, right = { 1, 0 }, up = { 0, -1 }, down = { 0, 1 },
                           h = { -1, 0 }, l = { 1, 0 }, k = { 0, -1 }, j = { 0, 1 } }
 
+  function V:pickkey(k)
+    local c = self.choose
+    local n = tonumber(k) or (G.choose_keys and G.choose_keys[k])
+    if n and c.moves[n] then return self:apply(c.moves[n]) end
+    if k == "left" or k == "h" then c.at = math.max(1, c.at - 1) end
+    if k == "right" or k == "l" then c.at = math.min(#c.moves, c.at + 1) end
+    if k == "enter" or k == "space" then return self:apply(c.moves[c.at]) end
+    if k == "escape" then self.choose, self.sel = nil, nil end
+  end
+
   function V:keypressed(k)
-    local d = moves[k]
+    if k == "cmd+n" or k == "cmd+r" then
+      self:new()
+      return true
+    end
+    if self.choose then
+      self:pickkey(k)
+      return true
+    end
+    if self.result and (k == "enter" or k == "space") then
+      self:new()
+      return true
+    end
+    local d = steps[k]
     if d then
       self.keys = true
       local col, row = B:pos(self.cursor)
       col = math.max(1, math.min(B.cols, col + d[1]))
-      row = math.max(1, math.min(B.rows, row + d[2]))
+      row = G.fall and 1 or math.max(1, math.min(B.rows, row + d[2]))
       self.cursor = B:index(col, row)
       return true
     end
     if k == "enter" or k == "space" then
       self.keys = true
-      return self:try(self.cursor) or true
+      return self:try(self:d(self.cursor)) or true
     end
     local n = tonumber(k)
     if n and n >= 1 then
-      local i = G.digit and G.digit(n, B) or n
-      if i and i <= B.cols * B.rows then
+      local i = G.digit and G.digit(n, B) or (total <= 9 and n)
+      if i and i <= total then
         self.cursor = i
-        self:try(i)
+        self:try(self:d(i))
       end
       return true
     end
-    if k == "cmd+n" or k == "n" then self:new() return true end
     if k == "cmd+z" or k == "u" then self:undo() return true end
     if k == "?" or k == "shift+/" then self:hinted() return true end
     if k == "escape" and self.sel then
@@ -375,11 +595,13 @@ return function(G, game)
     return false
   end
 
-  local function choose(name, values)
+  local function choose(name, values, labels)
     local cur = opt(name)
     local items = {}
     for _, v in ipairs(values) do
-      items[#items + 1] = { zwei.str.title(v), checked = v == cur, run = function() zwei.option.set(key .. name, v) end }
+      items[#items + 1] = { labels and labels[v] or zwei.str.title(v), checked = v == cur, run = function()
+        zwei.option.set(key .. name, v)
+      end }
     end
     return items
   end
@@ -392,23 +614,26 @@ return function(G, game)
     for k in pairs(G.looks) do looks[#looks + 1] = k end
     table.sort(looks)
     return {
-      { "New Game", icon = "symbol:arrow.counterclockwise", key = "cmd+n", run = function() self:new() end },
+      { self.result and "Play Again" or "New Game", icon = "symbol:arrow.counterclockwise", key = "cmd+n",
+        run = function() self:new() end },
       { "Undo Move", icon = "symbol:arrow.uturn.backward", key = "cmd+z", disabled = #self.history == 0,
         run = function() self:undo() end },
       { "Show Hint", icon = "symbol:lightbulb", key = "?", disabled = not self:mine() or self.result ~= nil,
         run = function() self:hinted() end },
       "-",
-      { "Difficulty", icon = "symbol:dial.medium", items = choose("difficulty", levels) },
-      { "First Move", icon = "symbol:flag", items = choose("first", { "you", "computer", "alternate" }) },
-      { "Look", icon = "symbol:paintpalette", items = choose("look", looks) },
       { "Two Players", icon = "symbol:person.2", checked = self.two or false, run = function()
-        self.two = not self.two
+        zwei.option.set(key .. "opponent", self.two and "computer" or "friend")
         self:new()
       end },
+      { "Difficulty", icon = "symbol:dial.medium", items = choose("difficulty", levels) },
+      { G.first or "First Move", icon = "symbol:flag", items = choose("first", firsts) },
+      { "Look", icon = "symbol:paintpalette", items = choose("look", looks) },
       "-",
       { "Sounds", icon = "symbol:speaker.wave.2", checked = zwei.opt.games.sound,
         run = function() zwei.option.set("games.sound", not zwei.opt.games.sound) end },
-      { "Reset Score", icon = "symbol:trash", run = function() scores[G.id] = nil end },
+      { "Reset Score", icon = "symbol:trash", run = function()
+        scores[G.id], duels[G.id] = nil, nil
+      end },
     }
   end
 

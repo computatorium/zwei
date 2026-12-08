@@ -16,13 +16,37 @@ local function now_label()
   return (n.playing and "Playing · " or "Paused · ") .. n.title .. " — " .. n.artist
 end
 
-local function devices()
-  local out = {}
-  for _, d in ipairs(audio.devices("output")) do
-    out[#out + 1] = { title = d.name, icon = "symbol:" .. (d.current and "checkmark.circle.fill" or "hifispeaker"),
-                      subtitle = d.current and "Current" or nil, run = function() audio.output(d) end }
+local function devices(kind)
+  return function()
+    local out = {}
+    for _, d in ipairs(audio.devices(kind)) do
+      local icon = d.current and "checkmark.circle.fill" or (kind == "input" and "mic" or "hifispeaker")
+      out[#out + 1] = { title = d.name, icon = "symbol:" .. icon, subtitle = d.current and "Current" or nil, run = function()
+                          if d.current then return end
+                          if audio[kind](d) == false then
+                            return zwei.toast("Can't switch to " .. d.name, { kind = "error" })
+                          end
+                          zwei.toast((kind == "input" and "Input: " or "Output: ") .. d.name,
+                                     { icon = kind == "input" and "symbol:mic" or "symbol:hifispeaker" })
+                        end }
+    end
+    return out
   end
-  return out
+end
+
+local function chooser(kind)
+  return function()
+    local input = kind == "input"
+    zwei.push { title = input and "Input" or "Output", placeholder = input and "Input device" or "Output device",
+                items = devices(kind),
+                empty = { icon = input and "mic.slash" or "speaker.slash", title = input and "No Input Devices" or "No Output Devices" } }
+  end
+end
+
+local function mute()
+  local on = not audio.mute()
+  audio.mute(on)
+  zwei.toast(on and "Sound muted" or "Sound on", { icon = on and "symbol:speaker.slash" or "symbol:speaker.wave.2" })
 end
 
 return {
@@ -43,12 +67,10 @@ return {
     { "Previous Track", icon = "symbol:backward.fill", keywords = { "music" }, run = function() media.prev() end },
     { "Volume Up", icon = "symbol:speaker.plus", keep_open = true, run = step(1) },
     { "Volume Down", icon = "symbol:speaker.minus", keep_open = true, run = step(-1) },
-    { "Toggle Mute", icon = "symbol:speaker.slash", run = function() audio.mute(not audio.mute()) end },
-    { "Sound Output", icon = "symbol:hifispeaker.2", keywords = { "audio", "device", "headphones" },
-      run = function()
-        zwei.push { title = "Output", placeholder = "Output device", items = devices,
-                    empty = { icon = "speaker.slash", title = "No Output Devices" } }
-      end },
+    { "Toggle Mute", icon = "symbol:speaker.slash", keywords = { "sound", "silence" }, run = mute },
+    { "Sound Output", icon = "symbol:hifispeaker.2", keywords = { "audio", "device", "headphones", "speaker" },
+      needs = "host", run = chooser("output") },
+    { "Sound Input", icon = "symbol:mic", keywords = { "audio", "device", "microphone" }, needs = "host", run = chooser("input") },
   },
   bar = show_nowplaying and nowplaying.bar or nil,
   events = show_nowplaying and nowplaying.events or nil,

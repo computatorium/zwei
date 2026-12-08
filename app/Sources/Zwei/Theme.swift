@@ -5,7 +5,7 @@ extension NSColor {
         var s = hex.trimmingCharacters(in: .whitespaces)
         guard s.hasPrefix("#") else { return nil }
         s.removeFirst()
-        if s.count == 3 { s = s.map { "\($0)\($0)" }.joined() }
+        if s.count == 3 || s.count == 4 { s = s.map { "\($0)\($0)" }.joined() }
         guard s.count == 6 || s.count == 8, let v = UInt64(s, radix: 16) else { return nil }
         let a = s.count == 8 ? CGFloat(v & 0xff) / 255 : 1
         let rgb = s.count == 8 ? v >> 8 : v
@@ -44,6 +44,8 @@ struct Theme {
     var glide = true
     var reduceMotion = false
     var custom: NSColor?
+    /// The selected row's fill when `selection` is "accent"; the accent when unset.
+    var selectionColor: NSColor?
     var onAccent = NSColor.white
     var text = NSColor.labelColor
     var dim = Theme.dimDefault
@@ -76,6 +78,10 @@ struct Theme {
         let minimum: CGFloat = density == "comfortable" ? 56 : (density == "dense" ? 42 : 48)
         return max(minimum, (querySize * 1.25 + 20).rounded())
     }
+
+    var barHeight: CGFloat { max((querySize * 1.3).rounded(.up) + 6, icons ? iconSize + 8 : 0) }
+    /// A bar at the very top edge spans the screen, as dmenu does.
+    var docked: Bool { singleLine && position == "top" && top <= 0 }
 
     static func clampedRadius(_ radius: CGFloat, for size: CGSize) -> CGFloat {
         max(0, min(radius, min(size.width, size.height) / 2))
@@ -207,9 +213,10 @@ struct Theme {
         t.glide = b("glide", true) && !t.reduceMotion
         t.selection = s("selection").isEmpty ? "subtle" : s("selection")
         t.custom = NSColor(hex: s("accent"))
+        t.selectionColor = NSColor(hex: s("selection_color"))
         if let c = NSColor(hex: s("text")) { t.text = c; t.faint = c.withAlphaComponent(0.45) }
-        if let c = NSColor(hex: s("text_secondary")) { t.dim = c }
-        if let c = NSColor(hex: s("separator")) { t.line = c; t.hair = c }
+        if let c = NSColor(hex: s("text_secondary")) { t.dim = c.contrasting(toward: t.text) }
+        if let c = NSColor(hex: s("separator")) { t.line = c.contrasting(toward: t.text); t.hair = t.line }
         t.opacity = max(0, min(1, n("opacity", 0)))
         t.badges = b("badges", true)
         t.iconStyle = s("icon_style").isEmpty ? "plain" : s("icon_style")
@@ -224,10 +231,17 @@ struct Theme {
 
     var iconStyle = "plain"
 
-    private static func lum(_ c: NSColor) -> CGFloat {
+    /// Relative luminance (WCAG), from linear sRGB.
+    static func lum(_ c: NSColor) -> CGFloat {
         guard let c = c.usingColorSpace(.sRGB) else { return 0.2 }
         func f(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
         return 0.2126 * f(c.redComponent) + 0.7152 * f(c.greenComponent) + 0.0722 * f(c.blueComponent)
+    }
+
+    /// True when white text reads better than black on `c`.
+    static func isDark(_ c: NSColor) -> Bool {
+        let l = lum(c)
+        return 1.05 / (l + 0.05) >= (l + 0.05) / 0.05
     }
 
     static func glassContentAppearance(over overlay: NSColor) -> NSAppearance? {
@@ -247,7 +261,7 @@ struct Theme {
     }
 
     private var accentInk: NSColor {
-        let custom = custom
+        let custom = selectionColor ?? custom
         if let custom, custom.alphaComponent == 1 { return Self.accentPair(custom).1 }
         let background = background
         let opacity = material == "solid" ? 1 : opacity
@@ -268,8 +282,48 @@ struct Theme {
         let color = custom ?? .selectedContentBackgroundColor
         let alpha = color.alphaComponent
         let fill = alpha == 1 ? color : surface.blended(withFraction: alpha, of: color.withAlphaComponent(1)) ?? color
-        let l = lum(fill)
-        return (color, 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 ? .white : .black)
+        return (color, isDark(fill) ? .white : .black)
+    }
+
+    /// How a selected row is painted, in the launcher, the switcher and previews alike.
+    struct Selection {
+        var fill: NSColor
+        var border: NSColor?
+        var width: CGFloat = 0
+    }
+
+    /// Resolve inside the appearance the selection is drawn in.
+    func selectionLook(dark: Bool) -> Selection {
+        let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        switch selection {
+        case "accent":
+            return Selection(fill: Self.accentPair(selectionColor ?? custom).0)
+        case "outline":
+            let c = selectionColor ?? accent
+            return Selection(fill: c.withAlphaComponent(0.1), border: c, width: contrast ? 2 : 1.5)
+        default:
+            let fill = text.withAlphaComponent(contrast ? 0.2 : dark ? 0.12 : 0.14)
+            return Selection(fill: fill, border: contrast ? text.withAlphaComponent(0.5) : nil, width: contrast ? 1 : 0)
+        }
+    }
+
+    /// Draws the selection into the current graphics context.
+    func paintSelection(_ r: NSRect, dark: Bool) {
+        let look = selectionLook(dark: dark)
+        let radius = Self.clampedRadius(selectionRadius, for: r.size)
+        look.fill.setFill()
+        NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius).fill()
+        guard let border = look.border else { return }
+        let inner = r.insetBy(dx: look.width / 2, dy: look.width / 2)
+        let path = NSBezierPath(roundedRect: inner, xRadius: max(0, radius - look.width / 2), yRadius: max(0, radius - look.width / 2))
+        path.lineWidth = look.width
+        border.setStroke()
+        path.stroke()
+    }
+
+    /// The screen under the pointer.
+    static var mouseScreen: NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
     }
 
     var appearance: NSAppearance? {
@@ -277,9 +331,8 @@ struct Theme {
         case "dark": return NSAppearance(named: .darkAqua)
         case "light": return NSAppearance(named: .aqua)
         default:
-            guard material == "solid", let bg = background?.usingColorSpace(.sRGB) else { return nil }
-            let lum = 0.2126 * bg.redComponent + 0.7152 * bg.greenComponent + 0.0722 * bg.blueComponent
-            return NSAppearance(named: lum < 0.5 ? .darkAqua : .aqua)
+            guard let bg = background, material == "solid" || bg.alphaComponent * opacity >= 0.6 else { return nil }
+            return NSAppearance(named: Self.isDark(bg) ? .darkAqua : .aqua)
         }
     }
 
@@ -294,7 +347,11 @@ struct Theme {
         return f
     }
 
-    private func makeFont(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+    /// What a cached preview depends on; a change re-renders it.
+    var previewKey: String { "\(fontName)|\(mono)|\(text)|\(dim)|\(line)" }
+
+    /// Uncached; call it on a captured copy, never on `Theme.current`, off the main thread.
+    func makeFont(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         if !fontName.isEmpty, let f = NSFont(name: fontName, size: size) {
             return weight >= .semibold ? NSFontManager.shared.convert(f, toHaveTrait: .boldFontMask) : f
         }
@@ -337,4 +394,18 @@ struct Theme {
         default: return NSColor(hex: token) ?? .labelColor
         }
     }
+}
+
+extension NSColor {
+    /// Under Increase Contrast, moves a themed colour part of the way to `ink`.
+    func contrasting(toward ink: NSColor) -> NSColor {
+        guard NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
+              let a = usingColorSpace(.sRGB), let b = ink.usingColorSpace(.sRGB) else { return self }
+        let mixed = a.withAlphaComponent(1).blended(withFraction: 0.4, of: b.withAlphaComponent(1)) ?? a
+        return mixed.withAlphaComponent(max(a.alphaComponent, 0.5))
+    }
+}
+
+extension NSAppearance {
+    var isDark: Bool { bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
 }

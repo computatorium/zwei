@@ -34,7 +34,9 @@ fn children(v: Option<&Table>, key: &str) -> Vec<LV> {
 }
 
 fn payload(item: &LV) -> Map<String, JV> {
-    let LV::Table(t) = item else { return Map::new() };
+    let LV::Table(t) = item else {
+        return Map::new();
+    };
     let mut drag = match t.raw_get::<LV>("drag").map(|d| to_json(&d)) {
         Ok(JV::Object(drag)) => drag,
         _ => Map::new(),
@@ -60,7 +62,10 @@ fn universal(lua: &Lua, payload: &Map<String, JV>) -> Option<LV> {
     (!item.is_nil()).then_some(item)
 }
 
-fn drill_target<'a>(item: Option<&'a Table>, source: Option<&'a Table>) -> Option<(Function, &'a Table)> {
+fn drill_target<'a>(
+    item: Option<&'a Table>,
+    source: Option<&'a Table>,
+) -> Option<(Function, &'a Table)> {
     [item, source]
         .into_iter()
         .flatten()
@@ -72,7 +77,14 @@ fn drill(lua: &Lua, item: Option<&Table>, source: Option<&Table>) -> Option<LV> 
     let action = lua.create_table().ok()?;
     let title = str_field(owner, "drill_title");
     action
-        .raw_set("title", if title.is_empty() { "Options…" } else { &title })
+        .raw_set(
+            "title",
+            if title.is_empty() {
+                "Options…"
+            } else {
+                &title
+            },
+        )
         .ok()?;
     action.raw_set("icon", "symbol:chevron.right").ok()?;
     action.raw_set("key", "right").ok()?;
@@ -81,7 +93,12 @@ fn drill(lua: &Lua, item: Option<&Table>, source: Option<&Table>) -> Option<LV> 
     Some(LV::Table(action))
 }
 
-fn actions(lua: &Lua, item: &LV, spec: Option<&Table>, payload: &Map<String, JV>) -> (Vec<LV>, Option<usize>) {
+fn actions(
+    lua: &Lua,
+    item: &LV,
+    spec: Option<&Table>,
+    payload: &Map<String, JV>,
+) -> (Vec<LV>, Option<usize>) {
     let t = if let LV::Table(t) = item {
         Some(t)
     } else {
@@ -148,7 +165,12 @@ struct MenuAction {
 
 impl MenuAction {
     fn label(info: JV) -> Self {
-        Self { info, run: None, keep_open: false, children: Vec::new() }
+        Self {
+            info,
+            run: None,
+            keep_open: false,
+            children: Vec::new(),
+        }
     }
 
     fn describe(&self) -> JV {
@@ -194,14 +216,25 @@ fn menu_actions(list: &[LV], depth: usize, drill_index: Option<usize>) -> Vec<Me
 }
 
 fn menu(
-    lua: &Lua, st: &State, client: Client, item: &LV, spec: Option<&Table>, payload: &Map<String, JV>,
+    lua: &Lua,
+    st: &State,
+    client: Client,
+    item: &LV,
+    spec: Option<&Table>,
+    payload: &Map<String, JV>,
 ) -> Vec<MenuAction> {
-    let t = if let LV::Table(t) = item { Some(t) } else { None };
+    let t = if let LV::Table(t) = item {
+        Some(t)
+    } else {
+        None
+    };
     let label = |t: Option<&Table>| t.map(|t| str_field(t, "action")).filter(|s| !s.is_empty());
     let mut list = Vec::new();
     if reason(item).is_some() {
         if let Some(run) = t.and_then(|t| function(t.raw_get::<LV>("fix"))) {
-            let mut act = MenuAction::label(json!({ "name": label(t).unwrap_or_else(|| "Fix".into()), "key": "enter" }));
+            let mut act = MenuAction::label(
+                json!({ "name": label(t).unwrap_or_else(|| "Fix".into()), "key": "enter" }),
+            );
             act.run = Some(run);
             act.keep_open = true;
             list.push(act);
@@ -209,7 +242,9 @@ fn menu(
         return list;
     }
     if let Some(run) = primary(lua, st, client, item, spec) {
-        let name = label(t).or_else(|| label(spec)).unwrap_or_else(|| "Open".into());
+        let name = label(t)
+            .or_else(|| label(spec))
+            .unwrap_or_else(|| "Open".into());
         let mut act = MenuAction::label(json!({ "name": name, "key": "enter" }));
         act.run = Some(run);
         act.keep_open = t.is_some_and(|t| bool_field(t, "keep_open") == Some(true));
@@ -229,7 +264,13 @@ pub(crate) struct ActionSnapshot {
     actions: Vec<MenuAction>,
 }
 
-pub fn open_actions(lua: &Lua, st: &State, client: Client, index: usize, gen: u64) -> Result<JV, String> {
+pub fn open_actions(
+    lua: &Lua,
+    st: &State,
+    client: Client,
+    index: usize,
+    gen: u64,
+) -> Result<JV, String> {
     if client != Client::Ui {
         return Err("actions are available in the launcher".into());
     }
@@ -247,7 +288,12 @@ pub fn open_actions(lua: &Lua, st: &State, client: Client, index: usize, gen: u6
     let id = st.next_id();
     let out = json!({ "id": id, "actions": actions.iter().map(MenuAction::describe).collect::<Vec<_>>() });
     st.action_snapshot.replace(Some(ActionSnapshot {
-        id, view: st.view_gen.get(), item, result, query: st.query_text.borrow().clone(), actions,
+        id,
+        view: st.view_gen.get(),
+        item,
+        result,
+        query: st.query_text.borrow().clone(),
+        actions,
     }));
     Ok(out)
 }
@@ -262,7 +308,8 @@ pub fn close_actions(st: &State, client: Client, id: u64) {
 pub fn activate_action(st: &State, client: Client, id: u64, path: &[usize]) -> Result<JV, String> {
     let (item, result, query, run, keep_open) = {
         let snapshot = st.action_snapshot.borrow();
-        let menu = snapshot.as_ref()
+        let menu = snapshot
+            .as_ref()
             .filter(|menu| client == Client::Ui && menu.id == id && menu.view == st.view_gen.get())
             .ok_or("actions changed")?;
         let mut list = &menu.actions;
@@ -277,7 +324,13 @@ pub fn activate_action(st: &State, client: Client, id: u64, path: &[usize]) -> R
         }
         let action = selected.ok_or("no such action")?;
         let run = action.run.clone().ok_or("no such action")?;
-        (menu.item.clone(), (action.info["drill"] != true).then(|| menu.result.clone()), menu.query.clone(), run, action.keep_open)
+        (
+            menu.item.clone(),
+            (action.info["drill"] != true).then(|| menu.result.clone()),
+            menu.query.clone(),
+            run,
+            action.keep_open,
+        )
     };
     execute(st, client, result.as_ref(), &item, run, keep_open, &query)
 }
@@ -379,7 +432,11 @@ pub fn activate(
     let spec = source_spec(lua, st, r.source);
     let query = st.query_text.borrow().clone();
     if key == "drill" {
-        let t = if let LV::Table(t) = &item { Some(t) } else { None };
+        let t = if let LV::Table(t) = &item {
+            Some(t)
+        } else {
+            None
+        };
         let (run, _) = drill_target(t, spec.as_ref()).ok_or("no drill action")?;
         return execute(st, client, None, &item, run, true, &query);
     }
@@ -443,7 +500,13 @@ fn run_action(st: &State, item: &LV, run: Function, input: Option<&str>) -> Resu
 }
 
 fn execute(
-    st: &State, client: Client, result: Option<&ResultRef>, item: &LV, run: Function, keep_open: bool, query: &str,
+    st: &State,
+    client: Client,
+    result: Option<&ResultRef>,
+    item: &LV,
+    run: Function,
+    keep_open: bool,
+    query: &str,
 ) -> Result<JV, String> {
     let before = st.view_gen.get();
     let input = result.and_then(|r| r.input.as_deref());
@@ -456,7 +519,11 @@ fn execute(
             .find(|s| s.uid == r.source)
             .is_some_and(|s| s.frecency);
         if tracked {
-            let query = if input.is_none() && st.opt_bool("search.learn", true) { query } else { "" };
+            let query = if input.is_none() && st.opt_bool("search.learn", true) {
+                query
+            } else {
+                ""
+            };
             st.frecency.borrow_mut().record(&r.id, query);
             st.schedule_flush();
         }

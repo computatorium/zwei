@@ -151,11 +151,18 @@ struct FlowSidebar: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            SearchField(text: $list.search, prompt: "Search")
-                .padding(.horizontal, 10)
-                .padding(.bottom, 8)
+            HStack(spacing: 6) {
+                SearchField(text: $list.search, prompt: "Search Workflows")
+                Menu { options } label: { Image(systemName: "line.3.horizontal.decrease") }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("View Options")
+                    .accessibilityLabel("View Options")
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { bar }
         .contextMenu(forSelectionType: String.self) { ids in
             if let p = ids.first { menu(p) } else { blank }
         } primaryAction: { ids in
@@ -172,34 +179,6 @@ struct FlowSidebar: View {
             list.editor?.duplicateFlow(p)
             return .handled
         }
-    }
-
-    private var bar: some View {
-        HStack(spacing: 8) {
-            Menu {
-                Button("New Workflow…", systemImage: "plus") { list.editor?.newFlow() }
-                Button("New from Template…", systemImage: "square.grid.2x2") { list.editor?.browseTemplates() }
-            } label: {
-                Image(systemName: "plus")
-            } primaryAction: {
-                list.editor?.newFlow()
-            }
-            .help("New Workflow")
-            .accessibilityLabel("New Workflow")
-            Spacer()
-            Menu {
-                options
-            } label: {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-            }
-            .help("View Options")
-            .accessibilityLabel("View Options")
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
     }
 
     @ViewBuilder private var options: some View {
@@ -281,7 +260,7 @@ struct SearchField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSSearchField {
         let f = NSSearchField()
         f.placeholderString = prompt
-        f.controlSize = .regular
+        f.controlSize = .large
         f.delegate = context.coordinator
         return f
     }

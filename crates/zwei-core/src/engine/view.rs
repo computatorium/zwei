@@ -65,7 +65,14 @@ pub fn push_view(lua: &Lua, st: &State, spec: Table) -> mlua::Result<u64> {
         s.raw_set("root", false)?;
         s.raw_set("frecency", false)?;
         for k in [
-            "actions", "run", "preview", "icon", "action", "debounce", "drill", "drill_title",
+            "actions",
+            "run",
+            "preview",
+            "icon",
+            "action",
+            "debounce",
+            "drill",
+            "drill_title",
         ] {
             s.raw_set(k, spec.raw_get::<LV>(k)?)?;
         }

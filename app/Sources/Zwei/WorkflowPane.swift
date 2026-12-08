@@ -1,7 +1,18 @@
 import AppKit
 
 final class WorkflowPane: NSObject, NSWindowDelegate {
-    enum Position: String, CaseIterable { case left, right, floating, hidden }
+    enum Position: String, CaseIterable {
+        case left, right, floating, hidden
+
+        var symbol: String {
+            switch self {
+            case .left: return "sidebar.left"
+            case .right: return "sidebar.right"
+            case .floating: return "macwindow.on.rectangle"
+            case .hidden: return "eye.slash"
+            }
+        }
+    }
     let title: String
     var moved: ((Position) -> Void)?
     private let name: String
@@ -46,6 +57,7 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
             let i = m.addItem(withTitle: label, action: #selector(choose(_:)), keyEquivalent: "")
             i.target = self
             i.representedObject = p.rawValue
+            i.image = NSImage(systemSymbolName: p.symbol, accessibilityDescription: nil)
             i.state = p == position ? .on : .off
         }
         return m
@@ -110,10 +122,11 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
             p.orderFront(nil)
         case .left, .right:
             let i = NSSplitViewItem(viewController: controller)
-            i.minimumThickness = 154
-            i.maximumThickness = 420
+            i.minimumThickness = 220
+            i.maximumThickness = 280
+            i.holdingPriority = .defaultHigh
             let saved = UserDefaults.standard.double(forKey: name + ".width")
-            i.preferredThicknessFraction = min(0.45, (saved > 0 ? saved : width) / max(480, split.splitView.bounds.width))
+            i.preferredThicknessFraction = min(0.3, (saved > 0 ? saved : width) / max(480, split.splitView.bounds.width))
             item = i
             let index = position == .left ? min(1, split.splitViewItems.count) : split.splitViewItems.count
             split.insertSplitViewItem(i, at: index)
@@ -167,9 +180,10 @@ private final class PaneHeader: NSView {
     init(_ title: String) {
         label = NSTextField(labelWithString: title)
         super.init(frame: .zero)
-        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
         options.isBordered = false
-        options.setAccessibilityLabel(title + " placement")
+        (options.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+        options.setAccessibilityLabel(title + " Position")
         addSubview(label)
         addSubview(options)
         toolTip = "Drag to float. Drop at an editor edge to dock."
@@ -177,15 +191,17 @@ private final class PaneHeader: NSView {
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
         super.layout()
-        label.frame = NSRect(x: 10, y: 7, width: max(0, bounds.width - 47), height: 17)
-        options.frame = NSRect(x: bounds.width - 35, y: 3, width: 29, height: 24)
+        label.frame = NSRect(x: 12, y: 7, width: max(0, bounds.width - 52), height: 17)
+        options.frame = NSRect(x: bounds.width - 36, y: 3, width: 28, height: 24)
     }
     func refresh() {
         guard let menu = pane?.menu else { return }
         let title = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        title.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
+        title.image = NSImage(systemSymbolName: pane?.position.symbol ?? "sidebar.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
         menu.insertItem(title, at: 0)
         options.menu = menu
+        options.toolTip = label.stringValue + " Position"
     }
     override func hitTest(_ p: NSPoint) -> NSView? {
         let hit = super.hitTest(p)

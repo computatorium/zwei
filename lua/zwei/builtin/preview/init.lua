@@ -89,6 +89,8 @@ return {
       for _, f in ipairs(files(either)) do pv.open(f) end
     end) },
     { "Preview: Open Documents", icon = ICON,
-      view = { title = "Preview Documents", icon = ICON, items = function() return K.items("preview", "documents") end } },
+      view = { title = "Preview Documents", icon = ICON, placeholder = "Search open documents",
+               items = function() return K.items("preview", "documents") end,
+               empty = { icon = "doc", title = "No Open Documents", subtitle = "Documents open in Preview appear here." } } },
   },
 }

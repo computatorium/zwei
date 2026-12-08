@@ -1,9 +1,5 @@
 import AppKit
 
-final class HUDPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-}
-
 enum Toast {
     private static var panel: HUDPanel?
     private static var hideWork: DispatchWorkItem?
@@ -11,13 +7,14 @@ enum Toast {
 
     static func show(_ text: String, icon: String = "", kind: String = "", secs: Double = 0) {
         let t = Theme.current
-        if Launcher.shared.visible && t.footer {
+        if Launcher.shared.showsFooter {
             Launcher.shared.footer.flash(text)
             return
         }
-        let p = panel ?? make()
+        let p = panel ?? .overlay(level: .statusBar, radius: 23)
         panel = p
-        let glass = p.contentView as! NSGlassEffectView
+        p.ignoresMouseEvents = true
+        p.restyle()
         let stack = NSStackView()
         stack.orientation = .horizontal
         stack.spacing = 10
@@ -25,47 +22,34 @@ enum Toast {
         let symbol = icon.isEmpty ? (kind == "error" ? "symbol:exclamationmark.circle.fill" : kind == "warn" ? "symbol:exclamationmark.triangle.fill" : "symbol:checkmark.circle.fill") : icon
         if let img = Icons.image(symbol, size: 20) {
             let v = NSImageView(image: img)
-            v.contentTintColor = kind == "error" ? .systemRed : kind == "warn" ? .systemOrange : .secondaryLabelColor
+            v.contentTintColor = kind == "error" ? .systemRed : kind == "warn" ? .systemOrange : t.dim
             stack.addArrangedSubview(v)
         }
         let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: t.toastSize, weight: .medium)
+        label.font = t.font(t.toastSize, .medium)
+        label.textColor = t.text
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
         stack.addArrangedSubview(label)
-        glass.contentView = stack
         let w = min(560, stack.fittingSize.width + 4)
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        let area = screen?.visibleFrame ?? .zero
+        let area = Theme.mouseScreen?.visibleFrame ?? .zero
         let y = t.toastPosition == "top" ? area.maxY - area.height * 0.12 - 46 : t.toastPosition == "center" ? area.midY - 23 : area.minY + area.height * 0.12
-        p.setFrame(NSRect(x: area.midX - w / 2, y: y, width: w, height: 46), display: true)
+        p.setFrame(NSRect(x: area.midX - w / 2, y: y, width: w, height: 46), display: false)
+        p.show(stack)
         seq += 1
         let n = seq
         let fresh = !p.isVisible || p.alphaValue < 1
         if fresh { p.alphaValue = 0 }
         p.orderFrontRegardless()
         let mid = CGPoint(x: w / 2, y: 23)
-        if fresh { Motion.present(p, glass.layer, anchor: mid) } else { Motion.fade(glass.layer) }
+        let layer = p.surface?.layer
+        if fresh { Motion.present(p, layer, anchor: mid) } else { Motion.fade(layer) }
         hideWork?.cancel()
         let work = DispatchWorkItem {
-            Motion.dismiss(p, glass.layer, anchor: mid) { if seq == n { p.orderOut(nil) } }
+            Motion.dismiss(p, layer, anchor: mid) { if seq == n { p.orderOut(nil) } }
         }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + (secs > 0 ? secs : t.toastSecs), execute: work)
-    }
-
-    private static func make() -> HUDPanel {
-        let p = HUDPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.level = .statusBar
-        p.ignoresMouseEvents = true
-        p.hasShadow = true
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        let glass = HoverGlass()
-        glass.cornerRadius = 23
-        p.contentView = glass
-        return p
     }
 }
 
@@ -76,8 +60,7 @@ enum LargeType {
 
     static func show(_ text: String) {
         Launcher.shared.hide()
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        let area = screen?.visibleFrame ?? .zero
+        let area = Theme.mouseScreen?.visibleFrame ?? .zero
         let maxW = area.width * 0.86
         let t = Theme.current
         var size: CGFloat = t.largeSize
@@ -85,33 +68,27 @@ enum LargeType {
         repeat {
             let para = NSMutableParagraphStyle()
             para.alignment = .center
-            attr = NSAttributedString(string: text, attributes: [.font: NSFont(name: t.largeFont, size: size) ?? NSFont.systemFont(ofSize: size, weight: .medium), .paragraphStyle: para,
-                                                                 .foregroundColor: NSColor.labelColor])
+            attr = NSAttributedString(string: text, attributes: [.font: NSFont(name: t.largeFont, size: size) ?? t.font(size, .medium), .paragraphStyle: para,
+                                                                 .foregroundColor: t.text])
             size -= 8
         } while size > 24 && attr.boundingRect(with: CGSize(width: maxW, height: 10_000), options: [.usesLineFragmentOrigin]).height > area.height * 0.7
         let bounds = attr.boundingRect(with: CGSize(width: maxW, height: 10_000), options: [.usesLineFragmentOrigin])
         let w = min(maxW, ceil(bounds.width)) + 80, h = ceil(bounds.height) + 64
-        let p = panel ?? HUDPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        let p = panel ?? .overlay(level: .screenSaver, radius: 36)
         panel = p
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.level = .screenSaver
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let glass = HoverGlass()
-        glass.cornerRadius = 36
+        p.restyle()
         let label = NSTextField(wrappingLabelWithString: "")
         label.attributedStringValue = attr
         label.isSelectable = true
-        let holder = NSView()
+        let holder = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
         label.frame = NSRect(x: 40, y: 32, width: w - 80, height: h - 64)
         holder.addSubview(label)
-        glass.contentView = holder
-        p.contentView = glass
-        p.setFrame(NSRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h), display: true)
+        p.setFrame(NSRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h), display: false)
+        p.show(holder)
         let fresh = !p.isVisible
         if fresh { p.alphaValue = Motion.on ? 0 : 1 }
         p.makeKeyAndOrderFront(nil)
-        if fresh { Motion.present(p, glass.layer, anchor: CGPoint(x: w / 2, y: h / 2)) } else { Fader.cancel(p); p.alphaValue = 1; p.ignoresMouseEvents = false }
+        if fresh { Motion.present(p, p.surface?.layer, anchor: CGPoint(x: w / 2, y: h / 2)) } else { Fader.cancel(p); p.alphaValue = 1; p.ignoresMouseEvents = false }
         NSApp.activate()
         shown += 1
         if t.largeSecs > 0 {

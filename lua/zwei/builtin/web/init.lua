@@ -64,10 +64,10 @@ local function query(text)
   local all = engines()
   local key, rest = text:match("^(%S+)%s+(.+)$")
   if key and all[key] then return { search_item(key, all[key], rest) } end
-  if url.is(text) then
-    local u = text:find("://", 1, true) and text or ("https://" .. text)
+  local exact, u = url.is(text), url.full(text, true)
+  if exact or u == "https://" .. text then
     local it = address("Open " .. text, u, "symbol:safari")
-    it.score = 40
+    it.score = exact and 40 or 1
     return { it }
   end
   return {}

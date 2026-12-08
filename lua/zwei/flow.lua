@@ -123,7 +123,7 @@ local FILTERS <const> = {
   trim = function(s) return zwei.str.trim(s) end, title = function(s) return zwei.str.title(s) end,
   slug = function(s) return zwei.str.slug(s) end, base64 = function(s) return zwei.str.b64(s) end,
   html = function(s) return zwei.str.html(s) end, json = function(s) return zwei.json.encode(s) end,
-  sh = function(s) return "'" .. s:gsub("'", "'\\''") .. "'" end,
+  sh = function(s) return zwei.str.shell(s) end,
   q = function(s) return string.format("%q", s) end,
   len = function(s) return tostring(utf8.len(s) or #s) end,
 }

@@ -749,12 +749,10 @@ M.slot("word", function(_, orig) return orig end, { max = 1 })
 M.slot("number", function(l)
   local n = number(l)
   if n then return n end
-  if l:find("[%d)][%s]*[-+*/^%%]") then
-    local calc = rawget(zwei, "calc") or package.loaded["zwei.calc"]
-    if calc and calc.eval then
-      local ok, v = pcall(calc.eval, l)
-      if ok then return type(v) == "table" and tonumber(v.value) or tonumber(v) end
-    end
+  if l:find("[%d)][%s]*[-+*/^%%]") and not l:find("[^%d%s.+%-*/^%%()]") then
+    local r = zwei.calc.eval(l)
+    local v = r and not r.unit and r.value
+    if type(v) == "number" and v == v and math.abs(v) < math.huge then return v end
   end
 end, { max = 4 })
 M.slot("duration", function(l) return duration(l, true) end, { max = 7, fmt = function(v) return zwei.time.fmt(v, "long") end })

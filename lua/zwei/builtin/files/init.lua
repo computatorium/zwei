@@ -15,6 +15,13 @@ local function opts()
   return { roots = roots, skip = o.skip, hidden = o.hidden, limit = o.index_limit, depth = o.depth }
 end
 
+local configured = false
+
+local function configure()
+  configured = true
+  N.index_config(opts())
+end
+
 local function open_search(text)
   zwei.push { title = "Files", icon = "symbol:doc", placeholder = "Search indexed files", text = text,
               source = "files", limit = zwei.opt.files.limit,
@@ -79,16 +86,19 @@ local function cold(text, limit, version)
   return zwei.worker(SCAN, request) or {}
 end
 
+-- A headless engine exits too soon to profit from an index, so it always searches cold.
 local function indexed(text, limit, ctx, deliver)
   local version = rules_version
+  local function fallback()
+    local entries = cold(text, limit, version)
+    if version == rules_version then deliver(entries) end
+  end
+  if zwei.headless then return fallback() end
+  if not configured then configure() end
   if N.index_status().entries == 0 then
     zwei.wait(0.045)
     if version ~= rules_version then return end
-    if N.index_status().entries == 0 then
-      local entries = cold(text, limit, version)
-      if version == rules_version then deliver(entries) end
-      return
-    end
+    if N.index_status().entries == 0 then return fallback() end
   end
   N.index_find(text, limit, false, deliver, ctx._client)
 end
@@ -241,7 +251,10 @@ return {
         local s = N.index_status()
         return s.scanning and "Indexing…" or (s.entries .. " files")
       end,
-      run = function() N.index_rebuild() zwei.toast("Rebuilding file index") end },
+      run = function()
+        if configured then N.index_rebuild() else configure() end
+        zwei.toast("Rebuilding file index")
+      end },
     { "Browse Folders", icon = "symbol:folder", keywords = { "recent folders", "locations", "finder", "favorites" },
       run = function() return B.locations_view() end },
     { "File Buffer", icon = "symbol:tray.full", keywords = { "files", "selection" }, when = function() return #F.buffer() > 0 end,
@@ -287,8 +300,10 @@ return {
   },
   setup = function()
     B.setup()
-    N.index_config(opts())
-    if not zwei.headless then watch() end
+    if not zwei.headless then
+      configure()
+      watch()
+    end
     zwei.timer.every(600, function()
       if dirty then
         dirty = false
@@ -299,7 +314,7 @@ return {
       if key == "files.roots" or key == "files.skip" or key == "files.hidden" or key == "files.index_limit"
         or key == "files.depth" then
         rules_version = rules_version + 1
-        N.index_config(opts())
+        if configured then configure() end
         watch()
       end
     end)

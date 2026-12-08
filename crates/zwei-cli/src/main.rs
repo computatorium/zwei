@@ -118,10 +118,13 @@ enum Cmd {
         /// Install even if already up to date
         #[arg(long)]
         force: bool,
+        /// Leave the reason for a failure where the app shows it
+        #[arg(long, hide = true)]
+        report: bool,
     },
     /// Remove Zwei and this command
     Uninstall {
-        /// Also delete settings, packages and data
+        /// Also move settings, packages and data to the Trash
         #[arg(long)]
         purge: bool,
         /// Do not ask for confirmation
@@ -244,12 +247,7 @@ impl Ctx {
     }
 
     fn request(&self, method: &str, args: JV) -> Result<Option<JV>, String> {
-        ipc::request(
-            &self.paths,
-            method,
-            args,
-            Some(Duration::from_secs(10)),
-        )
+        ipc::request(&self.paths, method, args, Some(Duration::from_secs(10)))
     }
 
     fn rpc(&mut self, method: &str, args: JV) -> Result<JV, String> {
@@ -296,6 +294,14 @@ impl Ctx {
     fn print(&self, v: &JV) {
         if self.json {
             println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+        }
+    }
+
+    fn assigned(&self, key: &str, out: &JV) {
+        if self.json {
+            self.print(out);
+        } else {
+            println!("{key} = {}", show(&out["value"]));
         }
     }
 }
@@ -373,19 +379,11 @@ fn config(ctx: &mut Ctx, cmd: ConfigCmd) -> Result<(), String> {
         ConfigCmd::Set { key, value } => {
             let v = serde_json::from_str::<JV>(&value).unwrap_or(JV::String(value));
             let out = ctx.rpc("config.set", json!({ "key": key, "value": v }))?;
-            if ctx.json {
-                ctx.print(&out);
-            } else {
-                println!("{} = {}", key, show(&out["value"]));
-            }
+            ctx.assigned(&key, &out);
         }
         ConfigCmd::Unset { key } => {
             let out = ctx.rpc("config.unset", json!({ "key": key }))?;
-            if ctx.json {
-                ctx.print(&out);
-            } else {
-                println!("{} = {}", key, show(&out["value"]));
-            }
+            ctx.assigned(&key, &out);
         }
         ConfigCmd::Edit => {
             let p = &ctx.paths;
@@ -437,7 +435,7 @@ fn config(ctx: &mut Ctx, cmd: ConfigCmd) -> Result<(), String> {
                 return Err(format!("`{key}` is not an on/off setting"));
             };
             let out = ctx.rpc("config.set", json!({ "key": key, "value": !b }))?;
-            println!("{} = {}", key, show(&out["value"]));
+            ctx.assigned(&key, &out);
         }
         ConfigCmd::Lua => {
             let out = ctx.rpc("config.render", JV::Null)?;
@@ -483,7 +481,11 @@ fn pkg(ctx: &mut Ctx, cmd: PkgCmd) -> Result<(), String> {
                         "on"
                     };
                     vec![
-                        show(p.get("install_name").filter(|n| n.is_string()).unwrap_or(&p["name"])),
+                        show(
+                            p.get("install_name")
+                                .filter(|n| n.is_string())
+                                .unwrap_or(&p["name"]),
+                        ),
                         state.to_string(),
                         if p["plugin"] == true {
                             "installed".into()
@@ -577,6 +579,50 @@ fn pkg(ctx: &mut Ctx, cmd: PkgCmd) -> Result<(), String> {
     Ok(())
 }
 
+/// `publisher.name-version`, as VS Code names an installed extension.
+fn vscode_dir() -> String {
+    let manifest = runtime::EDITORS
+        .iter()
+        .find(|(n, _)| *n == "vscode/package.json")
+        .and_then(|(_, s)| serde_json::from_str::<JV>(s).ok())
+        .unwrap_or_default();
+    let field = |k: &str| manifest[k].as_str().unwrap_or_default().to_string();
+    format!(
+        "{}.{}-{}",
+        field("publisher"),
+        field("name"),
+        field("version")
+    )
+}
+
+/// Other versions of the extension at `dest`, which VS Code would load beside it.
+fn older_versions(dest: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name().and_then(|n| n.to_str())) else {
+        return Vec::new();
+    };
+    let Some(stem) = name
+        .match_indices('-')
+        .find(|(i, _)| name[i + 1..].starts_with(|c: char| c.is_ascii_digit()))
+        .map(|(i, _)| &name[..i])
+    else {
+        return Vec::new();
+    };
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_str().unwrap_or_default();
+            n != name
+                && n.strip_prefix(stem)
+                    .and_then(|v| v.strip_prefix('-'))
+                    .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
 fn copy_tree(prefix: &str, dest: &std::path::Path, keep_existing: bool) -> Result<usize, String> {
     let mut n = 0;
     for (name, src) in runtime::EDITORS {
@@ -640,7 +686,7 @@ fn editor(ctx: &mut Ctx, cmd: EditorCmd) -> Result<(), String> {
             for e in list {
                 let tree = match e {
                     "nvim" => Some(mcp::nvim_pack(&home)),
-                    "vscode" => Some(home.join(".vscode/extensions/zwei.zwei-lua-0.1.0")),
+                    "vscode" => Some(home.join(".vscode/extensions").join(vscode_dir())),
                     "zed" => Some(ctx.paths.config.join(".zed")),
                     _ => None,
                 };
@@ -650,6 +696,18 @@ fn editor(ctx: &mut Ctx, cmd: EditorCmd) -> Result<(), String> {
                     } else {
                         let n = copy_tree(&format!("{e}/"), &dest, e == "zed")?;
                         println!("{e}: {n} files → {}", dest.display());
+                        if e == "vscode" {
+                            for old in older_versions(&dest) {
+                                let gone = if old.is_symlink() {
+                                    std::fs::remove_file(&old)
+                                } else {
+                                    std::fs::remove_dir_all(&old)
+                                };
+                                if gone.is_ok() {
+                                    println!("{e}: removed {}", old.display());
+                                }
+                            }
+                        }
                     }
                 }
                 for line in mcp::install(e, &home, dry_run)? {
@@ -721,12 +779,19 @@ pub(crate) fn cli_markdown() -> String {
             }
             let args: Vec<&clap::Arg> = s
                 .get_arguments()
-                .filter(|a| !a.is_hide_set() && !a.is_global_set() && !["help", "version"].contains(&a.get_id().as_str()))
+                .filter(|a| {
+                    !a.is_hide_set()
+                        && !a.is_global_set()
+                        && !["help", "version"].contains(&a.get_id().as_str())
+                })
                 .collect();
             let usage: Vec<String> = args
                 .iter()
                 .map(|a| {
-                    let v = a.get_value_names().and_then(|v| v.first()).map(|v| v.to_string())
+                    let v = a
+                        .get_value_names()
+                        .and_then(|v| v.first())
+                        .map(|v| v.to_string())
                         .unwrap_or_else(|| a.get_id().as_str().to_uppercase());
                     let many = matches!(a.get_num_args(), Some(r) if r.max_values() > 1);
                     let flag = !a.get_action().takes_values();
@@ -736,10 +801,16 @@ pub(crate) fn cli_markdown() -> String {
                         (None, Some(s)) => format!("-{s}"),
                         _ => format!("<{v}>{}", if many { "..." } else { "" }),
                     };
-                    if a.is_required_set() { body } else { format!("[{body}]") }
+                    if a.is_required_set() {
+                        body
+                    } else {
+                        format!("[{body}]")
+                    }
                 })
                 .collect();
-            out.push_str(&format!("```sh\n{name} {}\n```\n\n", usage.join(" ")).replace(" \n", "\n"));
+            out.push_str(
+                &format!("```sh\n{name} {}\n```\n\n", usage.join(" ")).replace(" \n", "\n"),
+            );
             for a in args {
                 let mut head = String::new();
                 if let Some(s) = a.get_short() {
@@ -758,11 +829,26 @@ pub(crate) fn cli_markdown() -> String {
                 if let Some(h) = a.get_help() {
                     line.push_str(&format!(" — {h}"));
                 }
-                let pv: Vec<String> = a.get_possible_values().iter().filter(|p| !p.is_hide_set()).map(|p| p.get_name().to_string()).collect();
+                let pv: Vec<String> = a
+                    .get_possible_values()
+                    .iter()
+                    .filter(|p| !p.is_hide_set())
+                    .map(|p| p.get_name().to_string())
+                    .collect();
                 if !pv.is_empty() && pv.len() <= 12 {
-                    line.push_str(&format!(" One of: {}.", pv.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ")));
+                    line.push_str(&format!(
+                        " One of: {}.",
+                        pv.iter()
+                            .map(|p| format!("`{p}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
                 }
-                let dv: Vec<String> = a.get_default_values().iter().map(|d| d.to_string_lossy().into_owned()).collect();
+                let dv: Vec<String> = a
+                    .get_default_values()
+                    .iter()
+                    .map(|d| d.to_string_lossy().into_owned())
+                    .collect();
                 if !dv.is_empty() && a.get_action().takes_values() {
                     line.push_str(&format!(" Default: `{}`.", dv.join(" ")));
                 }
@@ -843,13 +929,22 @@ fn help(ctx: &mut Ctx, topic: &str, print: bool) -> Result<(), String> {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|p| vec![show(&p["id"]), show(&p["title"]), p["summary"].as_str().unwrap_or("").to_string()])
+            .map(|p| {
+                vec![
+                    show(&p["id"]),
+                    show(&p["title"]),
+                    p["summary"].as_str().unwrap_or("").to_string(),
+                ]
+            })
             .collect();
         table(&rows);
         return Ok(());
     }
     let r = help_call(ctx, "help.resolve", json!({ "topic": topic }))?;
-    let page = r["page"].as_str().ok_or_else(|| format!("no help for `{topic}`"))?.to_string();
+    let page = r["page"]
+        .as_str()
+        .ok_or_else(|| format!("no help for `{topic}`"))?
+        .to_string();
     let text = if page == "cli" {
         cli_markdown()
     } else {
@@ -1055,23 +1150,11 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                                 println!("{}: {}", f.display(), p.as_str().unwrap_or_default());
                             }
                         }
-                        let g = zwei_core::flow::parse(&src);
-                        let nodes = g["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
-                        let wires = g["wires"].as_array().map(|a| a.len()).unwrap_or(0);
-                        let out = match zwei_core::flow::formatted(&g) {
-                            Ok(out) => out,
-                            Err(error) => {
-                                bad += 1;
-                                println!("{}: {error}", f.display());
-                                continue;
-                            }
-                        };
-                        if out != src {
+                        let (nodes, wires, problem) =
+                            zwei_core::flow::lint(&src, "`zwei flow fmt`");
+                        if let Some(p) = problem {
                             bad += 1;
-                            println!(
-                                "{}: needs formatting ({nodes} nodes, {wires} wires)",
-                                f.display()
-                            );
+                            println!("{}: {p}", f.display());
                         } else {
                             println!("{}: ok ({nodes} nodes, {wires} wires)", f.display());
                         }
@@ -1089,7 +1172,9 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                             if ctx.rpc("flow.busy", JV::Null)?.as_u64().unwrap_or(0) > 0 {
                                 return Err("Workflow is still running after 120 seconds".into());
                             }
-                            if let Some(error) = ctx.rpc("flow.run_error", json!({ "path": path }))?.as_str() {
+                            if let Some(error) =
+                                ctx.rpc("flow.run_error", json!({ "path": path }))?.as_str()
+                            {
                                 return Err(error.to_owned());
                             }
                             let r = ctx.rpc("flow.result", json!({ "path": path }))?;
@@ -1110,37 +1195,56 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                 return Err(String::new());
             }
         }
-        Cmd::Install { from_app, dir, no_launch } => {
+        Cmd::Install {
+            from_app,
+            dir,
+            no_launch,
+        } => {
             let out = if let Some(app) = &from_app {
                 install::install_local(&ctx.paths, app, dir, !no_launch)?
             } else {
                 let rel = install::latest(&ctx.paths)?;
-                if rel.source_url().is_none() {
-                    eprintln!("Installing Zwei {}…", rel.version);
-                }
-                install::install(&ctx.paths, &rel, dir, !no_launch)?
+                eprintln!("Installing Zwei {}…", rel.version);
+                install::install(&ctx.paths, &rel, dir, !no_launch, None)?
             };
             if ctx.json {
                 ctx.print(&out)
             } else {
-                println!("Zwei {} installed at {}", show(&out["version"]), show(&out["app"]));
+                println!(
+                    "Zwei {} installed at {}",
+                    show(&out["version"]),
+                    show(&out["app"])
+                );
                 if from_app.is_some() {
                     if let Some(cli) = out["cli"].as_str() {
-                        println!("To uninstall, run '{}' uninstall", cli.replace('\'', "'\"'\"'"));
+                        println!(
+                            "To uninstall, run '{}' uninstall",
+                            cli.replace('\'', "'\"'\"'")
+                        );
                     }
                 }
             }
         }
-        Cmd::Update { check, force } => {
+        Cmd::Update {
+            check,
+            force,
+            report,
+        } => {
             let rel = install::latest(&ctx.paths)?;
             let current = zwei_core::VERSION;
             let available = install::newer(&rel.version, current);
             if check {
-                let v = json!({ "current": current, "latest": rel.version, "available": available, "notes": rel.notes, "brew": install::via_brew(), "source_url": rel.source_url() });
+                let v = json!({ "current": current, "latest": rel.version, "available": available, "notes": rel.notes,
+                                "brew": install::via_brew(), "source_url": rel.source_url(), "unavailable": rel.unavailable() });
                 if ctx.json {
                     ctx.print(&v)
+                } else if let Some(why) = rel.unavailable().filter(|_| available) {
+                    println!("{why}")
                 } else if available && rel.source_url().is_some() {
-                    println!("Zwei {} is available to build from source (you have {current})", rel.version)
+                    println!(
+                        "Zwei {} is available to build from source (you have {current})",
+                        rel.version
+                    )
                 } else if available {
                     println!("Zwei {} is available (you have {current})", rel.version)
                 } else {
@@ -1152,11 +1256,9 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                 println!("Zwei {current} is up to date");
                 return Ok(());
             }
-            if rel.source_url().is_none() {
-                eprintln!("Updating Zwei {current} → {}…", rel.version);
-            }
+            eprintln!("Updating Zwei {current} → {}…", rel.version);
             let was = std::os::unix::net::UnixStream::connect(&ctx.paths.socket).is_ok();
-            let out = install::install(&ctx.paths, &rel, None, was)?;
+            let out = install::update(&ctx.paths, &rel, was, report)?;
             if ctx.json {
                 ctx.print(&out)
             } else {
@@ -1164,11 +1266,16 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
             }
         }
         Cmd::Uninstall { purge, yes } => {
+            if purge && !yes && !std::io::stdin().is_terminal() {
+                return Err(
+                    "Add --yes to move your settings and data to the Trash without asking.".into(),
+                );
+            }
             if !yes && std::io::stdin().is_terminal() {
                 eprint!(
                     "Remove Zwei{}? [y/N] ",
                     if purge {
-                        " and all of its settings and data"
+                        " and move its settings and data to the Trash"
                     } else {
                         ""
                     }
@@ -1247,7 +1354,11 @@ fn main() {
         json: cli.json,
         core: None,
     };
-    if let Err(e) = run(&mut ctx, cli.cmd) {
+    let res = run(&mut ctx, cli.cmd);
+    if let Some(core) = ctx.core.take() {
+        core.shutdown();
+    }
+    if let Err(e) = res {
         if !e.is_empty() {
             let _ = writeln!(std::io::stderr(), "zwei: {e}");
         }

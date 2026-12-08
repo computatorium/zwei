@@ -13,10 +13,10 @@ final class EmptyState: NSView {
         super.init(frame: frame)
         icon.symbolConfiguration = .init(pointSize: 40, weight: .light)
         icon.setAccessibilityElement(false)
-        title.font = .systemFont(ofSize: 17, weight: .semibold)
+        title.font = Theme.current.font(17, .semibold)
         title.alignment = .center
         title.lineBreakMode = .byTruncatingTail
-        sub.font = .systemFont(ofSize: 13)
+        sub.font = Theme.current.font(13)
         sub.alignment = .center
         sub.maximumNumberOfLines = 3
         sub.preferredMaxLayoutWidth = 340
@@ -57,6 +57,10 @@ final class EmptyState: NSView {
     }
 
     func tint(text: NSColor, dim: NSColor) {
+        let t = Theme.current
+        title.font = t.font(17, .semibold)
+        sub.font = t.font(13)
+        button.bezelStyle = t.material == "solid" ? .push : .glass
         title.textColor = text
         sub.textColor = dim
         icon.contentTintColor = dim

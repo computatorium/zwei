@@ -8,6 +8,16 @@ local function sh(argv)
 end
 local function osa(script) return sh { "osascript", "-e", script } end
 
+local bin
+---Path of the zwei command: the app's bundled helper, else PATH.
+function M.cli()
+  if bin then return bin end
+  local bundle = not zwei.headless and N.host("app.bundle", {})
+  local helper = bundle and (bundle .. "/Contents/Helpers/zwei")
+  bin = helper and N.fs_exists(helper) and helper or N.which("zwei")
+  return bin
+end
+
 function M.dark(on)
   if on == nil then
     return sh({ "defaults", "read", "-g", "AppleInterfaceStyle" }).stdout:find("Dark") ~= nil
@@ -109,7 +119,7 @@ function M.shutdown() return osa('tell application "System Events" to shut down'
 function M.emptytrash() return osa('tell application "Finder" to empty trash') end
 
 function M.admin(cmd, cb)
-  local script = string.format("do shell script %q with administrator privileges", cmd)
+  local script = "do shell script " .. zwei.str.applescript(cmd) .. " with administrator privileges"
   return zwei.proc.sh({ "osascript", "-e", script }, { timeout = 120 }, cb)
 end
 

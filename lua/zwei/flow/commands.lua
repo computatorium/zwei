@@ -45,14 +45,20 @@ function M.match(text)
   return N.workflow_match(names, max_words, text)
 end
 
-function M.run(name, args)
+function M.lookup(name, args)
   local ids, input
   if entries[name] then ids = {name} else ids, input = M.match(name) end
-  if #ids == 0 then return false, "no command named " .. name end
-  if #ids > 1 then return false, "Choose a workflow in the launcher: " .. name end
+  if #ids == 0 then return nil, "no command named " .. name end
+  if #ids > 1 then return nil, "Choose a workflow in the launcher: " .. name end
+  local e = entries[ids[1]]
   if args == nil then args = input or "" end
-  entries[ids[1]].emit(args)
-  return true
+  return e.item.title, function() e.emit(args) return true end
+end
+
+function M.run(name, args)
+  local title, run = M.lookup(name, args)
+  if not title then return false, run end
+  return run()
 end
 
 function M.start(cfg, emit, f, node)

@@ -168,7 +168,7 @@ end
 
 local open
 
-local function parent(dir) return dir == "/" and "/" or (path.dir(dir) == "" and "/" or path.dir(dir)) end
+local function parent(dir) return path.dir(dir) end
 
 local function up(dir)
   local p = parent(dir)

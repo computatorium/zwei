@@ -86,18 +86,89 @@ local function appop(op)
   end
 end
 
-local function calc()
-  local ok, c = pcall(function() return zwei.calc end)
-  return ok and type(c) == "table" and c.eval and c or nil
-end
-
-local function calc_plan(_, m)
-  return { calc = m.text }
-end
-
 local ENGINES <const> = { google = "https://www.google.com/search?q=", translate = "https://translate.google.com/?sl=auto&tl=" }
 
 local function cliptext() return zwei.clip.get() or "" end
+
+local W <const> = require "zwei.builtin.worldclock.zones"
+local HERE <const> = { here = true, ["local"] = true, ["my time"] = true, ["local time"] = true }
+local SPAN <const> = { days = 86400, day = 86400, weeks = 604800, week = 604800, hours = 3600, hour = 3600,
+                       minutes = 60, mins = 60, months = "month", month = "month" }
+
+local function num(x)
+  if x ~= x or math.abs(x) == math.huge then return "∞" end
+  if math.abs(x) < 1e15 and x == math.floor(x) then return string.format("%d", x) end
+  return (string.format("%.6f", x):gsub("0+$", ""):gsub("%.$", ""))
+end
+
+local function copied(_, m)
+  zwei.clip.set(m.plan.copy)
+  zwei.toast("Copied " .. m.plan.copy)
+end
+
+local function long(t) return os.date("%A, %B ", t) .. os.date("*t", t).day .. os.date(", %Y", t) end
+
+local function noon(t)
+  local x = os.date("*t", t)
+  x.hour, x.min, x.sec = 12, 0, 0
+  return os.time(x)
+end
+
+local function away(t)
+  local n = math.floor((noon(t) - noon(os.time())) / 86400 + 0.5)
+  if n == 0 then return "Today" end
+  if n == 1 then return "Tomorrow" end
+  if n == -1 then return "Yesterday" end
+  return n > 0 and ("In " .. n .. " days") or (-n .. " days ago")
+end
+
+local function plural(n, unit)
+  unit = unit:gsub("s$", ""):gsub("^min$", "minute")
+  return num(n) .. " " .. unit .. (n == 1 and "" or "s")
+end
+
+local function span(S)
+  local name = (S.unit or "days"):lower()
+  local u, d, now = SPAN[name], S.d, os.time()
+  local n
+  if u == "month" then
+    local a, b = os.date("*t", now), os.date("*t", d.t)
+    n = (b.year - a.year) * 12 + (b.month - a.month) + (b.day - a.day) / 30.44
+    n = math.floor(math.abs(n) * 10 + 0.5) / 10
+  elseif u >= 86400 then
+    n = math.abs(math.floor((noon(d.t) - noon(now)) / 86400 + 0.5)) * 86400 / u
+    n = math.floor(n * 10 + 0.5) / 10
+  else
+    local at = d.t
+    if not d.time then
+      local x = os.date("*t", at)
+      x.hour, x.min, x.sec = 0, 0, 0
+      at = os.time(x)
+    end
+    n = math.abs(at - now) / u
+    n = u == 60 and math.floor(n + 0.5) or math.floor(n * 10 + 0.5) / 10
+  end
+  return plural(n, name)
+end
+
+local function zone(place, loose)
+  local id = W.find(place, loose)[1]
+  return id and W.at(id) or nil
+end
+
+local function ahead(off)
+  if off == 0 then return "Same time as here" end
+  local h = math.abs(off) / 3600
+  local n = h % 1 == 0 and string.format("%d", h) or string.format("%.1f", h)
+  return n .. (h == 1 and " hour " or " hours ") .. (off > 0 and "ahead" or "behind")
+end
+
+local function day(from, to, at)
+  local a = os.date("!%Y%m%d", from.t + (W.offset(from.id, from.t) or 0))
+  local b = to and os.date("!%Y%m%d", to.t + (W.offset(to.id, to.t) or 0)) or os.date("%Y%m%d", at)
+  if a == b then return "" end
+  return b > a and " · next day" or " · previous day"
+end
 
 local intents = {
   { "{d:date}", id = "date", title = "{d}", icon = "symbol:calendar", score = -10, badge = "Date",
@@ -192,27 +263,63 @@ local intents = {
       zwei.open(m.plan.url .. zwei.url.encode(text))
     end },
 
-  { "[what is] {x:pct} of {y:number}", "[what is] {x:number} percent of {y:number}",
-    "[convert] {a:number} {u1:unit} (in|to|into|as) {u2:unit}", "[convert] {a:qty} (in|to|into|as) {u2:unit}",
-    "[what] time [is it] in {place}", "what time is it in {place}", "{t:time} {place} (in|to) {place2}",
-    "(days|weeks|hours|months) (until|till|to|before|since) {d:date}", "how (many|long) [days|weeks] (until|till|to|since) {d:date}",
-    "what day (is|was|will be|does) {d:date} [fall on]", "(sqrt|square root of|cube root of) {x:number}",
-    "(calculate|calc|compute|what is|whats) {expr:math}", "{expr:math}",
-    id = "calc", show = false, badge = "Calculator", icon = "symbol:equal.square",
-    title = function(_, m)
-      local c = calc()
-      if c then
-        local ok, v = pcall(c.eval, m.text)
-        if ok and v then return type(v) == "table" and (v.title or v.text or tostring(v.value)) or tostring(v) end
+  { "{unit:word} (until|till|to|before|since) {d:date}", "how (many|long) [{unit:word}] (until|till|to|before|since) {d:date}",
+    id = "until", score = 12, badge = "Date", icon = "symbol:calendar.badge.clock",
+    check = function(S, m)
+      if not SPAN[(S.unit or "days"):lower()] then return false end
+      if m.text:lower():find("since", 1, true) and S.d.t > os.time() and not m.text:find("%d%d%d%d") then
+        local x = os.date("*t", S.d.t)
+        x.year = x.year - 1
+        S.d = { t = os.time(x), time = S.d.time, label = nl.label { t = os.time(x), time = S.d.time } }
       end
-      return "Calculate “" .. m.text .. "”"
+      return true
     end,
-    act = calc_plan,
-    run = function(_, m)
-      local c = calc()
-      local v = c and c.eval(m.text)
-      if v then zwei.clip.set(type(v) == "table" and (v.text or tostring(v.value)) or tostring(v)) end
-    end },
+    title = function(S) return span(S) end,
+    subtitle = function(S) return (S.d.t >= os.time() and "Until " or "Since ") .. S.d.label end,
+    act = function(S) return { copy = span(S) } end, run = copied },
+  { "what [day|weekday] (is|was|will be|does) {d:date} [fall on]", "(which|what) (day|weekday) [of the week] (is|was) {d:date}",
+    id = "weekday", score = 12, badge = "Date", icon = "symbol:calendar",
+    title = function(S) return os.date("%A", S.d.t) end,
+    subtitle = function(S) return long(S.d.t) .. " · " .. away(S.d.t) end,
+    act = function(S) return { copy = os.date("%A", S.d.t) } end, run = copied },
+
+  { "[what] time [is it] (in|at) {place}", "what time is it (in|at) {place}", "(current|local) time (in|at) {place}",
+    "what is the time in {place}", "whats the time in {place}",
+    id = "clock", score = 12, badge = "World Clock", icon = "symbol:globe",
+    check = function(S) S.z = zone(S.place, true) return S.z ~= nil end,
+    title = function(S) return S.z.time .. " in " .. S.z.city end,
+    subtitle = function(S) return S.z.wday .. " · " .. ahead(S.z.offset) .. (S.z.abbr ~= "" and (" · " .. S.z.abbr) or "") end,
+    act = function(S) return { copy = S.z.time } end, run = copied },
+  { "{place} time", id = "clock_short", score = 6, badge = "World Clock", icon = "symbol:globe",
+    check = function(S) S.z = zone(S.place) return S.z ~= nil end,
+    title = function(S) return S.z.time .. " in " .. S.z.city end,
+    subtitle = function(S) return S.z.wday .. " · " .. ahead(S.z.offset) .. (S.z.abbr ~= "" and (" · " .. S.z.abbr) or "") end,
+    act = function(S) return { copy = S.z.time } end, run = copied },
+  { "{t:time} [in] {place} [time] (in|to|into) {place2} [time]", "{t:time} [in] {place} time",
+    id = "clock_convert", score = 14, badge = "World Clock", icon = "symbol:globe",
+    check = function(S)
+      local from = zone(S.place, true)
+      local to = S.place2 and zone(S.place2, true)
+      if not from or (S.place2 and not to and not HERE[S.place2:lower()]) then return false end
+      local at = W.wall(from.id, S.t.t)
+      S.from, S.at = W.at(from.id, at), at
+      S.to = to and W.at(to.id, at) or nil
+      return true
+    end,
+    title = function(S)
+      if not S.to then return os.date("%H:%M", S.at) .. " here" .. day(S.from, nil, S.at) end
+      return S.to.time .. " in " .. S.to.city .. day(S.from, S.to)
+    end,
+    subtitle = function(S) return S.from.time .. " in " .. S.from.city end,
+    act = function(S) return { copy = S.to and S.to.time or os.date("%H:%M", S.at) } end, run = copied },
+
+  { "[convert] {a:number} {u1:unit} (in|to|into|as) {u2:unit}", "[convert] {a:qty} (in|to|into|as) {u2:unit}",
+    "(calculate|calc|compute|what is|whats) {expr:math}", "{expr:math}",
+    "[what is] {x:pct} of {y:number}", "[what is] {x:number} percent of {y:number}",
+    "what (percent|percentage) of {y:number} is {x:number}", "{x:number} is what (percent|percentage) of {y:number}",
+    "{x:number} (as|in) [a] (percent|percentage) of {y:number}",
+    "(sqrt|square root [of]) {x:number}", "cube root [of] {x:number}",
+    id = "calc", show = false },
 }
 
 nl.slot("eventish", function(l, orig, w, i)
@@ -350,11 +457,14 @@ local function scheduled()
   for _, e in ipairs(nl.scheduled()) do
     items[#items + 1] = {
       title = e.text, subtitle = (e.label or "") .. " · " .. zwei.time.ago(e.t), icon = "symbol:clock.badge",
-      actions = { { "Cancel", key = "cmd+backspace", icon = "symbol:xmark", run = function() nl.cancel(e.id) zwei.refresh() end } },
-      run = function() nl.cancel(e.id) zwei.toast("Cancelled") end,
+      action = "Cancel", keep_open = true, run = function()
+        nl.cancel(e.id)
+        zwei.toast("Cancelled " .. e.text)
+        zwei.refresh()
+      end,
+      actions = { { "Run Now", key = "cmd+enter", icon = "symbol:play.fill", run = function() nl.run(e.text) end } },
     }
   end
-  if #items == 0 then items[1] = { title = "Nothing scheduled", subtitle = "Try “dark mode on at sunset”", disabled = "Nothing scheduled" } end
   return items
 end
 
@@ -377,7 +487,10 @@ return {
   },
   commands = {
     { "Scheduled Actions", icon = "symbol:clock.badge", keywords = { "later", "schedule", "timer" },
-      view = function() return { title = "Scheduled Actions", items = scheduled } end },
+      view = function()
+        return { title = "Scheduled Actions", icon = "symbol:clock.badge", placeholder = "Search scheduled actions", items = scheduled,
+                 empty = { icon = "clock.badge", title = "Nothing Scheduled", subtitle = "Type an action and a time, such as “dark mode on at sunset”." } }
+      end },
   },
   events = {
     ["pkg.change"] = function() corpus_ready = false end,

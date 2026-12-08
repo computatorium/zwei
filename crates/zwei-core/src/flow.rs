@@ -110,7 +110,13 @@ fn lex(src: &str) -> Vec<Tok> {
             let two = b.get(i..i + 2);
             i += if three == Some(b"...") {
                 3
-            } else if two.is_some_and(|v| [b"==", b"~=", b"<=", b">=", b"..", b"::", b"//", b"<<", b">>"].iter().any(|&op| op == v)) {
+            } else if two.is_some_and(|v| {
+                [
+                    b"==", b"~=", b"<=", b">=", b"..", b"::", b"//", b"<<", b">>",
+                ]
+                .iter()
+                .any(|&op| op == v)
+            }) {
                 2
             } else {
                 1
@@ -199,7 +205,9 @@ fn decode_string(raw: &str) -> Option<String> {
     let b = raw.as_bytes();
     if let Some(level) = long_level(b, 0) {
         let bracket = level + 2;
-        if raw.len() < 2 * bracket || !raw.ends_with(&format!("]{}]", "=".repeat(level))) { return None }
+        if raw.len() < 2 * bracket || !raw.ends_with(&format!("]{}]", "=".repeat(level))) {
+            return None;
+        }
         let body = &raw[bracket..raw.len() - bracket];
         return Some(body.strip_prefix('\n').unwrap_or(body).to_string());
     }
@@ -311,29 +319,71 @@ fn literal(src: &str, toks: &[Tok]) -> Option<JV> {
 pub(crate) fn comment_lines(src: &str) -> Vec<std::ops::Range<usize>> {
     let body = src.strip_prefix('\u{feff}').unwrap_or(src);
     let bom = src.len() - body.len();
-    lex(body).into_iter().filter(|t| t.kind == Tk::Comment && t.line_start).map(|t| {
-        let start = body[..t.start].rfind('\n').map_or(0, |i| i + 1);
-        let end = t.end + usize::from(body.as_bytes().get(t.end) == Some(&b'\n'));
-        bom + start..bom + end
-    }).collect()
+    lex(body)
+        .into_iter()
+        .filter(|t| t.kind == Tk::Comment && t.line_start)
+        .map(|t| {
+            let start = body[..t.start].rfind('\n').map_or(0, |i| i + 1);
+            let end = t.end + usize::from(body.as_bytes().get(t.end) == Some(&b'\n'));
+            bom + start..bom + end
+        })
+        .collect()
 }
 
 pub(crate) fn continues_rhs(tail: &str) -> bool {
     let tail = tail.trim_start();
-    if tail.is_empty() || tail.as_bytes()[0].is_ascii_alphabetic() &&
-        !tail.starts_with("and") && !tail.starts_with("or") { return false }
-    lex(tail).iter().find(|t| t.kind != Tk::Comment).is_some_and(|t| {
-        t.kind == Tk::Str || matches!(text(tail, t),
-            ".." | "+" | "-" | "*" | "/" | "//" | "%" | "^" | "&" | "|" | "~" | "<<" | ">>" |
-            "and" | "or" | "==" | "~=" | "<" | ">" | "<=" | ">=" | "." | "[" | ":" | "(" | "{")
-    })
+    if tail.is_empty()
+        || tail.as_bytes()[0].is_ascii_alphabetic()
+            && !tail.starts_with("and")
+            && !tail.starts_with("or")
+    {
+        return false;
+    }
+    lex(tail)
+        .iter()
+        .find(|t| t.kind != Tk::Comment)
+        .is_some_and(|t| {
+            t.kind == Tk::Str
+                || matches!(
+                    text(tail, t),
+                    ".." | "+"
+                        | "-"
+                        | "*"
+                        | "/"
+                        | "//"
+                        | "%"
+                        | "^"
+                        | "&"
+                        | "|"
+                        | "~"
+                        | "<<"
+                        | ">>"
+                        | "and"
+                        | "or"
+                        | "=="
+                        | "~="
+                        | "<"
+                        | ">"
+                        | "<="
+                        | ">="
+                        | "."
+                        | "["
+                        | ":"
+                        | "("
+                        | "{"
+                )
+        })
 }
 
 /// The editable value of a standalone literal assignment, excluding its trailing comment.
 pub(crate) fn literal_rhs(src: &str) -> Option<(std::ops::Range<usize>, JV)> {
     let mut toks = lex(src);
-    if toks.last().is_some_and(|t| t.kind == Tk::Comment) { toks.pop(); }
-    if toks.last().is_some_and(|t| text(src, t) == ";") { toks.pop(); }
+    if toks.last().is_some_and(|t| t.kind == Tk::Comment) {
+        toks.pop();
+    }
+    if toks.last().is_some_and(|t| text(src, t) == ";") {
+        toks.pop();
+    }
     let span = toks.first()?.start..toks.last()?.end;
     Some((span, literal(src, &toks)?))
 }
@@ -462,9 +512,13 @@ fn call_table<'a>(src: &str, toks: &'a [Tok]) -> Option<&'a [Tok]> {
             "}" | ")" | "]" => depth -= 1,
             _ => {}
         }
-        if depth <= 0 && i != last { return None; }
+        if depth <= 0 && i != last {
+            return None;
+        }
     }
-    if depth != 0 { return None; }
+    if depth != 0 {
+        return None;
+    }
     match (text(src, &toks[first]), text(src, &toks[last])) {
         ("{", "}") => Some(&toks[first + 1..last]),
         ("(", ")") => {
@@ -496,19 +550,38 @@ pub fn edit_meta(src: &str, key: &str, value: &JV) -> Result<String, String> {
         let body = &toks[a..b];
         let sig: Vec<&Tok> = body.iter().filter(|t| t.kind != Tk::Comment).collect();
         let mut names = sig.iter().map(|t| text(src, t));
-        let head = ["local", graph["var"].as_str().unwrap_or("f"), "=",
-                    graph["module"].as_str().unwrap_or("flow"), ".", "new"];
-        if !head.iter().all(|part| names.next() == Some(*part)) { continue; }
-        if patch.is_some() { return Err(err); }
+        let head = [
+            "local",
+            graph["var"].as_str().unwrap_or("f"),
+            "=",
+            graph["module"].as_str().unwrap_or("flow"),
+            ".",
+            "new",
+        ];
+        if !head.iter().all(|part| names.next() == Some(*part)) {
+            continue;
+        }
+        if patch.is_some() {
+            return Err(err);
+        }
         let args = sig.get(6).ok_or(&err)?;
-        let at = body.iter().position(|t| std::ptr::eq(t, *args)).ok_or(&err)?;
+        let at = body
+            .iter()
+            .position(|t| std::ptr::eq(t, *args))
+            .ok_or(&err)?;
         let inner = call_table(src, &body[at..]).ok_or(&err)?;
-        let open = sig.iter().skip(6).find(|t| text(src, t) == "{").ok_or(&err)?;
+        let open = sig
+            .iter()
+            .skip(6)
+            .find(|t| text(src, t) == "{")
+            .ok_or(&err)?;
         let mut target = None;
         for field in fields(src, inner) {
             let name = field.key.ok_or(&err)?;
             if name == key {
-                if target.is_some() || field.value.is_none() { return Err(err); }
+                if target.is_some() || field.value.is_none() {
+                    return Err(err);
+                }
                 target = field.span;
             }
         }
@@ -524,10 +597,14 @@ pub fn edit_meta(src: &str, key: &str, value: &JV) -> Result<String, String> {
 }
 
 fn layout_comment<'a>(src: &str, toks: &'a [Tok]) -> Option<&'a Tok> {
-    toks.iter().rev().take_while(|t| t.kind == Tk::Comment).find(|t| {
-        text(src, t).strip_prefix("--[[ zwei:layout")
-            .is_some_and(|tail| tail.starts_with(char::is_whitespace))
-    })
+    toks.iter()
+        .rev()
+        .take_while(|t| t.kind == Tk::Comment)
+        .find(|t| {
+            text(src, t)
+                .strip_prefix("--[[ zwei:layout")
+                .is_some_and(|tail| tail.starts_with(char::is_whitespace))
+        })
 }
 
 pub fn parse(src: &str) -> JV {
@@ -543,7 +620,11 @@ pub fn parse(src: &str) -> JV {
     let mut module_var = "flow".to_string();
     let mut pending: Vec<usize> = Vec::new();
     if let Some(t) = layout_comment(src, &toks) {
-        layout = text(src, t).trim_start_matches("--[[ zwei:layout").trim_end_matches("]]").trim().to_string();
+        layout = text(src, t)
+            .trim_start_matches("--[[ zwei:layout")
+            .trim_end_matches("]]")
+            .trim()
+            .to_string();
     }
     for (lead, s, e) in statements(src, &toks) {
         let body = &toks[s..e];
@@ -616,7 +697,9 @@ pub fn parse(src: &str) -> JV {
                     [id, "[", port, "]"] if part[2].kind == Tk::Str => {
                         if let Some(port) = decode_string(port) {
                             chain.push((id.to_string(), port))
-                        } else { ok = false; }
+                        } else {
+                            ok = false;
+                        }
                     }
                     _ => ok = false,
                 }
@@ -689,9 +772,7 @@ pub fn ident(s: &str) -> bool {
 
 fn value(out: &mut String, v: &JV, depth: usize) {
     match v {
-        JV::String(s)
-            if s.trim().contains('\n') && !s.contains("]]") && !s.ends_with(']') =>
-        {
+        JV::String(s) if s.trim().contains('\n') && !s.contains("]]") && !s.ends_with(']') => {
             out.push_str("[[\n");
             out.push_str(s);
             out.push_str("]]");
@@ -752,7 +833,9 @@ fn port(var: &str, p: &str) -> String {
 }
 
 fn render_body(g: &JV) -> Result<String, String> {
-    if !g.is_object() { return Err("Supply a workflow graph.".into()); }
+    if !g.is_object() {
+        return Err("Supply a workflow graph.".into());
+    }
     if g["computedMeta"] == true {
         return Err("This workflow uses computed settings. Edit its graph in Lua.".into());
     }
@@ -936,18 +1019,36 @@ fn render_layout(g: &JV) -> String {
         }
         layout.push(line);
     }
-    if layout.is_empty() { return String::new(); }
+    if layout.is_empty() {
+        return String::new();
+    }
     format!("--[[ zwei:layout\n{}\n]]", layout.join("\n"))
 }
 
-pub fn render(g: &JV) -> Result<String, String> { render_edit(g, None) }
+pub fn render(g: &JV) -> Result<String, String> {
+    render_edit(g, None)
+}
 
 pub fn formatted(g: &JV) -> Result<String, String> {
     let out = render(g)?;
     if render(&parse(&out))? != out {
-        return Err("Workflow does not round-trip through the formatter. Edit its Lua source.".into());
+        return Err(
+            "Workflow does not round-trip through the formatter. Edit its Lua source.".into(),
+        );
     }
     Ok(out)
+}
+
+/// Node and wire counts, and the file's problem if any; `fmt` names the formatter in the hint.
+pub fn lint(src: &str, fmt: &str) -> (usize, usize, Option<String>) {
+    let g = parse(src);
+    let count = |k: &str| g[k].as_array().map_or(0, |a| a.len());
+    let problem = match formatted(&g) {
+        Err(e) => Some(e),
+        Ok(out) if out != src => Some(format!("needs formatting; run {fmt}")),
+        Ok(_) => None,
+    };
+    (count("nodes"), count("wires"), problem)
 }
 
 pub fn render_edit(g: &JV, original: Option<&str>) -> Result<String, String> {
@@ -964,7 +1065,9 @@ pub fn render_edit(g: &JV, original: Option<&str>) -> Result<String, String> {
         }
     }
     if !layout.is_empty() {
-        if !out.ends_with('\n') { out.push('\n'); }
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
         out.push('\n');
         out.push_str(&layout);
         out.push('\n');
@@ -983,7 +1086,10 @@ mod tests {
         let mut graph = parse(&src);
         assert_eq!(graph["nodes"][0]["pos"], json!([2.0, 3.0]));
         graph["nodes"][0]["pos"] = json!([16, 24]);
-        assert_eq!(render_edit(&graph, Some(&src)).unwrap(), src.replace("a 2 3", "a 16 24"));
+        assert_eq!(
+            render_edit(&graph, Some(&src)).unwrap(),
+            src.replace("a 2 3", "a 16 24")
+        );
         assert!(render_edit(&graph, Some(body)).unwrap().starts_with(body));
     }
 
@@ -1030,7 +1136,11 @@ wire images.no none 0.60 520 200
 
     #[test]
     fn computed_constructors_never_render_as_enabled_workflows() {
-        for settings in ["(settings)", "({ disabled = true } or {})", "{ disabled = enabled() }"] {
+        for settings in [
+            "(settings)",
+            "({ disabled = true } or {})",
+            "{ disabled = enabled() }",
+        ] {
             let src = format!("local lib = require 'zwei.flow'\nlocal settings = {{disabled=true}}\nlocal job = lib.new{settings}\nreturn job");
             let g = parse(&src);
             assert_eq!(g["computedMeta"], true, "{src}");
@@ -1048,7 +1158,10 @@ job:wire(trigger, toast)
 return job"#;
         let g = parse(src);
         assert_eq!(g["computedMeta"], false);
-        assert_eq!(g["nodes"][0]["args"][1], json!({"key":"alias","value":"hi"}));
+        assert_eq!(
+            g["nodes"][0]["args"][1],
+            json!({"key":"alias","value":"hi"})
+        );
         assert_eq!(g["nodes"][1]["args"][0]["value"], "Hello from {input}");
         let out = render(&g).unwrap();
         assert!(out.contains("job:wire(trigger, toast)"));
@@ -1129,12 +1242,19 @@ return f
     fn round_trip_blocks() {
         let g = parse(BLOCKS);
         assert_eq!(g["nodes"].as_array().unwrap().len(), 13);
-        assert_eq!(g["nodes"][1]["args"][0]["value"][0], json!(["big", "num and num > 100"]));
+        assert_eq!(
+            g["nodes"][1]["args"][0]["value"][0],
+            json!(["big", "num and num > 100"])
+        );
         assert_eq!(g["nodes"][5]["args"][2]["value"]["X-Api-Key"], "{var.key}");
         assert_eq!(g["nodes"][6]["args"][0]["value"], "\n");
         assert_eq!(g["nodes"][8]["args"][1]["value"], json!([]));
         assert_eq!(g["nodes"][9]["args"][0]["code"], "zwei.kit.music.volume");
-        assert!(g["wires"].as_array().unwrap().iter().any(|w| w["port"] == "light mode"));
+        assert!(g["wires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["port"] == "light mode"));
         let out = render(&g).unwrap();
         assert!(out.contains("f:wire(start, size, each)\nf:wire(each, try, api, join)"));
         let again = parse(&out);

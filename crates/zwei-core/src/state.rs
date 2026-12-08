@@ -114,7 +114,10 @@ impl ChildPid {
     pub fn signal(&self, sig: i32) -> bool {
         let guard = self.0.lock().unwrap();
         // The worker retires the PID under this lock before reaping it.
-        guard.is_some_and(|pid| unsafe { libc::kill(pid as i32, sig) == 0 })
+        // Children lead their own process group, so this reaches what they started too.
+        guard.is_some_and(|pid| unsafe {
+            libc::kill(-(pid as i32), sig) == 0 || libc::kill(pid as i32, sig) == 0
+        })
     }
 
     pub fn wait(&self, child: &mut Child) -> std::io::Result<ExitStatus> {
@@ -122,7 +125,12 @@ impl ChildPid {
         loop {
             // Observe exit without reaping so cancellation stays available during the wait.
             let r = unsafe {
-                libc::waitid(libc::P_PID, child.id(), info.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT)
+                libc::waitid(
+                    libc::P_PID,
+                    child.id(),
+                    info.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOWAIT,
+                )
             };
             if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
                 break;
@@ -206,6 +214,12 @@ pub(crate) fn new_matcher() -> nucleo_matcher::Matcher {
     let mut config = nucleo_matcher::Config::DEFAULT;
     config.prefer_prefix = true;
     nucleo_matcher::Matcher::new(config)
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.index.stop();
+    }
 }
 
 impl State {
@@ -346,9 +360,16 @@ impl State {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let line = format!("{t} {level:<5} {msg}");
-        let rank = |l: &str| ["debug", "info", "warn", "error"].iter().position(|x| *x == l).unwrap_or(1);
+        let rank = |l: &str| {
+            ["debug", "info", "warn", "error"]
+                .iter()
+                .position(|x| *x == l)
+                .unwrap_or(1)
+        };
         let floor = self.options.try_borrow().map_or(0, |o| {
-            o.def("advanced.log_level").map_or(0, |_| rank(o.get("advanced.log_level").as_str().unwrap_or("debug")))
+            o.def("advanced.log_level").map_or(0, |_| {
+                rank(o.get("advanced.log_level").as_str().unwrap_or("debug"))
+            })
         });
         if rank(level) < floor {
             return;

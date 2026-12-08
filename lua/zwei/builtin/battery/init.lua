@@ -22,7 +22,7 @@ return {
     { "title", "time", choices = { "time", "percent", "none" }, title = "Show" },
   },
   bar = {
-    id = "battery", order = 30, default = false, on = { "power.change" },
+    id = "battery", order = 30, default = false, on = { "power.change" }, every = 60,
     state = function()
       B = zwei.bar.battery()
       if not B then return { hidden = true } end

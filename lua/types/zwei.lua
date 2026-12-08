@@ -291,9 +291,10 @@ function zwei.form(fields, opts) end
 ---@param opts {default: string?, placeholder: string?, secret: boolean?, verbatim: boolean?, title: string?, ok: string?, icon: zwei.Icon?}?
 ---@return string?
 function zwei.ask(prompt, opts) end
+---`default = "cancel"` lists Cancel first, so Return declines.
 ---@async
 ---@param text string
----@param opts {ok: string?, danger: boolean?}?
+---@param opts {ok: string?, danger: boolean?, default: "cancel"?}?
 ---@return boolean
 function zwei.confirm(text, opts) end
 ---@param text string
@@ -350,9 +351,24 @@ function zwei.on(event, fn) end
 ---@param event string
 function zwei.emit(event, ...) end
 
+---Checks `needs` such as `"cli:git"`, `"app:com.apple.Music"`, `"perm:accessibility"`, `{ any = {…} }`.
+---@class zwei.has
+---@overload fun(req: zwei.Needs): boolean, string?, table?
+zwei.has = {}
 ---@param req zwei.Needs
----@return boolean ok, string? reason, table? fix
-function zwei.has(req) end
+---@return boolean ok, string? reason, table? fix `{ title, fn }`
+function zwei.has.all(req) end
+---Why `x` is unavailable: its first unmet `needs`, else its own `disabled`; nil when available.
+---@param x {needs: zwei.Needs?, disabled: (string|boolean)?}
+---@return string? reason, table? fix
+function zwei.has.why(x) end
+---Add a requirement kind: `fn(value)` returns ok, reason, fix.
+---@param kind string
+---@param fn fun(value: string): boolean, string?, table?
+function zwei.has.define(kind, fn) end
+---Forget cached results, for one kind or all.
+---@param kind string?
+function zwei.has.reset(kind) end
 ---@param v any
 ---@param depth integer?
 ---@return string
@@ -382,6 +398,7 @@ function zwei.option.schema() end
 ---@return fun() off
 function zwei.option.watch(key, fn) end
 
+---Define a theme: full setting names as keys, plus an optional `title` shown in Settings.
 ---@param name string
 ---@param values table<string, any>
 function zwei.theme(name, values) end
@@ -438,6 +455,7 @@ function zwei.proc.sh(cmd, opts) end
 ---@param opts zwei.ProcessOptions?
 ---@return string? stdout, string? err
 function zwei.sh(cmd, opts) end
+---`detach` drops the pipes and keeps the command running through reloads and after Zwei quits; `kill` doesn't reach it.
 ---@param opts {cwd: string?, env: table?, on_out: fun(line: string)?, on_err: fun(line: string)?, on_exit: fun(code: integer)?, detach: boolean?}?
 ---@return {pid: integer, write: fun(self, s: string), kill: fun(self, sig: integer?)}
 function zwei.proc.spawn(cmd, opts) end
@@ -456,6 +474,13 @@ function zwei.fs.write(path, data, opts) end
 function zwei.fs.exists(path) end
 ---@return {size: integer, dir: boolean, link: boolean, mtime: integer}?
 function zwei.fs.stat(path) end
+---A path in the temp folder: `name`, or a fresh unique name.
+---@param name string?
+---@return string
+function zwei.fs.tmp(name) end
+---The type identifier for the path's extension, e.g. "com.adobe.pdf"; "public.data" when unknown (app only).
+---@return string?
+function zwei.fs.kind(path) end
 ---@return {name: string, path: string, dir: boolean}[] entries, string? err
 function zwei.fs.list(path, opts) end
 ---@return string[]
@@ -513,8 +538,18 @@ zwei.url = {}
 function zwei.url.encode(s) end
 function zwei.url.decode(s) end
 function zwei.url.build(base, query) end
+---True for `scheme://…` and bare domains such as `example.com/a`; file names like `setup.py` are not URLs.
+---@return boolean
+function zwei.url.is(s) end
+---`s` as a full URL: bare domains get `https://`, other schemes pass through; nil when not a URL.
+---@param loose boolean? also domains that look like file names, such as `docs.rs`
+---@return string?
+function zwei.url.full(s, loose) end
+---@return {scheme: string, host: string, path: string, query: table<string, string>}? host and path percent-decoded
 function zwei.url.parse(s) end
----@param route string handles `zwei://route?…`
+---Zwei asks the user before each `zwei://route` link reaches `fn`. `run` and `help` are reserved.
+---@param route string handles `zwei://route?…`, the host part case-insensitive
+---@param fn fun(query: table<string, string>, url: table)
 ---@return fun() unregister this handler
 function zwei.url.handle(route, fn) end
 
@@ -550,6 +585,10 @@ function zwei.str.unb64(s) end
 function zwei.str.html(s) end
 ---@return string
 function zwei.str.unhtml(s) end
+---@return string `s` as one single-quoted shell word
+function zwei.str.shell(s) end
+---@return string `s` as an AppleScript string literal
+function zwei.str.applescript(s) end
 ---@return string
 function zwei.str.hex(s) end
 ---@return string
@@ -620,17 +659,39 @@ function zwei.tbl.group(t, key) end
 zwei.time = {}
 ---@return number monotonic seconds
 function zwei.time.now() end
+---@return integer seconds since 1970
+function zwei.time.unix() end
 ---@return number? seconds from "1h30m", "25:00", 90
 function zwei.time.parse(v) end
 ---@param style "clock"|"short"|"long"?
 function zwei.time.fmt(secs, style) end
 function zwei.time.ago(unix) end
 ---Unix time from a number, "now", ISO 8601, `12/25/2026`, `Dec 25`, `tomorrow 9am`, `friday`, `in 2h`, `3 days ago`, `14:30`
+---@param hour integer? time of day for a bare date such as `today` or `2026-12-25` (0)
 ---@return integer?
-function zwei.time.date(v) end
+function zwei.time.date(v, hour) end
 ---Format a date: a strftime pattern or "iso"|"date"|"time"|"datetime"|"long"|"short"|"rfc"|"stamp"|"ago"|"unix"
 ---@return string
 function zwei.time.stamp(unix, fmt) end
+
+---@class zwei.CalcResult
+---@field value number the number shown, in `unit`
+---@field unit string? compact unit: "ft", "km/h", "EUR"
+---@field title string display text: "5.90551 feet", "1,024", "25%"
+---@field plain string copyable value: "5.90551"
+---@field short string value with its compact unit: "5.90551 ft"
+---@field subtitle string? the source or a counterpart: "1.8 meters"
+---@field kind string "number", "percent", "currency", or a unit kind such as "length" or "speed"
+
+---@class zwei.calc
+zwei.calc = {}
+---Evaluate calculator text as the launcher does: arithmetic, functions, percentages, units and conversions
+---(`1.8 m to ft`, `180 cm in ft and in`, `15% of 80`, `0xff + 1`, `255 in hex`). Currency uses stored rates only.
+---@param expr string
+---@param opts {places: integer?, group: boolean?, dec: "."|","?, money: boolean?}? override the calc settings
+---@return zwei.CalcResult? result
+---@return string? reason, such as "Can't convert kilograms to meters"
+function zwei.calc.eval(expr, opts) end
 
 ---@class zwei.clip
 zwei.clip = {}
@@ -640,6 +701,12 @@ function zwei.clip.set(value, opts) end
 function zwei.clip.paste(value) end
 function zwei.clip.files() end
 function zwei.clip.image() end
+---Pasteboard type identifiers on the clipboard now, such as `public.utf8-plain-text`.
+---@return string[]
+function zwei.clip.types() end
+---Changes whenever anything is copied; compare two readings to see a new copy.
+---@return integer
+function zwei.clip.count() end
 
 ---@class zwei.notify
 ---@overload fun(n: string|{title: string?, body: string?, subtitle: string?, sound: string?, actions: string[]?, click: fun(action: string?)?}): string
@@ -712,7 +779,7 @@ function zwei.win.front() end
 ---@field pinned boolean
 ---@field minimized boolean
 ---@field hidden boolean
----@field tab integer[]? window and tab index for browser tabs
+---@field tab integer[]? browser window index or native window ID, followed by the tab index
 
 ---@class zwei.SwitchState
 ---@field active boolean
@@ -815,8 +882,6 @@ function zwei.auto.tell(app, body, cb) end
 function zwei.auto.shortcut(name, input, cb) end
 ---@return string[]
 function zwei.auto.shortcuts() end
----@type {id: string, name: string, webkit: boolean?}[]
-zwei.auto.browsers = {}
 ---The front (or named) browser's current tab
 ---@async
 ---@return {url: string, title: string, app: string}?, string? err
@@ -828,6 +893,8 @@ zwei.kit = {}
 
 ---@class zwei.sys
 zwei.sys = {}
+---@return string? path of the zwei command: the app's bundled helper, else PATH
+function zwei.sys.cli() end
 function zwei.sys.dark(on) end
 function zwei.sys.battery() end
 function zwei.sys.lid() end

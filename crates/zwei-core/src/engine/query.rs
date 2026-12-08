@@ -62,64 +62,132 @@ fn lookup(map: &serde_json::Value, s: &super::Source, sources: &[super::Source])
         .filter(|n| n.is_finite())
 }
 
-fn exact_root_alias(lua: &Lua, st: &State, raw: &str, disabled: &[String], hidden: &[String]) -> bool {
+fn exact_root_alias(
+    lua: &Lua,
+    st: &State,
+    raw: &str,
+    disabled: &[String],
+    hidden: &[String],
+) -> bool {
     let alias = super::alias_key(raw);
-    let available = |s: &super::Source, sources: &[super::Source]| s.root && s.prefix.is_empty()
-        && !disabled.iter().chain(hidden).any(|name| named(name, s, sources));
+    let available = |s: &super::Source, sources: &[super::Source]| {
+        s.root
+            && s.prefix.is_empty()
+            && !disabled
+                .iter()
+                .chain(hidden)
+                .any(|name| named(name, s, sources))
+    };
     let configured = st.opt("launcher.aliases");
-    let target = configured.as_object().and_then(|map| map.iter()
-        .find(|(key, _)| super::alias_key(key) == alias)
-        .and_then(|(_, target)| target.as_str())).map(str::to_lowercase);
-    let hints = lua.globals().raw_get::<Table>("zwei")
+    let target = configured
+        .as_object()
+        .and_then(|map| {
+            map.iter()
+                .find(|(key, _)| super::alias_key(key) == alias)
+                .and_then(|(_, target)| target.as_str())
+        })
+        .map(str::to_lowercase);
+    let hints = lua
+        .globals()
+        .raw_get::<Table>("zwei")
         .and_then(|z| z.raw_get::<mlua::Function>("_alias_sources"))
         .and_then(|f| f.call::<Table>((alias.as_str(), target)));
     let pending: Vec<_> = {
         let sources = st.sources.borrow();
-        sources.iter().filter(|s| {
-            s.has_items && (s.loaded.is_none() || s.dirty) && available(s, &sources)
-                && (s.aliases.contains_key(alias.as_str()) ||
-                    hints.as_ref().ok().and_then(|h| h.raw_get::<bool>(s.name.as_str()).ok()) == Some(true))
-        }).map(|s| s.uid).collect()
+        sources
+            .iter()
+            .filter(|s| {
+                s.has_items
+                    && (s.loaded.is_none() || s.dirty)
+                    && available(s, &sources)
+                    && (s.aliases.contains_key(alias.as_str())
+                        || hints
+                            .as_ref()
+                            .ok()
+                            .and_then(|h| h.raw_get::<bool>(s.name.as_str()).ok())
+                            == Some(true))
+            })
+            .map(|s| s.uid)
+            .collect()
     };
-    for uid in pending { ensure_loaded(lua, st, uid, true); }
+    for uid in pending {
+        ensure_loaded(lua, st, uid, true);
+    }
     let sources = st.sources.borrow();
-    sources.iter().any(|s| available(s, &sources) && s.aliases.contains_key(alias.as_str()))
+    sources
+        .iter()
+        .any(|s| available(s, &sources) && s.aliases.contains_key(alias.as_str()))
 }
 
-fn exact_command(lua: &Lua, st: &State, text: &str, disabled: &[String], hidden: &[String]) -> bool {
-    let candidate = lua.globals().raw_get::<Table>("zwei")
+fn exact_command(
+    lua: &Lua,
+    st: &State,
+    text: &str,
+    disabled: &[String],
+    hidden: &[String],
+) -> bool {
+    let candidate = lua
+        .globals()
+        .raw_get::<Table>("zwei")
         .and_then(|z| z.raw_get::<Table>("_command_titles"))
         .and_then(|t| t.raw_get::<String>(text.trim().to_lowercase()));
     let Ok(name) = candidate else { return false };
     let uid = {
         let sources = st.sources.borrow();
-        let Some(s) = sources.iter().find(|s| s.name == name) else { return false };
-        if disabled.iter().chain(hidden).any(|n| named(n, s, &sources)) { return false }
+        let Some(s) = sources.iter().find(|s| s.name == name) else {
+            return false;
+        };
+        if disabled.iter().chain(hidden).any(|n| named(n, s, &sources)) {
+            return false;
+        }
         s.uid
     };
     ensure_loaded(lua, st, uid, false);
-    st.sources.borrow().iter().find(|s| s.uid == uid).is_some_and(|s|
-        s.items.iter().any(|it| match &it.title {
-            nucleo_matcher::Utf32String::Ascii(t) => t.eq_ignore_ascii_case(text.trim()),
-            _ => it.display.as_ref().is_some_and(|t| t.to_lowercase() == text.trim().to_lowercase()),
-        }))
+    st.sources
+        .borrow()
+        .iter()
+        .find(|s| s.uid == uid)
+        .is_some_and(|s| {
+            s.items.iter().any(|it| match &it.title {
+                nucleo_matcher::Utf32String::Ascii(t) => t.eq_ignore_ascii_case(text.trim()),
+                _ => it
+                    .display
+                    .as_ref()
+                    .is_some_and(|t| t.to_lowercase() == text.trim().to_lowercase()),
+            })
+        })
 }
 
 fn workflow_command(
-    lua: &Lua, st: &State, raw: &str, disabled: &[String], hidden: &[String],
+    lua: &Lua,
+    st: &State,
+    raw: &str,
+    disabled: &[String],
+    hidden: &[String],
 ) -> (Vec<String>, Option<String>) {
-    let matches = lua.globals().raw_get::<Table>("zwei")
+    let matches = lua
+        .globals()
+        .raw_get::<Table>("zwei")
         .and_then(|z| z.raw_get::<mlua::Function>("_workflow_commands"))
         .and_then(|f| f.call::<(Vec<String>, Option<String>)>(raw));
-    let Ok((mut commands, input)) = matches else { return Default::default() };
+    let Ok((mut commands, input)) = matches else {
+        return Default::default();
+    };
     {
         let sources = st.sources.borrow();
-        commands.retain(|id| sources.iter().any(|s| &s.name == id
-            && !disabled.iter().chain(hidden).any(|n| named(n, s, &sources))));
+        commands.retain(|id| {
+            sources.iter().any(|s| {
+                &s.name == id && !disabled.iter().chain(hidden).any(|n| named(n, s, &sources))
+            })
+        });
     }
-    if commands.is_empty() { return Default::default(); }
-    if input.is_some() && (exact_command(lua, st, raw, disabled, hidden)
-        || exact_root_alias(lua, st, raw, disabled, hidden)) {
+    if commands.is_empty() {
+        return Default::default();
+    }
+    if input.is_some()
+        && (exact_command(lua, st, raw, disabled, hidden)
+            || exact_root_alias(lua, st, raw, disabled, hidden))
+    {
         return (commands, None);
     }
     (commands, input)
@@ -130,14 +198,24 @@ pub fn alias_conflicts(lua: &Lua, st: &State, load: bool) -> serde_json::Value {
     let hidden = names(st, "search.hidden");
     let disabled = names(st, "search.disabled");
     let visible = |s: &super::Source, all: &[super::Source]| {
-        s.root && !hidden.iter().chain(&disabled).any(|name| named(name, s, all))
+        s.root
+            && !hidden
+                .iter()
+                .chain(&disabled)
+                .any(|name| named(name, s, all))
     };
     if load {
         let ids: Vec<_> = {
             let sources = st.sources.borrow();
-            sources.iter().filter(|s| s.has_items && visible(s, &sources)).map(|s| s.uid).collect()
+            sources
+                .iter()
+                .filter(|s| s.has_items && visible(s, &sources))
+                .map(|s| s.uid)
+                .collect()
         };
-        for uid in ids { ensure_loaded(lua, st, uid, true); }
+        for uid in ids {
+            ensure_loaded(lua, st, uid, true);
+        }
     }
     let sources = st.sources.borrow();
     let mut owners = BTreeMap::<&str, BTreeMap<&str, String>>::new();
@@ -147,8 +225,17 @@ pub fn alias_conflicts(lua: &Lua, st: &State, load: bool) -> serde_json::Value {
             for (alias, rows) in index {
                 for &i in rows {
                     let item = &items[i];
-                    let title = item.display.as_deref().map(String::from).unwrap_or_else(|| item.title.to_string());
-                    let owner = format!("{} · {} ({})", title, s.title, item.key.as_deref().unwrap_or(&title));
+                    let title = item
+                        .display
+                        .as_deref()
+                        .map(String::from)
+                        .unwrap_or_else(|| item.title.to_string());
+                    let owner = format!(
+                        "{} · {} ({})",
+                        title,
+                        s.title,
+                        item.key.as_deref().unwrap_or(&title)
+                    );
                     owners.entry(alias).or_default().insert(&item.id, owner);
                 }
             }
@@ -197,7 +284,8 @@ pub fn query(
     } else {
         None
     };
-    let limit = view_limit.or(limit)
+    let limit = view_limit
+        .or(limit)
         .unwrap_or_else(|| st.opt_num("launcher.max_results", 50.0) as usize)
         .clamp(1, 500);
 
@@ -215,11 +303,17 @@ pub fn query(
     );
     let (commands, input) = if rooted && raw.contains(char::is_whitespace) {
         workflow_command(lua, st, raw, &disabled, &hidden)
-    } else { Default::default() };
+    } else {
+        Default::default()
+    };
     let expanded = if rooted && commands.is_empty() {
-        expand(st, raw.trim_start()).filter(|_| !exact_command(lua, st, raw, &disabled, &hidden)
-            && !exact_root_alias(lua, st, raw, &disabled, &hidden))
-    } else { None };
+        expand(st, raw.trim_start()).filter(|_| {
+            !exact_command(lua, st, raw, &disabled, &hidden)
+                && !exact_root_alias(lua, st, raw, &disabled, &hidden)
+        })
+    } else {
+        None
+    };
     let mut text = expanded.as_deref().unwrap_or(raw.trim_start());
     let min_query = st.opt("search.min_query");
     let plan: Vec<(u64, Option<usize>, Option<usize>)> = {
@@ -230,7 +324,8 @@ pub fn query(
         let prefixed = sources
             .iter()
             .filter(|s| {
-                rooted && commands.is_empty()
+                rooted
+                    && commands.is_empty()
                     && !disabled(s)
                     && !s.prefix.is_empty()
                     && text.starts_with(s.prefix.as_str())
@@ -248,7 +343,11 @@ pub fn query(
         if input.is_some() {
             text = "";
             rooted = false;
-            sources.iter().filter(|s| commands.contains(&s.name)).map(pick).collect()
+            sources
+                .iter()
+                .filter(|s| commands.contains(&s.name))
+                .map(pick)
+                .collect()
         } else if let Some(s) = prefixed {
             text = text[s.prefix.len()..].trim_start();
             rooted = false;
@@ -328,11 +427,17 @@ pub fn query(
             'owners: for &i in &active {
                 let source = &sources[i];
                 let dyn_rows = &source.dynamic[slot];
-                for (index, items) in [(&source.aliases, &source.items), (&dyn_rows.aliases, &dyn_rows.items)] {
+                for (index, items) in [
+                    (&source.aliases, &source.items),
+                    (&dyn_rows.aliases, &dyn_rows.items),
+                ] {
                     if let Some(rows) = index.get(alias_query) {
                         for &row in rows {
                             let id = items[row].id.as_ref();
-                            if first_owner.is_some_and(|first| first != id) { conflict = true; break 'owners; }
+                            if first_owner.is_some_and(|first| first != id) {
+                                conflict = true;
+                                break 'owners;
+                            }
                             first_owner = Some(id);
                         }
                     }
@@ -430,8 +535,12 @@ pub fn query(
             if let (Some(p), true, false) = (&pattern, highlight, h.dynamic) {
                 p.indices(it, &mut matcher, &mut hl);
             }
-            let matched = if alias_query.is_empty() || it.disabled { None } else {
-                it.aliases.iter().find(|a| a.as_ref() == alias_query)
+            let matched = if alias_query.is_empty() || it.disabled {
+                None
+            } else {
+                it.aliases
+                    .iter()
+                    .find(|a| a.as_ref() == alias_query)
                     .or_else(|| it.aliases.iter().find(|a| a.starts_with(alias_query)))
             };
             rows.push(Row {
@@ -500,8 +609,11 @@ pub fn query(
                 json_str(out, v);
             }
         };
-        if let Some(input) = &input { put(&mut out, "subtitle", input); }
-        else { put(&mut out, "subtitle", &field("subtitle")); }
+        if let Some(input) = &input {
+            put(&mut out, "subtitle", input);
+        } else {
+            put(&mut out, "subtitle", &field("subtitle"));
+        }
         if t.is_some_and(|item| crate::conv::bool_field(item, "_plugin_symbol") == Some(true)) {
             out.push_str(",\"plugin_symbol\":true");
         }
@@ -652,9 +764,20 @@ mod tests {
         let (lua, st) = fixture();
         source(&lua, &st, "return {name='tools', items={{title='Project Notes', run=function() return false end}}}");
         for (learn, text) in [(false, "Project"), (true, "Notes")] {
-            st.options.borrow_mut().load_user(json!({"search": {"learn": learn}}), true);
+            st.options
+                .borrow_mut()
+                .load_user(json!({"search": {"learn": learn}}), true);
             let result = search(&lua, &st, Client::Ui, text, 1);
-            activate(&lua, &st, Client::Ui, 0, result["gen"].as_u64().unwrap(), &[], "").unwrap();
+            activate(
+                &lua,
+                &st,
+                Client::Ui,
+                0,
+                result["gen"].as_u64().unwrap(),
+                &[],
+                "",
+            )
+            .unwrap();
         }
         let history = st.frecency.borrow();
         assert_eq!(history.items.values().next().unwrap().n, 2);
@@ -719,11 +842,15 @@ mod tests {
     #[test]
     fn contextual_actions_capture_the_original_result_until_the_scope_changes() {
         let (lua, st) = fixture();
-        source(&lua, &st, r#"
+        source(
+            &lua,
+            &st,
+            r#"
             return {name = "actions", query = function(_, ctx)
                 deliver = ctx.set
             end}
-        "#);
+        "#,
+        );
         search(&lua, &st, Client::Ui, "alpha", 10);
         lua.load(r#"
             deliver({{
@@ -747,20 +874,36 @@ mod tests {
         assert_eq!(st.query_text.borrow().as_str(), "alpha");
         assert!(st.views.borrow().is_empty());
 
-        lua.load("deliver({{title='Alpha replaced'}})").exec().unwrap();
+        lua.load("deliver({{title='Alpha replaced'}})")
+            .exec()
+            .unwrap();
         assert!(activate(&lua, &st, Client::Ui, 0, gen, &[1, 1], "").is_err());
         assert!(crate::engine::activate_action(&st, Client::Remote, id, &[1, 1]).is_err());
-        assert_eq!(crate::engine::activate_action(&st, Client::Ui, id, &[1, 0]).unwrap()["toast"], "Unavailable");
-        assert_eq!(crate::engine::activate_action(&st, Client::Ui, id, &[1, 1]).unwrap()["hide"], false);
+        assert_eq!(
+            crate::engine::activate_action(&st, Client::Ui, id, &[1, 0]).unwrap()["toast"],
+            "Unavailable"
+        );
+        assert_eq!(
+            crate::engine::activate_action(&st, Client::Ui, id, &[1, 1]).unwrap()["hide"],
+            false
+        );
         assert_eq!(lua.globals().get::<String>("acted").unwrap(), "Alpha");
-        push_view(&lua, &st, lua.load("return {items={'Other view'}}").eval().unwrap()).unwrap();
+        push_view(
+            &lua,
+            &st,
+            lua.load("return {items={'Other view'}}").eval().unwrap(),
+        )
+        .unwrap();
         assert!(crate::engine::activate_action(&st, Client::Ui, id, &[1, 1]).is_err());
     }
 
     #[test]
     fn implicit_drill_dispatch_ignores_arbitrary_right_key_actions() {
         let (lua, st) = fixture();
-        source(&lua, &st, r#"return {name='commands', items={
+        source(
+            &lua,
+            &st,
+            r#"return {name='commands', items={
             {title='Drillable', drill=function() ran_drill = true end, actions={
                 {'Custom Right', key='right', run=function() ran_custom = true end},
                 {'Locked', disabled='Locked group', items={
@@ -770,25 +913,38 @@ mod tests {
             {title='Ordinary', actions={
                 {'Custom Right', key='right', run=function() ran_custom = true end}
             }},
-        }}"#);
+        }}"#,
+        );
         let results = search(&lua, &st, Client::Ui, "Drillable", 10);
         let gen = results["gen"].as_u64().unwrap();
         let actions = crate::engine::detail(&lua, &st, Client::Ui, 0, gen);
         assert!(actions["actions"][0]["drill"].is_null());
         assert!(actions["actions"][1]["children"][0]["drill"].is_null());
         assert_eq!(actions["actions"][2]["drill"], true);
-        assert_eq!(activate(&lua, &st, Client::Ui, 0, gen, &[1,0], "").unwrap()["toast"], "Locked group");
+        assert_eq!(
+            activate(&lua, &st, Client::Ui, 0, gen, &[1, 0], "").unwrap()["toast"],
+            "Locked group"
+        );
         activate(&lua, &st, Client::Ui, 0, gen, &[], "drill").unwrap();
         assert!(lua.globals().get::<bool>("ran_drill").unwrap());
-        assert!(lua.globals().get::<mlua::Value>("ran_custom").unwrap().is_nil());
+        assert!(lua
+            .globals()
+            .get::<mlua::Value>("ran_custom")
+            .unwrap()
+            .is_nil());
 
         let results = search(&lua, &st, Client::Ui, "Ordinary", 10);
         let gen = results["gen"].as_u64().unwrap();
         let menu = crate::engine::open_actions(&lua, &st, Client::Ui, 0, gen).unwrap();
         assert!(menu["actions"][0]["drill"].is_null());
         assert!(activate(&lua, &st, Client::Ui, 0, gen, &[], "drill").is_err());
-        assert!(lua.globals().get::<mlua::Value>("ran_custom").unwrap().is_nil());
-        crate::engine::activate_action(&st, Client::Ui, menu["id"].as_u64().unwrap(), &[0]).unwrap();
+        assert!(lua
+            .globals()
+            .get::<mlua::Value>("ran_custom")
+            .unwrap()
+            .is_nil());
+        crate::engine::activate_action(&st, Client::Ui, menu["id"].as_u64().unwrap(), &[0])
+            .unwrap();
         assert!(lua.globals().get::<bool>("ran_custom").unwrap());
     }
 
@@ -827,10 +983,13 @@ mod tests {
             titles(&search(&lua, &st, Client::Ui, "Project", 1)),
             ["Project"]
         );
-        st.options.borrow_mut().load_user(json!({
-            "search":{"reserve":{"secondary":1}, "order":["third","primary"]},
-            "launcher":{"empty":"all"}
-        }), true);
+        st.options.borrow_mut().load_user(
+            json!({
+                "search":{"reserve":{"secondary":1}, "order":["third","primary"]},
+                "launcher":{"empty":"all"}
+            }),
+            true,
+        );
         assert_eq!(
             titles(&search(&lua, &st, Client::Ui, "Project", 2)),
             ["Project list", "Project"]
@@ -851,18 +1010,32 @@ mod tests {
     #[test]
     fn alias_match_reports_only_distinct_enabled_owners() {
         let (lua, st) = fixture();
-        source(&lua, &st, r#"return {name='first', items={
+        source(
+            &lua,
+            &st,
+            r#"return {name='first', items={
             {id='alpha', title='Alpha', alias={' Build ', 'build'}},
             {id='inactive', title='Inactive', alias='build', disabled=true}
-        }}"#);
+        }}"#,
+        );
         assert_eq!(super::super::alias_key(" ReVIEW 	 TWIN  "), "review twin");
         let initial = search(&lua, &st, Client::Ui, "BUILD", 20);
         assert_eq!(initial["items"][0]["alias_match"], "exact");
         assert_eq!(initial["items"][0]["matched_alias"], "build");
-        assert!(super::alias_conflicts(&lua, &st, true).as_array().unwrap().is_empty());
-        assert_eq!(search(&lua, &st, Client::Ui, "bui", 20)["items"][0]["alias_match"], "prefix");
+        assert!(super::alias_conflicts(&lua, &st, true)
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            search(&lua, &st, Client::Ui, "bui", 20)["items"][0]["alias_match"],
+            "prefix"
+        );
 
-        source(&lua, &st, "return {name='second', items={{id='beta', title='Beta', alias='BUILD'}}}");
+        source(
+            &lua,
+            &st,
+            "return {name='second', items={{id='beta', title='Beta', alias='BUILD'}}}",
+        );
         let collision = super::alias_conflicts(&lua, &st, true);
         assert_eq!(collision[0]["alias"], "build");
         assert_eq!(collision[0]["owners"].as_array().unwrap().len(), 2);
@@ -871,33 +1044,59 @@ mod tests {
         st.sources.borrow_mut().retain(|s| s.name != "second");
         let remaining = search(&lua, &st, Client::Ui, "build", 1);
         assert_eq!(remaining["items"][0]["alias_match"], "exact");
-        assert!(super::alias_conflicts(&lua, &st, false).as_array().unwrap().is_empty());
+        assert!(super::alias_conflicts(&lua, &st, false)
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
     fn whole_alias_remains_at_root_when_its_first_word_is_a_keyword() {
         let (lua, st) = fixture();
-        source(&lua, &st, "return {name='commands', items={{title='Amber Relay', alias='Open Project'}}}");
-        source(&lua, &st, "return {name='files', prefix=string.char(39), items={{title='Project'}}}");
-        lua.load("zwei={_alias_sources=function() return {commands=true} end}; touched=false").exec().unwrap();
-        source(&lua, &st, "return {name='unrelated',items=function() touched=true; return {} end}");
-        st.options.borrow_mut().load_user(json!({"launcher":{"keywords":{"open":"'"}}}), true);
+        source(
+            &lua,
+            &st,
+            "return {name='commands', items={{title='Amber Relay', alias='Open Project'}}}",
+        );
+        source(
+            &lua,
+            &st,
+            "return {name='files', prefix=string.char(39), items={{title='Project'}}}",
+        );
+        lua.load("zwei={_alias_sources=function() return {commands=true} end}; touched=false")
+            .exec()
+            .unwrap();
+        source(
+            &lua,
+            &st,
+            "return {name='unrelated',items=function() touched=true; return {} end}",
+        );
+        st.options
+            .borrow_mut()
+            .load_user(json!({"launcher":{"keywords":{"open":"'"}}}), true);
         let _ = search(&lua, &st, Client::Ui, "open nowhere", 8);
         assert!(!lua.globals().get::<bool>("touched").unwrap());
-        assert_eq!(titles(&search(&lua, &st, Client::Ui, "open project", 8))[0], "Amber Relay");
+        assert_eq!(
+            titles(&search(&lua, &st, Client::Ui, "open project", 8))[0],
+            "Amber Relay"
+        );
     }
 
     #[test]
     fn alias_prefixes_rank_between_titles_and_incidental_keywords() {
         let (lua, st) = fixture();
-        source(&lua, &st, r#"return {name='commands', items={
+        source(
+            &lua,
+            &st,
+            r#"return {name='commands', items={
             {title='Project Packager', alias={'builds', 'packet'}},
             {title='Build', alias={'make'}},
             {title='Build Shortcut', alias={'build'}},
             {title='Other Tools', keywords={'build'}},
             {title='GitHub Issues', alias={'ticket lookup', 'gh'}},
             {title='Version Tools', alias={'git', 'hub'}},
-        }}"#);
+        }}"#,
+        );
         assert_eq!(
             titles(&search(&lua, &st, Client::Ui, "build", 10)),
             ["Build Shortcut", "Build", "Project Packager", "Other Tools"]
@@ -907,7 +1106,8 @@ mod tests {
             ["GitHub Issues"]
         );
         assert!(titles(&search(&lua, &st, Client::Ui, "git hub", 10))
-            .iter().all(|title| *title != "Version Tools"));
+            .iter()
+            .all(|title| *title != "Version Tools"));
     }
 
     #[test]
@@ -973,9 +1173,12 @@ mod tests {
         );
         source(&lua, &st, "return {name='whole',items={'Text'}}");
         assert_eq!(titles(&search(&lua, &st, Client::Ui, "Text", 3))[0], "Text");
-        st.options.borrow_mut().load_user(json!({
-            "search":{"weights":{"longer":"1e300","whole":"NaN"}}
-        }), true);
+        st.options.borrow_mut().load_user(
+            json!({
+                "search":{"weights":{"longer":"1e300","whole":"NaN"}}
+            }),
+            true,
+        );
         assert_eq!(titles(&search(&lua, &st, Client::Ui, "Text", 3))[0], "Text");
         st.options
             .borrow_mut()

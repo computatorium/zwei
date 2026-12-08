@@ -6,7 +6,7 @@ _G.zwei = zwei
 package.loaded.zwei = zwei
 
 local modules <const> = {}
-for name in ([[anim app audio auto bar clip designer dev drag files flow fs game gfx help http json key kit love media menu mouse nl notify
+for name in ([[anim app audio auto bar calc clip designer dev drag files flow fs game gfx help http json key kit love media menu mouse nl notify
   path power preview proc screen store str sys tbl time timer ui url win]]):gmatch("%a+") do
   modules[name] = true
 end

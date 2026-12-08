@@ -37,7 +37,7 @@ Settings › Packages groups each item with its owner. Media provides Now Playin
 | Caffeine | Yes | A cup while your Mac is kept awake. Click to turn it on or off |
 | Battery | No | Time left or percent. The menu shows health, cycle count and temperature |
 | World Clock | No | Times in other cities. Choose one to copy it |
-| System Monitor | No | A live CPU, memory or network graph |
+| System Monitor | No | A live CPU, memory or network graph, and the busiest processes |
 | Now Playing | No | The current track, scrolling. Hidden when nothing plays |
 | Timer & Stopwatch | No | Countdown timers and a stopwatch with laps |
 | Workflows Menu | No | Your workflows, favorites first, and running workflows |
@@ -54,7 +54,7 @@ Run **Caffeinate** (`caf`), **Caffeinate For…** or **Decaffeinate** (`decaf`).
 
 ### World Clock
 
-Set the cities in `worldclock.zones` as time zone names:
+Run **World Clock** to see your clocks. Type a city, country or abbreviation such as `pst` to find a clock, and press Return to add it. On one of your clocks, ⌘T puts it first, where the menu bar title shows it, and ⌘Delete removes it. In `init.lua`, set the clocks with time zone names:
 
 ```lua
 zwei.opt.worldclock.zones = { "America/Los_Angeles", "Europe/Berlin", "Asia/Singapore" }
@@ -64,7 +64,7 @@ zwei.opt.worldclock.zones = { "America/Los_Angeles", "Europe/Berlin", "Asia/Sing
 
 ### Timer & Stopwatch
 
-Run **Start Timer**, **Start Stopwatch** or **Cancel Timer**, or pick a preset from the menu. `countdown.sound` plays when a timer ends.
+Run **Start Timer**, **Start Stopwatch** or **Cancel Timer**, or pick a preset from the menu. `countdown.sound` plays when a timer ends. A running timer or stopwatch keeps going when Zwei reloads or restarts.
 
 ## Make your own
 

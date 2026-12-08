@@ -7,7 +7,7 @@ M.util = util
 local CATALOG <const> = [[
 Apple: finder music podcasts tv notes reminders calendar contacts mail messages facetime maps photos preview quicktime
   shortcuts settings system textedit books news weather stocks voicememos findmy home freeform passwords
-Browsers: safari chrome arc brave edge firefox orion
+Browsers: safari chrome arc brave edge vivaldi chromium opera operagx orion firefox zen librewolf waterfox floorp
 Editors: xcode vscode cursor zed sublime nova textmate idea phpstorm webstorm pycharm goland rubymine clion rider
   datagrip emacs nvim
 Terminals: terminal iterm ghostty warp
@@ -167,8 +167,8 @@ local function coerce(p, v, owner)
     return zwei.path.expand(tostring(v))
   elseif k == "url" then
     local s = zwei.str.trim(tostring(v))
-    if not s:find("^%a[%w+.-]*:") and s:find("^[%w-]+%.[%a]") then s = "https://" .. s end
-    return s
+    if s:find("^%-") then error(owner .. ": " .. p.name .. " must be a URL", 0) end
+    return zwei.url.full(s, true) or s
   elseif k == "date" then
     return util.date(v)
   elseif k == "duration" then
@@ -927,7 +927,7 @@ zwei.has.define("secret", function(key)
   end }
 end)
 
-function util.shq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+util.shq = zwei.str.shell
 
 util.TERMINALS = { "iterm", "ghostty", "terminal" }
 
@@ -938,57 +938,9 @@ function util.term(cmd, dir, app)
   error("no terminal app available", 0)
 end
 
-local function clock(s)
-  local h, m, ap = s:match("^(%d%d?):?(%d?%d?)%s*([ap]?)m?$")
-  if not h then return nil end
-  h, m = tonumber(h), tonumber(m) or 0
-  if ap == "p" and h < 12 then h = h + 12 end
-  if ap == "a" and h == 12 then h = 0 end
-  if h > 23 or m > 59 then return nil end
-  return h, m
-end
-
-local WEEK <const> = { sun = 1, mon = 2, tue = 3, wed = 4, thu = 5, fri = 6, sat = 7 }
-
 function util.date(v)
   if v == nil or v == "" then return nil end
-  if type(v) == "number" then return v end
-  local s = zwei.str.trim(tostring(v)):lower()
-  local now = os.time()
-  local t = os.date("*t", now)
-  local function at(day, h, m)
-    return os.time { year = day.year, month = day.month, day = day.day, hour = h or 9, min = m or 0, sec = 0 }
-  end
-  if s == "now" then return now end
-  local rel = s:match("^in%s+(.+)$") or s:match("^%+%s*(.+)$")
-  if rel then
-    local secs = zwei.time.parse((rel:gsub("%s+", "")))
-    if secs then return now + secs end
-  end
-  local y, mo, d, rest = s:match("^(%d%d%d%d)%-(%d%d?)%-(%d%d?)[t%s]?(.*)$")
-  if y then
-    local h, m = clock(rest)
-    if rest ~= "" and not h then error("can't read time " .. rest, 0) end
-    return at({ year = tonumber(y), month = tonumber(mo), day = tonumber(d) }, h, m)
-  end
-  local word, tail = s:match("^(%a+)%s*(.*)$")
-  local h, m = clock(tail or s)
-  if word then
-    local day
-    if word == "today" or word == "tonight" then day = t
-    elseif word == "tomorrow" then day = os.date("*t", now + 86400)
-    elseif WEEK[word:sub(1, 3)] then
-      local ahead = (WEEK[word:sub(1, 3)] - t.wday) % 7
-      day = os.date("*t", now + (ahead == 0 and 7 or ahead) * 86400)
-    end
-    if day and (tail == "" or h) then
-      if word == "tonight" and not h then h, m = 20, 0 end
-      return at(day, h, m)
-    end
-  elseif h then
-    return at(t, h, m)
-  end
-  error("can't read date " .. tostring(v), 0)
+  return zwei.time.date(v, 9) or error("can't read date " .. tostring(v), 0)
 end
 
 function util.iso(unix, time)

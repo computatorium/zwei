@@ -23,21 +23,21 @@ Choosing a hidden app shows it. Choosing an app whose windows are all minimized 
 | Key | What it does |
 | --- | --- |
 | Tab, ⇧Tab | Next, previous |
-| Arrow keys | Move; ↑ and ↓ move by row or open the selected app’s windows with ↓ in a single-row grid |
+| Arrow keys | Move by item or row. In a single-row grid, ↓ opens the selected item; ↑ from the top row goes back |
 | Page Up, Page Down | Move by five |
 | 1 to 9 | Switch to that item |
 | A letter | Jump to the next item whose name starts with it |
 | Return | Switch |
 | / | Search |
 | \` (backtick) | Show the selected app's windows, or cycle through them |
-| \\ | Show the browser's tabs |
+| \\ | Open the selected item: an app's windows, or a window's tabs |
 | Q | Quit the app (⌥Q force quits) |
 | H | Hide or show the app |
 | W | Close the window |
 | M | Minimize or restore the window |
 | F | Toggle full screen |
 | N | Switch to the app and make a new window (⌘N) |
-| Escape | Clear the search, leave a window or tab list, or close |
+| Escape | Clear the search, go back one level, or close |
 
 You can also click an item, hover to select, and scroll to step through items. When the switcher stays open, clicking outside closes it.
 
@@ -53,9 +53,13 @@ Press **/** while the switcher is open, then type. Zwei matches app names and, w
 
 While you search, the switcher stays open after you let go of ⌘.
 
-## Switch browser tabs
+## Windows and tabs
 
-Select Safari, Chrome, Brave, Edge, Vivaldi, Chromium, Opera or Arc and press **\\** to list its tabs. The first time, macOS asks whether Zwei may control the browser. Turn on **Browser Tabs as Rows** (`windows.switcher.tabs`) to list tabs as rows in grouped mode.
+Press **\\** (or ↓ in a single-row grid) to go one level deeper. An app with several windows opens its windows; a window, or an app with one window, opens that window's tabs. A small number on an item shows how many windows or tabs it holds. The top of the switcher shows where you are; Escape, ↑ from the top row, or a click on that line goes back one level. Let go of ⌘ to switch to the selected window or tab.
+
+Tabs come from Safari, Orion, Chrome, Brave, Edge, Vivaldi, Chromium, Opera, Opera GX and Arc. The first time, macOS asks whether Zwei may control the browser. In the previews layout, a window's front tab shows the live window; other tabs show their last capture. Turn on **Browser Tabs as List Rows** (`windows.switcher.tabs`) to also list every tab as rows in the list layout.
+
+Other apps with a native tab bar, such as Finder, Terminal, Ghostty, TextEdit and Preview, show their tabs through Accessibility access. If a window has no tab bar, nothing happens. A tab still opens if its title changes; if tabs are added, closed or moved before you switch, Zwei tells you it couldn't switch, so open the list again. Full-screen tab bars may be unavailable.
 
 ## Choose what's shown
 
@@ -74,7 +78,7 @@ Select Safari, Chrome, Brave, Edge, Vivaldi, Chromium, Opera or Arc and press **
 | `windows.switcher.size` | Icon size, 48 to 128 | 60 |
 | `windows.switcher.titles` | Show names | on |
 | `windows.switcher.badges` | Show Dock badges | off |
-| `windows.switcher.window_drill` | Down arrow shows the selected app’s windows in a single-row grid | on |
+| `windows.switcher.window_drill` | ↓ opens windows and tabs in a single-row grid | on |
 | `windows.switcher.sticky` | Stay open after you let go of ⌘ | off |
 
 **Blurred** softens window thumbnails and shows app names in place of window and tab titles. **Glass (Icons Only)** also shows app names and uses icon tiles without capturing windows. The title change applies across switcher layouts.
@@ -97,7 +101,7 @@ Some apps, such as remote desktop or virtual machine apps, need ⌘Tab themselve
 
 | Command | What it does |
 | --- | --- |
-| Switch Windows | Lists every window. ⌘W closes the selected window, ⌘M minimizes it |
+| Switch Windows | Lists every window. ⌘W closes the selected window, ⌘M minimizes it. Tab or → on a browser window lists its tabs |
 | Show App Switcher | Opens the switcher with search active |
 | Toggle App Switcher | Turns the switcher on or off |
 | Switcher List Layout, Switcher Grid Layout, Switcher Window Previews | Change the layout |

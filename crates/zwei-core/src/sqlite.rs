@@ -17,11 +17,22 @@ type stmt = c_void;
 
 #[link(name = "sqlite3")]
 extern "C" {
-    fn sqlite3_open_v2(f: *const c_char, db: *mut *mut sqlite3, flags: c_int, vfs: *const c_char) -> c_int;
+    fn sqlite3_open_v2(
+        f: *const c_char,
+        db: *mut *mut sqlite3,
+        flags: c_int,
+        vfs: *const c_char,
+    ) -> c_int;
     fn sqlite3_close_v2(db: *mut sqlite3) -> c_int;
     fn sqlite3_errmsg(db: *mut sqlite3) -> *const c_char;
     fn sqlite3_busy_timeout(db: *mut sqlite3, ms: c_int) -> c_int;
-    fn sqlite3_prepare_v2(db: *mut sqlite3, sql: *const c_char, n: c_int, st: *mut *mut stmt, tail: *mut *const c_char) -> c_int;
+    fn sqlite3_prepare_v2(
+        db: *mut sqlite3,
+        sql: *const c_char,
+        n: c_int,
+        st: *mut *mut stmt,
+        tail: *mut *const c_char,
+    ) -> c_int;
     fn sqlite3_finalize(st: *mut stmt) -> c_int;
     fn sqlite3_reset(st: *mut stmt) -> c_int;
     fn sqlite3_clear_bindings(st: *mut stmt) -> c_int;
@@ -114,29 +125,66 @@ fn errmsg(db: *mut sqlite3) -> String {
         return "SQLite did not create a connection".into();
     }
     // SAFETY: sqlite returns a valid C string for a live handle.
-    unsafe { CStr::from_ptr(sqlite3_errmsg(db)).to_string_lossy().into_owned() }
+    unsafe {
+        CStr::from_ptr(sqlite3_errmsg(db))
+            .to_string_lossy()
+            .into_owned()
+    }
 }
+
+/// This process's folder for database copies. Folders of exited processes go,
+/// and so does the shared folder older versions used.
+fn copies() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let tmp = std::env::temp_dir();
+        let _ = std::fs::remove_dir_all(tmp.join("zwei-db"));
+        for e in std::fs::read_dir(&tmp).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            let Some(pid) = name.to_str().and_then(|n| n.strip_prefix("zwei-db-")) else {
+                continue;
+            };
+            if pid.parse().is_ok_and(crate::paths::exited) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        let dir = tmp.join(format!("zwei-db-{}", std::process::id()));
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir);
+        dir
+    })
+}
+
+type Sigs = HashMap<PathBuf, Vec<(u64, u128)>>;
 
 /// Copies another app's database (with its WAL) to a temp folder, reusing the
 /// copy while the source files are unchanged.
 fn snapshot(src: &Path) -> Result<PathBuf, String> {
-    static SIGS: Mutex<Option<HashMap<PathBuf, Vec<(u64, u128)>>>> = Mutex::new(None);
+    static SIGS: Mutex<Option<Sigs>> = Mutex::new(None);
     let sig = |p: &Path| {
         std::fs::metadata(p).ok().map(|m| {
-            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
             (m.len(), t.map_or(0, |d| d.as_nanos()))
         })
     };
     let sidecar = |p: &Path, ext: &str| PathBuf::from(format!("{}{ext}", p.display()));
     let main = sig(src).ok_or_else(|| format!("no database at {}", src.display()))?;
     let now: Vec<(u64, u128)> = [main, sig(&sidecar(src, "-wal")).unwrap_or((0, 0))].into();
-    let dir = std::env::temp_dir().join("zwei-db");
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = copies();
     let mut h: u64 = 1469598103934665603;
     for b in src.to_string_lossy().bytes() {
         h = (h ^ b as u64).wrapping_mul(1099511628211);
     }
-    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let dst = dir.join(format!("{h:016x}-{name}"));
     let mut sigs = SIGS.lock().unwrap();
     let map = sigs.get_or_insert_with(HashMap::new);
@@ -155,7 +203,11 @@ fn snapshot(src: &Path) -> Result<PathBuf, String> {
 }
 
 fn open(path: &str, readonly: bool, copy: bool) -> Conn {
-    let mut c = Conn { db: std::ptr::null_mut(), err: None, cache: HashMap::new() };
+    let mut c = Conn {
+        db: std::ptr::null_mut(),
+        err: None,
+        cache: HashMap::new(),
+    };
     let mut file = PathBuf::from(path);
     if copy {
         match snapshot(&file) {
@@ -184,7 +236,15 @@ fn open(path: &str, readonly: bool, copy: bool) -> Conn {
     // SAFETY: live handle.
     unsafe { sqlite3_busy_timeout(c.db, 3000) };
     if copy || readonly {
-        let _ = run(&mut c, "pragma query_only = 1", &Params { list: vec![], named: HashMap::new() }, Mode::Exec);
+        let _ = run(
+            &mut c,
+            "pragma query_only = 1",
+            &Params {
+                list: vec![],
+                named: HashMap::new(),
+            },
+            Mode::Exec,
+        );
     }
     c
 }
@@ -204,7 +264,11 @@ fn bind(s: *mut stmt, p: &Params) -> Result<(), String> {
         for i in 1..=n {
             let name = sqlite3_bind_parameter_name(s, i);
             let v = if name.is_null() || *name == b'?' as c_char {
-                let digits = if name.is_null() { "" } else { CStr::from_ptr(name.add(1)).to_str().unwrap_or("") };
+                let digits = if name.is_null() {
+                    ""
+                } else {
+                    CStr::from_ptr(name.add(1)).to_str().unwrap_or("")
+                };
                 let idx = digits.parse::<usize>().map(|d| d - 1).unwrap_or_else(|_| {
                     pos += 1;
                     pos - 1
@@ -218,8 +282,12 @@ fn bind(s: *mut stmt, p: &Params) -> Result<(), String> {
                 Val::Null => sqlite3_bind_null(s, i),
                 Val::Int(x) => sqlite3_bind_int64(s, i, *x),
                 Val::Real(x) => sqlite3_bind_double(s, i, *x),
-                Val::Text(b) => sqlite3_bind_text(s, i, b.as_ptr().cast(), b.len() as c_int, TRANSIENT),
-                Val::Blob(b) => sqlite3_bind_blob(s, i, b.as_ptr().cast(), b.len() as c_int, TRANSIENT),
+                Val::Text(b) => {
+                    sqlite3_bind_text(s, i, b.as_ptr().cast(), b.len() as c_int, TRANSIENT)
+                }
+                Val::Blob(b) => {
+                    sqlite3_bind_blob(s, i, b.as_ptr().cast(), b.len() as c_int, TRANSIENT)
+                }
             };
             if rc != 0 {
                 return Err(format!("can't bind parameter {i}"));
@@ -239,8 +307,16 @@ fn column(s: *mut stmt, i: c_int) -> Val {
             t => {
                 let p = sqlite3_column_blob(s, i) as *const u8;
                 let n = sqlite3_column_bytes(s, i) as usize;
-                let b = if p.is_null() { vec![] } else { std::slice::from_raw_parts(p, n).to_vec() };
-                if t == 3 { Val::Text(b) } else { Val::Blob(b) }
+                let b = if p.is_null() {
+                    vec![]
+                } else {
+                    std::slice::from_raw_parts(p, n).to_vec()
+                };
+                if t == 3 {
+                    Val::Text(b)
+                } else {
+                    Val::Blob(b)
+                }
             }
         }
     }
@@ -267,7 +343,12 @@ fn run(c: &mut Conn, sql: &str, p: &Params, mode: Mode) -> Result<Out, String> {
                     if s.is_null() {
                         break;
                     }
-                    let whole = rest == csql.as_ptr() && (tail.is_null() || CStr::from_ptr(tail).to_bytes().iter().all(u8::is_ascii_whitespace));
+                    let whole = rest == csql.as_ptr()
+                        && (tail.is_null()
+                            || CStr::from_ptr(tail)
+                                .to_bytes()
+                                .iter()
+                                .all(u8::is_ascii_whitespace));
                     if whole && c.cache.len() < 64 {
                         c.cache.insert(sql.to_string(), s);
                     }
@@ -288,7 +369,13 @@ fn run(c: &mut Conn, sql: &str, p: &Params, mode: Mode) -> Result<Out, String> {
             }
             let n = sqlite3_column_count(s);
             if n > 0 && cols.is_empty() {
-                cols = (0..n).map(|i| CStr::from_ptr(sqlite3_column_name(s, i)).to_string_lossy().into_owned()).collect();
+                cols = (0..n)
+                    .map(|i| {
+                        CStr::from_ptr(sqlite3_column_name(s, i))
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect();
             }
             loop {
                 match sqlite3_step(s) {
@@ -315,7 +402,10 @@ fn run(c: &mut Conn, sql: &str, p: &Params, mode: Mode) -> Result<Out, String> {
             rest = tail;
         }
         if mode == Mode::Exec {
-            return Ok(Out::Exec(sqlite3_changes(c.db) as i64, sqlite3_last_insert_rowid(c.db)));
+            return Ok(Out::Exec(
+                sqlite3_changes(c.db) as i64,
+                sqlite3_last_insert_rowid(c.db),
+            ));
         }
     }
     Ok(Out::Rows(cols, rows))
@@ -333,10 +423,19 @@ fn val(v: LV) -> Val {
 }
 
 fn params(v: Option<Table>) -> Params {
-    let mut p = Params { list: vec![], named: HashMap::new() };
+    let mut p = Params {
+        list: vec![],
+        named: HashMap::new(),
+    };
     let Some(t) = v else { return p };
-    let n = t.raw_get::<Option<usize>>("n").ok().flatten().unwrap_or_else(|| t.raw_len());
-    p.list = (1..=n).map(|i| val(t.raw_get(i).unwrap_or(LV::Nil))).collect();
+    let n = t
+        .raw_get::<Option<usize>>("n")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| t.raw_len());
+    p.list = (1..=n)
+        .map(|i| val(t.raw_get(i).unwrap_or(LV::Nil)))
+        .collect();
     for (k, v) in t.pairs::<LV, LV>().flatten() {
         if let LV::String(k) = k {
             p.named.insert(k.to_string_lossy(), val(v));
@@ -367,7 +466,10 @@ fn deliver(lua: &Lua, r: Result<Out, String>) -> mlua::Result<(LV, LV)> {
             Ok((LV::Table(t), LV::Nil))
         }
         Out::Rows(cols, rows) => {
-            let keys = cols.iter().map(|c| lua.create_string(c)).collect::<mlua::Result<Vec<_>>>()?;
+            let keys = cols
+                .iter()
+                .map(|c| lua.create_string(c))
+                .collect::<mlua::Result<Vec<_>>>()?;
             let list = lua.create_table_with_capacity(rows.len(), 0)?;
             for (i, r) in rows.iter().enumerate() {
                 let row = lua.create_table_with_capacity(0, keys.len())?;
@@ -394,9 +496,17 @@ pub fn install(lua: &Lua, n: &Table) -> mlua::Result<()> {
     n.raw_set(
         "db_open",
         lua.create_function(|lua, (path, o): (String, Option<Table>)| {
-            let flag = |k: &str| o.as_ref().and_then(|o| o.raw_get::<Option<bool>>(k).ok().flatten()).unwrap_or(false);
+            let flag = |k: &str| {
+                o.as_ref()
+                    .and_then(|o| o.raw_get::<Option<bool>>(k).ok().flatten())
+                    .unwrap_or(false)
+            };
             let (copy, readonly) = (flag("copy"), flag("readonly"));
-            let path = if path == ":memory:" { path } else { crate::paths::expand(&path).to_string_lossy().into_owned() };
+            let path = if path == ":memory:" {
+                path
+            } else {
+                crate::paths::expand(&path).to_string_lossy().into_owned()
+            };
             let (tx, rx) = channel::<Job>();
             std::thread::Builder::new()
                 .name("zwei.db".into())
@@ -407,23 +517,27 @@ pub fn install(lua: &Lua, n: &Table) -> mlua::Result<()> {
                     }
                 })
                 .map_err(|e| mlua::Error::runtime(e.to_string()))?;
-            lua.create_userdata(Db { tx: Mutex::new(Some(tx)) })
+            lua.create_userdata(Db {
+                tx: Mutex::new(Some(tx)),
+            })
         })?,
     )?;
     n.raw_set(
         "db_run",
-        lua.create_function(|lua, (h, m, sql, p): (AnyUserData, String, String, Option<Table>)| {
-            let db = h.borrow::<Db>()?;
-            let (m, p) = (mode(&m), params(p));
-            let (tx, rx) = channel();
-            let r = db
-                .send(Box::new(move |c| {
-                    let _ = tx.send(run(c, &sql, &p, m));
-                }))
-                .and_then(|_| rx.recv().map_err(|_| "database closed".to_string()))
-                .and_then(|r| r);
-            deliver(lua, r)
-        })?,
+        lua.create_function(
+            |lua, (h, m, sql, p): (AnyUserData, String, String, Option<Table>)| {
+                let db = h.borrow::<Db>()?;
+                let (m, p) = (mode(&m), params(p));
+                let (tx, rx) = channel();
+                let r = db
+                    .send(Box::new(move |c| {
+                        let _ = tx.send(run(c, &sql, &p, m));
+                    }))
+                    .and_then(|_| rx.recv().map_err(|_| "database closed".to_string()))
+                    .and_then(|r| r);
+                deliver(lua, r)
+            },
+        )?,
     )?;
     n.raw_set(
         "db_close",

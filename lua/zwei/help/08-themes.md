@@ -19,10 +19,12 @@ Zwei comes with these themes:
 
 | Kind | Themes |
 | --- | --- |
-| Glass | `glass` (the default), `clear`, `tinted`, `frost`, `aqua`, `spotlight`, `mono` |
-| Solid | `graphite`, `paper`, `ink` |
-| Editor palettes | `catppuccin_latte`, `catppuccin_frappe`, `catppuccin_macchiato`, `catppuccin_mocha`, `nord`, `dracula`, `solarized_light`, `solarized_dark`, `gruvbox_light`, `gruvbox_dark`, `tokyo_night`, `rose_pine`, `rose_pine_dawn`, `one_dark`, `github_light`, `github_dark`, `everforest`, `kanagawa` |
-| Classic | `rofi`, `dmenu` (a single monospaced bar) |
+| Glass and blur | `glass` (the default), `clear`, `tinted`, `frost`, `aqua`, `spotlight`, `mono`, `aurora` (violet clear glass), `popover` (a small menu at the pointer), `hud` (a dense dark blur), `zen` (text only, centered) |
+| Solid | `graphite`, `paper`, `ink`, `newsprint` (serif, inverted selection), `phosphor` (green terminal), `high_contrast` |
+| Editor palettes | `catppuccin_latte`, `catppuccin_frappe`, `catppuccin_macchiato`, `catppuccin_mocha`, `nord`, `dracula`, `solarized_light`, `solarized_dark`, `gruvbox_light`, `gruvbox_dark`, `tokyo_day`, `tokyo_night`, `rose_pine_dawn`, `rose_pine`, `one_light`, `one_dark`, `github_light`, `github_dark`, `everforest_light`, `everforest`, `kanagawa_lotus`, `kanagawa` |
+| Classic | `rofi` (a centered list), `dmenu` (a bar across the top of the screen) |
+
+Glass themes follow the macOS appearance unless they set a scheme. Editor palettes are solid, so their colors look as they do in the editor.
 
 A setting you change yourself always wins over the theme. To go back to the theme's value, right-click the setting and choose **Reset to Default**.
 
@@ -35,12 +37,13 @@ In Settings › Appearance › **Theme**:
 | `appearance.scheme` | `auto` (follow macOS), `light`, `dark` |
 | `appearance.material` | `glass`, `clear`, `blur`, `solid` |
 | `appearance.opacity` | Background opacity, 0 to 1 |
-| `appearance.accent`, `appearance.tint`, `appearance.background` | Colors such as `#3a72c4` |
+| `appearance.accent`, `appearance.tint`, `appearance.background` | Colors |
 | `appearance.text`, `appearance.text_secondary`, `appearance.separator` | Colors |
-| `appearance.selection` | `subtle`, `accent`, `outline` |
-| `appearance.selection_text` | Color of the selected row's text |
+| `appearance.selection` | `subtle` (a light fill), `accent` (a solid fill), `outline` |
+| `appearance.selection_color` | The fill for `accent` and the outline for `outline`; the accent color if empty |
+| `appearance.selection_text` | Text on an `accent` selection; black or white, whichever reads better, if empty |
 
-Leave a color empty to use the system color.
+Colors are hex: `#3a72c4`, `#37c`, or with opacity `#3a72c480` or `#37c8`. Settings offers opacity for the accent, tint, background, separator and selection colors. Leave a color empty to use the system color. With **Increase Contrast** turned on in System Settings › Accessibility › Display, secondary text and separators move closer to the text color.
 
 ## Size and position
 
@@ -48,15 +51,17 @@ In Settings › Appearance › **Window**:
 
 | Setting | Default | Values |
 | --- | --- | --- |
-| `appearance.layout` | `list` | `list`, or `bar` for a single line |
-| `appearance.width` | 720 | 420 to 1400 points |
-| `appearance.max_rows` | 9 | 3 to 30 |
+| `appearance.layout` | `list` | `list`, or `bar` for one line with the results side by side |
+| `appearance.width` | 640 | 420 to 1400 points |
+| `appearance.max_rows` | 8 | 3 to 30 |
 | `appearance.corner_radius` | 26 | 0 to 40 |
-| `appearance.padding` | 20 | 6 to 48 |
+| `appearance.padding` | 16 | 6 to 48 |
 | `appearance.shadow` | on | |
-| `appearance.position` | `top` | `top`, `center`, `mouse` |
+| `appearance.position` | `top` | `top`, `center` (the whole list centered), `mouse` |
 | `appearance.top` | 0.22 | Distance from the top of the screen, as a fraction |
 | `appearance.screen` | `mouse` | `mouse`, `active`, `primary`, `second`, `third` |
+
+A bar shows results as soon as it opens. With `appearance.position` set to `top` and `appearance.top` to 0, it spans the whole width of the screen, as dmenu does.
 
 ## Results
 
@@ -82,7 +87,7 @@ In Settings › Appearance › **Motion**:
 - `appearance.animate_results` animates rows as results change.
 - `appearance.glide` slides the selection from row to row.
 
-**Overlays** sets how long notices (toasts) stay, where they appear and their text size, and the font, size and timeout of Large Type.
+**Overlays** sets how long notices (toasts) stay, where they appear and their text size, and the font, size and timeout of Large Type. Toasts, Large Type, progress, the switcher and the launcher all use the theme's material, colors, font and shadow. When the launcher's footer is hidden, notices appear as toasts and problems show in the search field.
 
 ## Make your own theme
 
@@ -100,4 +105,4 @@ zwei.theme("harbor", {
 })
 ```
 
-Reload, and `harbor` appears in the theme list with the others. Any setting can be part of a theme, not only colors.
+Reload, and `harbor` appears in the theme list with the others. Any setting can be part of a theme, not only colors. Add `title = "Harbor"` to choose the name Settings shows.

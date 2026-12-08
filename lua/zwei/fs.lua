@@ -33,13 +33,13 @@ end
 function M.choose(o)
   o = o or {}
   local s = { "choose", o.folder and "folder" or "file" }
-  if o.prompt then s[#s + 1] = string.format("with prompt %q", o.prompt) end
+  if o.prompt then s[#s + 1] = "with prompt " .. zwei.str.applescript(o.prompt) end
   if not o.folder and o.types and #o.types > 0 then
     local t = {}
-    for i, x in ipairs(o.types) do t[i] = string.format("%q", x) end
+    for i, x in ipairs(o.types) do t[i] = zwei.str.applescript(x) end
     s[#s + 1] = "of type {" .. table.concat(t, ", ") .. "}"
   end
-  if o.at then s[#s + 1] = string.format("default location POSIX file %q", N.expand(o.at)) end
+  if o.at then s[#s + 1] = "default location POSIX file " .. zwei.str.applescript(N.expand(o.at)) end
   if o.multiple then s[#s + 1] = "with multiple selections allowed" end
   local script = "set r to " .. table.concat(s, " ") .. [[
 

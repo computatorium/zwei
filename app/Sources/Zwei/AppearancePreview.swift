@@ -53,12 +53,9 @@ enum Looks {
     }
 
     static func title(_ name: String) -> String {
-        let known = [
-            "glass": "Liquid Glass", "clear": "Clear Glass", "tinted": "Tinted Glass", "catppuccin_frappe": "Catppuccin Frappé",
-            "rose_pine": "Rosé Pine", "rose_pine_dawn": "Rosé Pine Dawn", "github_light": "GitHub Light",
-            "github_dark": "GitHub Dark", "dmenu": "dmenu", "rofi": "rofi",
-        ]
-        return known[name] ?? name.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        if presets.isEmpty { refresh() }
+        if let t = presets[name]?["title"] as? String, !t.isEmpty { return t }
+        return name.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 }
 
@@ -74,11 +71,13 @@ enum Mini {
         var rows = 5
         var detail = true
         var footer = true
+        /// Small previews show a bar cut short, so its text stays legible.
+        var barWidth: CGFloat = .infinity
     }
 
     static let full = Parts()
-    static let card = Parts(rows: 3, detail: false, footer: false)
-    static let swatch = Parts(rows: 2, detail: false, footer: false)
+    static let card = Parts(rows: 3, detail: false, footer: false, barWidth: 360)
+    static let swatch = Parts(rows: 2, detail: false, footer: false, barWidth: 360)
 
     static let query = "s"
     static let section = "Top Hits"
@@ -110,9 +109,9 @@ enum Mini {
             return split ? max(list, LauncherLayout.minimumPreviewHeight) : list
         }
         var size: CGSize {
-            let height = theme.singleLine ? max(theme.headerHeight, theme.rowHeight)
-                : theme.headerHeight + (rows > 0 ? 1 : 0) + bodyHeight + footerHeight
-            return CGSize(width: LauncherLayout.panelWidth(theme, split: split).rounded(), height: height)
+            let width = LauncherLayout.panelWidth(theme, split: split).rounded()
+            if theme.singleLine { return CGSize(width: min(width, parts.barWidth), height: theme.barHeight) }
+            return CGSize(width: width, height: theme.headerHeight + (rows > 0 ? 1 : 0) + bodyHeight + footerHeight)
         }
     }
 
@@ -134,6 +133,7 @@ private final class MiniContentView: NSView {
     private let divider = Hairline()
     private let section = SectionCell()
     private let selection = SelectionPill()
+    private let strip = BarStrip()
     private let footer = FooterView()
     private let detail = PreviewHeader()
     private let spec = Spec()
@@ -152,7 +152,8 @@ private final class MiniContentView: NSView {
         spec.title = Mini.items[Mini.selectedIndex].str("title")
         spec.subtitle = "Application · 26.0"
         spec.meta = [("Kind", "Application"), ("Size", "48.2 MB"), ("Opened", "Today, 09:41")]
-        for view in [header, divider, section, selection, footer, detail] as [NSView] {
+        strip.items = Mini.items
+        for view in [header, divider, section, selection, strip, footer, detail] as [NSView] {
             addSubview(view)
         }
         iconObserver = NotificationCenter.default.addObserver(forName: Icons.didLoad, object: nil, queue: .main) { [weak self] _ in
@@ -171,11 +172,15 @@ private final class MiniContentView: NSView {
     func apply(_ theme: Theme, parts: Mini.Parts) {
         let geometry = Mini.Layout(theme: theme, parts: parts)
         layoutSpec = geometry
-        appearance = theme.appearance
+        let base = theme.appearance ?? NSApp.effectiveAppearance
+        appearance = Backdrop.ink(theme, in: base) ?? theme.appearance
         header.apply(theme)
         divider.previewTheme = theme
         section.previewTheme = theme
         selection.previewTheme = theme
+        strip.previewTheme = theme
+        detail.theme = theme
+        strip.selected = theme.singleLine ? geometry.selected : -1
         footer.previewTheme = theme
         footer.update(detail: Mini.actions, item: nil, view: [:])
         while cells.count < geometry.rows {
@@ -187,7 +192,7 @@ private final class MiniContentView: NSView {
         for (i, cell) in cells.enumerated() {
             cell.previewTheme = theme
             cell.previewSelected = i == geometry.selected
-            cell.isHidden = i >= geometry.rows || (theme.singleLine && i != geometry.selected)
+            cell.isHidden = i >= geometry.rows || theme.singleLine
         }
         refreshIcons()
         needsLayout = true
@@ -211,22 +216,13 @@ private final class MiniContentView: NSView {
         let t = geometry.theme
         let size = geometry.size
         if bounds.size != size { bounds = NSRect(origin: .zero, size: size) }
+        strip.isHidden = !t.singleLine
         if t.singleLine {
-            let hasResults = geometry.selected >= 0
-            let queryWidth = hasResults ? LauncherLayout.barQueryWidth(size.width) : size.width
+            let queryWidth = LauncherLayout.barQueryWidth(size.width)
             header.frame = NSRect(x: 0, y: 0, width: queryWidth, height: size.height)
-            divider.frame = NSRect(x: queryWidth, y: 0, width: 1, height: size.height)
-            divider.isHidden = !hasResults
-            section.isHidden = true
-            footer.isHidden = true
-            detail.isHidden = true
-            if hasResults {
-                let cell = cells[geometry.selected]
-                cell.frame = LauncherLayout.barResultFrame(in: NSRect(origin: .zero, size: size),
-                                                           queryWidth: queryWidth, rowHeight: t.rowHeight)
-                selection.move(to: LauncherLayout.selectionFrame(in: cell.frame, width: cell.frame.width), animated: false)
-                selection.updateLayer()
-            } else { selection.move(to: nil, animated: false) }
+            strip.frame = NSRect(x: queryWidth, y: 0, width: size.width - queryWidth, height: size.height)
+            for v in [divider, section, footer, detail] as [NSView] { v.isHidden = true }
+            selection.move(to: nil, animated: false)
             needsDisplay = true
             return
         }
@@ -260,7 +256,7 @@ private final class MiniContentView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let geometry = layoutSpec, geometry.split else { return }
-        PreviewHeader.drawDivider(in: detailFrame, previewLeft: geometry.theme.previewLeft)
+        PreviewHeader.drawDivider(in: detailFrame, previewLeft: geometry.theme.previewLeft, theme: geometry.theme)
     }
 }
 
@@ -279,8 +275,14 @@ final class Wallpaper: ObservableObject {
     private static func desktopSource() -> Source? {
         guard let screen = NSScreen.main,
               let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
-              let url = NSWorkspace.shared.desktopImageURL(for: screen) else { return nil }
+              let url = NSWorkspace.shared.desktopImageURL(for: screen), !Self.guarded(url) else { return nil }
         return Source(screen: id, url: url)
+    }
+
+    /// Folders macOS asks permission for; reading a desktop picture there would raise a prompt.
+    private static func guarded(_ url: URL) -> Bool {
+        let home = NSHomeDirectory(), p = url.standardizedFileURL.path
+        return p.hasPrefix("/Volumes/") || ["Desktop", "Documents", "Downloads", "Library/Mobile Documents"].contains { p.hasPrefix(home + "/" + $0 + "/") }
     }
 
     func load() {
@@ -322,10 +324,7 @@ struct MaterialSurface: NSViewRepresentable {
     let theme: Theme
 
     func makeNSView(context: Context) -> Backdrop {
-        let b = Backdrop(frame: .zero)
-        b.within = true
-        b.apply(theme)
-        return b
+        Backdrop(frame: .zero, stabilizesGlass: true, within: true, theme: theme)
     }
 
     func updateNSView(_ b: Backdrop, context: Context) { b.apply(theme) }
@@ -376,7 +375,7 @@ struct AppearancePreview: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.separator, lineWidth: 0.5))
         .onAppear { wall.load() }
         .accessibilityElement()
-        .accessibilityLabel("Launcher preview, \(Looks.title(look.theme.material)) material")
+        .accessibilityLabel("Launcher preview, \(MaterialSwatch.titles[look.theme.material] ?? look.theme.material) material")
     }
 }
 
@@ -617,16 +616,10 @@ private struct SearchIconPicker: View {
     }
 }
 
-/// Where Settings shows these: the preview atop the Appearance tabs that change the launcher's look,
-/// and the theme and material pickers in place of their plain rows.
+/// The theme, material and search icon pickers Settings shows in place of their plain rows.
 extension Looks {
     static let replaced: Set<String> = ["appearance.theme", "appearance.material", "appearance.opacity",
                                         "appearance.search_icon", "appearance.search_icon_custom"]
-
-    static func previews(_ sections: [Page.Section]) -> Bool {
-        guard let o = sections.first?.subs.first?.opts.first, o.key.hasPrefix("appearance.") else { return false }
-        return ["Theme", "Window", "Results", "Text"].contains(o.tab)
-    }
 
     @ViewBuilder static func picker(_ model: SettingsModel, key: String) -> some View {
         switch key {
@@ -634,16 +627,6 @@ extension Looks {
         case "appearance.material": MaterialPicker(model: model)
         case "appearance.search_icon": SearchIconPicker(model: model)
         default: EmptyView()
-        }
-    }
-
-    @ViewBuilder static func pickers(_ model: SettingsModel, _ s: Page.Section) -> some View {
-        if s.subs.contains(where: { $0.opts.contains { $0.key == "appearance.theme" } }) {
-            ThemePicker(model: model).padding(.vertical, 6).id(model.rowID("appearance.theme"))
-            MaterialPicker(model: model).padding(.vertical, 6).id(model.rowID("appearance.material"))
-        }
-        if s.subs.contains(where: { $0.opts.contains { $0.key == "appearance.search_icon" } }) {
-            SearchIconPicker(model: model).id(model.rowID("appearance.search_icon"))
         }
     }
 }

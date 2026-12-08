@@ -136,6 +136,7 @@ opt("appearance.accent", "", { type = "color", title = "Accent Color" })
 opt("appearance.tint", "", { type = "color", title = "Tint Color" })
 opt("appearance.background", "", { type = "color", title = "Background Color" })
 opt("appearance.selection", "subtle", { choices = { "subtle", "accent", "outline" }, title = "Selection Style" })
+opt("appearance.selection_color", "", { type = "color", title = "Selection Color" })
 opt("appearance.selection_text", "", { type = "color", title = "Selected Text Color" })
 opt("appearance.text", "", { type = "color", title = "Text Color" })
 opt("appearance.text_secondary", "", { type = "color", title = "Secondary Text Color" })
@@ -289,113 +290,178 @@ place("develop.", { group = "Projects" })
 
 local function theme(name, t)
   local o = {}
-  for k, v in pairs(t) do o["appearance." .. k] = v end
+  for k, v in pairs(t) do o[(k == "title" or k:find(".", 1, true)) and k or "appearance." .. k] = v end
   N.theme(name, o)
 end
 
-theme("glass", { opacity = 0.15 })
-theme("clear", { material = "clear", scheme = "dark", background = "#0c0c0e", opacity = 0.62 })
-theme("tinted", { tint = "#2f5f9e40", accent = "#3a72c4", opacity = 0.2 })
+-- Glass and other materials over the desktop.
+theme("glass", { title = "Liquid Glass", opacity = 0.15 })
+theme("clear", { title = "Clear Glass", material = "clear", scheme = "dark", background = "#0c0c0e", opacity = 0.62 })
+theme("tinted", { title = "Tinted Glass", tint = "#2f5f9e40", accent = "#3a72c4", opacity = 0.2 })
 theme("frost", { material = "blur", opacity = 0.12 })
-theme("graphite", {
-  material = "solid", scheme = "dark", background = "#1c1c1e", text = "#e5e5e7", text_secondary = "#98989d",
-  separator = "#38383a", accent = "#5b5b60", selection = "accent", selection_text = "#ffffff",
-})
 theme("aqua", {
   material = "blur", scheme = "light", text = "#1d1d1f", text_secondary = "#48484d", accent = "#0a58bf",
   selection = "accent", selection_text = "#ffffff",
 })
 theme("spotlight", { opacity = 0.15, query_font_size = 26, corner_radius = 30, padding = 22, footer = false })
+theme("mono", { opacity = 0.15, mono = true, selection = "outline", density = "compact" })
+theme("aurora", {
+  material = "clear", scheme = "dark", background = "#170c36", opacity = 0.5, tint = "#7c4dff40", text = "#f4efff",
+  text_secondary = "#c3b6e6", separator = "#f4efff24", accent = "#c49bff", selection = "accent", selection_color = "#7c4ddb",
+  selection_text = "#ffffff", density = "comfortable", corner_radius = 34, selection_radius = 17, padding = 20,
+})
+theme("popover", {
+  position = "mouse", width = 460, max_rows = 7, opacity = 0.2, corner_radius = 18, selection_radius = 8, padding = 12,
+  query_font_size = 17, font_size = 14, subtitle_font_size = 12, selection = "accent", sections = false, footer = false,
+  ["launcher.preview"] = "never",
+})
+theme("hud", {
+  title = "HUD",
+  material = "blur", scheme = "dark", width = 540, max_rows = 10, density = "dense", query_font_size = 17, font_size = 13,
+  subtitle_font_size = 11, corner_radius = 14, selection_radius = 6, padding = 12, accent = "#0a84ff", selection = "accent",
+  selection_color = "#0064d2", selection_text = "#ffffff", subtitles = false, sections = false, footer = false,
+})
+theme("zen", {
+  material = "clear", opacity = 0.35, position = "center", width = 560, max_rows = 6, density = "comfortable",
+  query_font_size = 30, font_size = 17, padding = 28, corner_radius = 36, selection_radius = 14, search_icon = "none",
+  icons = false, subtitles = false, sections = false, badges = false, footer = false, ["launcher.preview"] = "never",
+})
+
+-- Solid surfaces.
+theme("graphite", {
+  material = "solid", scheme = "dark", background = "#1c1c1e", text = "#e5e5e7", text_secondary = "#98989d",
+  separator = "#38383a", accent = "#6e6e73", selection = "accent", selection_text = "#ffffff",
+})
+theme("paper", {
+  material = "solid", scheme = "light", background = "#fbfaf7", text = "#1d1d1f", text_secondary = "#5e5e63",
+  separator = "#d9d6cf",
+})
+theme("ink", {
+  material = "solid", scheme = "dark", background = "#141414", text = "#e4e4e4", text_secondary = "#9b9b9b",
+  separator = "#333333",
+})
+theme("newsprint", {
+  material = "solid", scheme = "light", background = "#f3efe6", text = "#1b1a17", text_secondary = "#5d584e",
+  separator = "#1b1a1733", accent = "#b3261e", selection = "accent", selection_color = "#1b1a17", selection_text = "#f3efe6",
+  font = "Georgia", query_font_size = 27, font_size = 16, subtitle_font_size = 13, density = "comfortable",
+  corner_radius = 4, selection_radius = 0, padding = 22, icons = false,
+})
+theme("phosphor", {
+  material = "solid", scheme = "dark", background = "#050a06", text = "#4dff88", text_secondary = "#2fbf62",
+  separator = "#4dff8833", accent = "#4dff88", selection = "outline", mono = true, density = "dense", font_size = 14,
+  query_font_size = 18, corner_radius = 6, selection_radius = 2, search_icon = "none", icons = false, sections = false,
+})
+theme("high_contrast", {
+  material = "solid", scheme = "dark", background = "#000000", text = "#ffffff", text_secondary = "#d6d6d6",
+  separator = "#ffffff80", accent = "#ffd60a", selection = "accent", selection_text = "#000000", density = "comfortable",
+  font_size = 17, query_font_size = 24, subtitle_font_size = 14, corner_radius = 12, selection_radius = 8,
+})
+
+-- Editor palettes, light before dark.
 theme("catppuccin_latte", {
-  opacity = 0.9, scheme = "light", background = "#eff1f5", text = "#4c4f69", text_secondary = "#5c5f77",
-  separator = "#ccd0da", accent = "#8839ef",
+  material = "solid", scheme = "light", background = "#eff1f5", text = "#4c4f69", text_secondary = "#5c5f77",
+  separator = "#4c4f6938", accent = "#8839ef",
 })
 theme("catppuccin_frappe", {
-  opacity = 0.9, scheme = "dark", background = "#303446", text = "#c6d0f5", text_secondary = "#b5bfe2",
-  separator = "#414559", accent = "#ca9ee6",
+  title = "Catppuccin Frappé", material = "solid", scheme = "dark", background = "#303446", text = "#c6d0f5",
+  text_secondary = "#b5bfe2", separator = "#c6d0f51f", accent = "#ca9ee6",
 })
 theme("catppuccin_macchiato", {
-  opacity = 0.9, scheme = "dark", background = "#24273a", text = "#cad3f5", text_secondary = "#a5adcb",
-  separator = "#363a4f", accent = "#c6a0f6",
+  material = "solid", scheme = "dark", background = "#24273a", text = "#cad3f5", text_secondary = "#a5adcb",
+  separator = "#cad3f51f", accent = "#c6a0f6",
 })
 theme("catppuccin_mocha", {
-  opacity = 0.9, scheme = "dark", background = "#1e1e2e", text = "#cdd6f4", text_secondary = "#a6adc8",
-  separator = "#313244", accent = "#cba6f7",
+  material = "solid", scheme = "dark", background = "#1e1e2e", text = "#cdd6f4", text_secondary = "#a6adc8",
+  separator = "#cdd6f41f", accent = "#cba6f7",
 })
 theme("nord", {
-  opacity = 0.92, scheme = "dark", background = "#2e3440", text = "#d8dee9", text_secondary = "#b4bccb",
-  separator = "#3b4252", accent = "#88c0d0",
+  material = "solid", scheme = "dark", background = "#2e3440", text = "#d8dee9", text_secondary = "#b4bccb",
+  separator = "#d8dee91f", accent = "#88c0d0",
 })
 theme("dracula", {
-  material = "solid", scheme = "dark", background = "#282a36", text = "#ecece6", text_secondary = "#a0a8cc",
+  material = "solid", scheme = "dark", background = "#282a36", text = "#f8f8f2", text_secondary = "#a0a8cc",
   separator = "#44475a", accent = "#bd93f9",
 })
 theme("solarized_light", {
   material = "solid", scheme = "light", background = "#fdf6e3", text = "#073642", text_secondary = "#4f646b",
-  separator = "#eee8d5", accent = "#268bd2",
+  separator = "#ddd6c1", accent = "#268bd2",
 })
 theme("solarized_dark", {
-  material = "solid", scheme = "dark", background = "#002b36", text = "#b8c4c4", text_secondary = "#93a1a1",
-  separator = "#073642", accent = "#268bd2",
+  material = "solid", scheme = "dark", background = "#002b36", text = "#93a1a1", text_secondary = "#839496",
+  separator = "#0d4150", accent = "#268bd2",
 })
 theme("gruvbox_light", {
   material = "solid", scheme = "light", background = "#fbf1c7", text = "#3c3836", text_secondary = "#665c54",
-  separator = "#ebdbb2", accent = "#076678",
+  separator = "#d5c4a1", accent = "#076678",
 })
 theme("gruvbox_dark", {
-  material = "solid", scheme = "dark", background = "#282828", text = "#d5c4a1", text_secondary = "#bdae93",
-  separator = "#3c3836", accent = "#d79921",
+  material = "solid", scheme = "dark", background = "#282828", text = "#ebdbb2", text_secondary = "#bdae93",
+  separator = "#504945", accent = "#d79921",
+})
+theme("tokyo_day", {
+  material = "solid", scheme = "light", background = "#e1e2e7", text = "#2e4f9e", text_secondary = "#56609a",
+  separator = "#2e4f9e38", accent = "#2e7de9",
 })
 theme("tokyo_night", {
-  opacity = 0.92, scheme = "dark", background = "#1a1b26", text = "#c0caf5", text_secondary = "#9aa5ce",
-  separator = "#292e42", accent = "#7aa2f7",
-})
-theme("rose_pine", {
-  opacity = 0.9, scheme = "dark", background = "#191724", text = "#e0def4", text_secondary = "#a7a3c2",
-  separator = "#26233a", accent = "#c4a7e7",
+  material = "solid", scheme = "dark", background = "#1a1b26", text = "#c0caf5", text_secondary = "#9aa5ce",
+  separator = "#c0caf51f", accent = "#7aa2f7",
 })
 theme("rose_pine_dawn", {
-  opacity = 0.9, scheme = "light", background = "#faf4ed", text = "#464261", text_secondary = "#5f5b78",
-  separator = "#f2e9e1", accent = "#907aa9",
+  title = "Rosé Pine Dawn", material = "solid", scheme = "light", background = "#faf4ed", text = "#464261",
+  text_secondary = "#5f5b78", separator = "#d6cfcd", accent = "#907aa9",
+})
+theme("rose_pine", {
+  title = "Rosé Pine", material = "solid", scheme = "dark", background = "#191724", text = "#e0def4",
+  text_secondary = "#a7a3c2", separator = "#403d52", accent = "#c4a7e7",
+})
+theme("one_light", {
+  material = "solid", scheme = "light", background = "#fafafa", text = "#383a42", text_secondary = "#696c77",
+  separator = "#d4d4d6", accent = "#4078f2",
 })
 theme("one_dark", {
-  material = "solid", scheme = "dark", background = "#282c34", text = "#c8ccd4", text_secondary = "#a9b0bd",
+  material = "solid", scheme = "dark", background = "#282c34", text = "#c8ccd4", text_secondary = "#8f96a4",
   separator = "#3e4451", accent = "#61afef",
 })
 theme("github_light", {
-  material = "solid", scheme = "light", background = "#ffffff", text = "#1f2328", text_secondary = "#59636e",
-  separator = "#d1d9e0", accent = "#0969da",
+  title = "GitHub Light", material = "solid", scheme = "light", background = "#ffffff", text = "#1f2328",
+  text_secondary = "#59636e", separator = "#d1d9e0", accent = "#0969da",
 })
 theme("github_dark", {
-  material = "solid", scheme = "dark", background = "#0d1117", text = "#c9d1d9", text_secondary = "#8b949e",
-  separator = "#30363d", accent = "#2f81f7",
+  title = "GitHub Dark", material = "solid", scheme = "dark", background = "#0d1117", text = "#c9d1d9",
+  text_secondary = "#8b949e", separator = "#30363d", accent = "#2f81f7",
+})
+theme("everforest_light", {
+  material = "solid", scheme = "light", background = "#fdf6e3", text = "#525f66", text_secondary = "#66756b",
+  separator = "#525f663a", accent = "#2f8f6a",
 })
 theme("everforest", {
-  material = "solid", scheme = "dark", background = "#2d353b", text = "#d3c6aa", text_secondary = "#aab5ab",
+  material = "solid", scheme = "dark", background = "#2d353b", text = "#d3c6aa", text_secondary = "#9da9a0",
   separator = "#3d484d", accent = "#a7c080",
+})
+theme("kanagawa_lotus", {
+  material = "solid", scheme = "light", background = "#f2ecbc", text = "#545464", text_secondary = "#6d6a5e",
+  separator = "#5454643a", accent = "#4d699b", selection = "outline",
 })
 theme("kanagawa", {
   material = "solid", scheme = "dark", background = "#1f1f28", text = "#dcd7ba", text_secondary = "#938aa9",
-  separator = "#2a2a37", accent = "#264259", selection = "accent", selection_text = "#dcd7ba",
+  separator = "#363646", accent = "#7e9cd8", selection = "outline",
 })
-theme("paper", {
-  material = "solid", scheme = "light", background = "#fbfaf7", text = "#1d1d1f", text_secondary = "#5e5e63",
-  separator = "#e8e6e1",
-})
-theme("ink", {
-  material = "solid", scheme = "dark", background = "#141414", text = "#e4e4e4", text_secondary = "#9b9b9b",
-  separator = "#262626",
-})
-theme("mono", { opacity = 0.15, mono = true, selection = "outline", density = "compact" })
+
+-- Classic launchers.
 theme("rofi", {
-  material = "solid", scheme = "dark", background = "#1e1e2e", text = "#cdd6f4", text_secondary = "#a6adc8",
-  separator = "#313244", accent = "#89b4fa", selection = "accent", selection_text = "#1e1e2e", mono = true,
-  density = "compact", corner_radius = 8, selection_radius = 6, width = 640, font_size = 14, query_font_size = 20,
-  subtitle_font_size = 12, footer = false,
+  title = "rofi",
+  material = "solid", scheme = "light", background = "#fdf6e3", text = "#002b36", text_secondary = "#586875",
+  separator = "#002b36", accent = "#268bd2", selection = "accent", selection_color = "#586875", selection_text = "#eee8d5",
+  mono = true, position = "center", width = 600, max_rows = 12, density = "dense", padding = 10, font_size = 13,
+  query_font_size = 14, subtitle_font_size = 12, corner_radius = 0, selection_radius = 0, shadow = false,
+  icons = false, subtitles = false, sections = false, footer = false, search_icon = "none",
+  ["appearance.row_height.dense"] = 24, ["launcher.preview"] = "never",
 })
 theme("dmenu", {
-  layout = "bar", material = "solid", scheme = "dark", background = "#222222", text = "#bbbbbb",
-  text_secondary = "#8f8f8f", separator = "#333333", accent = "#005577", selection = "accent",
-  selection_text = "#eeeeee", mono = true, corner_radius = 0, selection_radius = 0, font_size = 13, query_font_size = 19,
-  subtitle_font_size = 11,
+  title = "dmenu",
+  layout = "bar", position = "top", top = 0, material = "solid", scheme = "dark", background = "#222222",
+  text = "#bbbbbb", text_secondary = "#8f8f8f", separator = "#444444", accent = "#5fafd7", selection = "accent",
+  selection_color = "#005577", selection_text = "#eeeeee", mono = true, density = "dense", font_size = 14,
+  query_font_size = 14, padding = 8, corner_radius = 0, selection_radius = 0, shadow = false, icons = false,
+  subtitles = false, search_icon = "none",
 })

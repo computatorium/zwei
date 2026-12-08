@@ -2,12 +2,7 @@
 require_once __DIR__ . '/lib.php';
 method();
 $name = $_GET['f'] ?? null;
-if (!public_name($name)) stop(404);
-if ($name === 'latest.json') {
-    header('Content-Disposition: attachment; filename="latest.json"');
-    require __DIR__ . '/latest.php';
-    return;
-}
+if (!public_name($name) || $name === 'latest.json') stop(404);
 $local = release_file($name);
 if ($local && time() - filemtime($local) >= $config['ttl']) {
     $asset = release()['assets'][$name] ?? null;

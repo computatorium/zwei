@@ -12,10 +12,10 @@ local function fetch()
     if url and url:match("^https?://") then zwei.sh { "curl", "-sLo", file, (url:gsub("%s+$", "")) } end
   else
     zwei.sh { "osascript", "-e", ([[tell application "Music" to set d to raw data of artwork 1 of current track
-set f to open for access POSIX file %q with write permission
+set f to open for access POSIX file %s with write permission
 set eof f to 0
 write d to f
-close access f]]):format(file) }
+close access f]]):format(zwei.str.applescript(file)) }
   end
   if zwei.fs.exists(file) then art[T.id] = file end
 end

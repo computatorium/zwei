@@ -441,10 +441,12 @@ enum Syntax {
         .warn: dyn("#A65E00", "#FFB340"), .info: dyn("#0F68A0", "#41A1C0"), .debug: .secondaryLabelColor,
         .punct: dyn("#000000", "#FFFFFF", 0.62), .mark: dyn("#4A5560", "#92A1B1"),
     ]
-    static let codeBg = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 0.78) : NSColor(white: 1, alpha: 0.74) }
+    /// Behind code in previews: the theme's background nudged toward its text, or a translucent panel over glass.
+    static func codeBg(_ t: Theme) -> NSColor {
+        if let bg = t.background, t.material == "solid", let c = bg.blended(withFraction: 0.05, of: t.text) { return c }
+        return NSColor(name: nil) { $0.isDark ? NSColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 0.78) : NSColor(white: 1, alpha: 0.74) }
+    }
     static let addBg = dyn("#1A7F37", "#3FB950", 0.12), delBg = dyn("#CF222E", "#F85149", 0.14)
-    static let rainbow = [dyn("#0F68A0", "#41A1C0"), dyn("#9B2393", "#FC5FA3"), dyn("#326D74", "#67B7A4"), dyn("#815F03", "#BF8555"),
-                          dyn("#3900A0", "#D0A8FF"), dyn("#C41A16", "#FC6A5D")]
     static let bold: Set<Tok> = [.keyword, .docTag, .typeDecl, .heading, .strong, .meta, .error, .warn, .mark]
 
     private static let fontLock = NSLock()
@@ -464,13 +466,14 @@ enum Syntax {
 
     // MARK: highlight
 
-    static func highlight(_ code: String, lang name: String?, size: CGFloat = 12) -> NSAttributedString {
+    /// `ink` replaces the system label colour for plain text, so previews follow the theme.
+    static func highlight(_ code: String, lang name: String?, size: CGFloat = 12, ink: NSColor = .labelColor) -> NSAttributedString {
         let regular = font(size), heavy = font(size, .semibold)
         let italic = NSFontManager.shared.convert(regular, toHaveTrait: .italicFontMask)
         let para = NSMutableParagraphStyle()
         para.lineSpacing = 2
         para.lineBreakMode = .byClipping
-        let out = NSMutableAttributedString(string: code, attributes: [.font: regular, .foregroundColor: NSColor.labelColor, .paragraphStyle: para])
+        let out = NSMutableAttributedString(string: code, attributes: [.font: regular, .foregroundColor: ink, .paragraphStyle: para])
         let spans = tokens(code, lang: name)
         out.beginEditing()
         let n = out.length
@@ -478,9 +481,10 @@ enum Syntax {
             let a = Int(s.a), b = min(Int(s.b), n)
             guard b > a else { continue }
             let r = NSRange(location: a, length: b - a)
-            out.addAttribute(.foregroundColor, value: colors[s.t] ?? NSColor.labelColor, range: r)
+            let c = colors[s.t] ?? ink
+            out.addAttribute(.foregroundColor, value: c == .labelColor ? ink : c, range: r)
             if bold.contains(s.t) { out.addAttribute(.font, value: heavy, range: r) }
-            if s.t == .emph || s.t == .doc && false { out.addAttribute(.font, value: italic, range: r) }
+            if s.t == .emph { out.addAttribute(.font, value: italic, range: r) }
             if s.t == .add { out.addAttribute(.backgroundColor, value: addBg, range: r) }
             if s.t == .del { out.addAttribute(.backgroundColor, value: delBg, range: r) }
             if s.t == .url { out.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: r) }
@@ -1466,7 +1470,7 @@ final class Lexer {
             let le = eol(i, e)
             let t = skipSpace(i, le)
             let c = at(t)
-            if t < le && (c == 35 || c == 59 || c == 33 && false) { commentBody(t, le, .comment); i = le + 1; continue }
+            if t < le && (c == 35 || c == 59) { commentBody(t, le, .comment); i = le + 1; continue }
             if c == 91 {
                 let m = match(t, le, 91, 93)
                 put(t, min(le, m + 1), .typeDecl)

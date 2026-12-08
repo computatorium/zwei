@@ -61,7 +61,9 @@ return {
       run = guard(dc.deafen) },
     { "Discord: Direct Messages", icon = ICON, keywords = { "dm" }, run = guard(dc.dms) },
     { "Discord: Channels", icon = ICON, keywords = { "server" },
-      view = { title = "Discord Channels", icon = ICON, placeholder = "Saved servers and channels", items = items } },
+      view = { title = "Discord Channels", icon = ICON, placeholder = "Saved servers and channels", items = items,
+               empty = { icon = "bubble.left.and.bubble.right", title = "No Saved Channels",
+                         subtitle = "Copy a channel link in Discord, then save it here.", action = { "Save Channel Link", run = add } } } },
     { "Discord: Save Channel Link", icon = "symbol:plus", keywords = { "bookmark", "favorite" }, run = add },
     { "Discord: Open Link…", icon = ICON, run = guard(function()
       local clip = zwei.clip.get() or ""

@@ -16,9 +16,21 @@ A package that can't run on your Mac, for example because an app it needs isn't 
 
 ### Browsers
 
-Open **Browsers** in Settings › Packages to choose Safari, Google Chrome, Arc, Brave, Microsoft Edge, Orion or Firefox. Zwei detects installed browsers. **Browser Actions** lists the available actions for each enabled browser. **Search Tabs** searches running browsers that expose their tabs. The Browsers package owns Chrome bookmarks and history too. Your Web search engines and links are available in Search settings.
+Open **Browsers** in Settings › Packages to choose your browsers: Safari, Google Chrome, Arc, Brave, Microsoft Edge, Vivaldi, Chromium, Opera, Opera GX, Orion, Firefox, Zen, LibreWolf, Waterfox and Floorp. Beta, Dev, Canary and Nightly builds count as their browser. Zwei detects installed browsers.
+
+- **Search Tabs** searches the tabs of every running browser except the Firefox family, grouped by browser and window. Open tabs also appear in the main search.
+- **Search Browser History** and **Search Bookmarks** cover the Chromium and Firefox families. **Bookmarks in Main Search** (`chrome.bookmarks`) adds bookmarks to the main search.
+- **Chromium Profile** (`chrome.profile`) picks the profile to read, by folder or name. Leave it empty to use the profile you used last.
+- **Switch Browser Profile**, **New Private Window**, **Copy Tab URL**, **Copy Tab as Markdown Link** and **Open Tab in Another Browser** act on the browser you used last.
+- **Browser Actions** lists every action of each enabled browser.
+
+The first time Zwei reads a browser, macOS asks whether Zwei may control it. If you declined, allow Zwei in System Settings › Privacy & Security › Automation. Your Web search engines and links are available in Search settings.
 
 Existing package-disable settings still apply. If an older configuration disabled Chrome, run `zwei pkg enable chrome` to clear that restriction. Chrome also needs to be on in Browsers. The same enable command works with `nowplaying`, `clipmenu`, or `flowmenu` to restore the corresponding feature. Its owner and menu bar switch control when it appears.
+
+### Games
+
+**Tic-Tac-Toe**, **Connect Four** and **Chess** play against the computer or a friend. Use the arrow keys and Return, number keys, or the mouse. ⌘N starts a new game at any time, and Return starts the next one when a game ends. ⌘Z undoes your last move, ? shows a hint, and ⌘K (or a right-click) opens the game menu: difficulty, who moves first or which side you play, the look, and **Two Players**. In chess, pick a promotion piece with Q, R, B or N. Your wins, draws, losses and streak are kept per game.
 
 ## Install a package
 

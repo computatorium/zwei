@@ -61,6 +61,7 @@ enum Icons {
     private static var notify = false
     static var onLoad: (() -> Void)?
     nonisolated(unsafe) static var scale: CGFloat = 2
+    private static var screens: NSObjectProtocol?
 
     static let didLoad = Notification.Name("zwei.icons.didLoad")
 
@@ -122,6 +123,14 @@ enum Icons {
     /// Wakes IconServices off the main thread so the first real lookup is fast.
     static func warm() {
         scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        if screens == nil {
+            screens = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+                let next = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+                guard next != scale else { return }
+                scale = next
+                purge()
+            }
+        }
         loader.addOperation { _ = raster(NSWorkspace.shared.icon(for: .application), 26) }
     }
 
@@ -289,8 +298,14 @@ enum Icons {
         return (String(spec[..<i]), String(spec[spec.index(after: i)...]))
     }
 
-    private static let tinted: NSCache<NSString, NSImage> = {
-        let c = NSCache<NSString, NSImage>()
+    /// Keeps its source alive, so the source's address in the key cannot be reused while cached.
+    private final class Tinted {
+        let source: NSImage, image: NSImage
+        init(_ source: NSImage, _ image: NSImage) { self.source = source; self.image = image }
+    }
+
+    private static let tinted: NSCache<NSString, Tinted> = {
+        let c = NSCache<NSString, Tinted>()
         c.countLimit = 300
         return c
     }()
@@ -298,14 +313,14 @@ enum Icons {
     static func tint(_ img: NSImage, _ color: NSColor) -> NSImage {
         let c = color.usingColorSpace(.sRGB) ?? color
         let key = "\(ObjectIdentifier(img).hashValue)|\(c.redComponent),\(c.greenComponent),\(c.blueComponent),\(c.alphaComponent)" as NSString
-        if let hit = tinted.object(forKey: key) { return hit }
+        if let hit = tinted.object(forKey: key), hit.source === img { return hit.image }
         let out = NSImage(size: img.size, flipped: false) { rect in
             img.draw(in: rect)
             c.set()
             rect.fill(using: .sourceAtop)
             return true
         }
-        tinted.setObject(out, forKey: key)
+        tinted.setObject(Tinted(img, out), forKey: key)
         return out
     }
 

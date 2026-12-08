@@ -57,26 +57,32 @@ local function clock(s)
   return h, m, sec
 end
 
-local function utc_offset(t)
-  local now = os.time(t)
-  return os.difftime(now, os.time(os.date("!*t", now)))
+local function days(y, m, d)
+  y = m <= 2 and y - 1 or y
+  local era = y // 400
+  local yoe = y - era * 400
+  local doy = (153 * (m + (m > 2 and -3 or 9)) + 2) // 5 + d - 1
+  return era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
 end
 
 ---Unix time from a date: a number, `"now"`, ISO `2026-12-07T14:00Z`, `2026-12-07 14:00`, `12/25/2026`,
----`Dec 25`, `tomorrow 9am`, `friday`, `in 2h`, `3 days ago`, `+1d`, `14:30`.
-function M.date(v)
+---`Dec 25`, `tomorrow 9am`, `friday`, `in 2h`, `3 days ago`, `+1d`, `14:30`. `hour` is the time of a bare day.
+function M.date(v, hour)
   if v == nil or v == "" then return nil end
   if type(v) == "number" then return v > 1e11 and v // 1000 or v end
   local s = tostring(v):lower():gsub("^%s+", ""):gsub("%s+$", "")
   if tonumber(s) then return M.date(tonumber(s)) end
   local now = os.time()
   local today = os.date("*t", now)
+  local function shift(n)
+    return os.date("*t", os.time { year = today.year, month = today.month, day = today.day + n, hour = 12 })
+  end
   local function at(d, h, m, sec)
-    return os.time { year = d.year, month = d.month, day = d.day, hour = h or 0, min = m or 0, sec = sec or 0 }
+    return os.time { year = d.year, month = d.month, day = d.day, hour = h or hour or 0, min = m or 0, sec = sec or 0 }
   end
   if s == "now" then return now end
   if s == "today" then return at(today) end
-  if s == "yesterday" then return at(os.date("*t", now - 86400)) end
+  if s == "yesterday" then return at(shift(-1)) end
   local rel = s:match("^in%s+(.+)$") or s:match("^%+%s*(.+)$")
   if rel then
     local secs = M.parse((rel:gsub("%s*(%a)%a*", "%1"):gsub("%s+", "")))
@@ -100,16 +106,14 @@ function M.date(v)
     rest = rest:gsub("%.%d+$", "")
     local h, m, sec = clock(rest)
     if rest ~= "" and not h then return nil end
-    local t = at({ year = tonumber(y), month = tonumber(mo), day = tonumber(d) }, h, m, sec)
-    if zone == "z" or off then
-      local shift = 0
-      if off then
-        local sign, oh, om = off:match("([+-])(%d%d):?(%d%d)")
-        shift = (tonumber(oh) * 3600 + tonumber(om) * 60) * (sign == "-" and -1 or 1)
-      end
-      t = t + utc_offset(os.date("*t", t)) - shift
+    y, mo, d = tonumber(y), tonumber(mo), tonumber(d)
+    if zone ~= "z" and not off then return at({ year = y, month = mo, day = d }, h, m, sec) end
+    local delta = 0
+    if off then
+      local sign, oh, om = off:match("([+-])(%d%d):?(%d%d)")
+      delta = (tonumber(oh) * 3600 + tonumber(om) * 60) * (sign == "-" and -1 or 1)
     end
-    return t
+    return days(y, mo, d) * 86400 + (h or 0) * 3600 + (m or 0) * 60 + (sec or 0) - delta
   end
   local mname, day, year, tail = s:match("^(%a%a%a)%a*%.?%s+(%d%d?)%a*,?%s*(%d?%d?%d?%d?)%s*(.*)$")
   if not mname then day, mname, year, tail = s:match("^(%d%d?)%a*%s+(%a%a%a)%a*,?%s*(%d?%d?%d?%d?)%s*(.*)$") end
@@ -123,11 +127,11 @@ function M.date(v)
   if word then
     local day2
     if word == "today" or word == "tonight" then day2 = today
-    elseif word == "tomorrow" then day2 = os.date("*t", now + 86400)
-    elseif word == "yesterday" then day2 = os.date("*t", now - 86400)
+    elseif word == "tomorrow" then day2 = shift(1)
+    elseif word == "yesterday" then day2 = shift(-1)
     elseif WEEK[word:sub(1, 3)] then
       local ahead = (WEEK[word:sub(1, 3)] - today.wday) % 7
-      day2 = os.date("*t", now + (ahead == 0 and 7 or ahead) * 86400)
+      day2 = shift(ahead == 0 and 7 or ahead)
     end
     if day2 and (tail2 == "" or h) then
       if not h then h, m = word == "tonight" and 20 or 9, 0 end

@@ -307,11 +307,11 @@ extension Host {
     // MARK: windows
 
     private static func installWindows() {
-        on("win.list") { a in AX.windows(scope: a.str("scope"), pid: (a["pid"] as? NSNumber).map { pid_t($0.intValue) }) }
+        on("win.list") { a in AX.windows(pid: (a["pid"] as? NSNumber).map { pid_t($0.intValue) }) }
         on("win.front") { _ in AX.frontWindow() }
         on("win.focus") { a in AX.focus(a) }
         on("win.close") { a in AX.withWindow(a) { w, _ in
-            guard let b = AX.attr(w, kAXCloseButtonAttribute) as! AXUIElement? else { return false }
+            guard let b = AX.element(AX.attr(w, kAXCloseButtonAttribute)) else { return false }
             return AXUIElementPerformAction(b, kAXPressAction as CFString) == .success
         } }
         on("win.minimize") { a in AX.withWindow(a) { w, _ in
@@ -579,17 +579,28 @@ enum AX {
     }
 
     static func frame(_ w: AXUIElement) -> CGRect? {
-        guard let p = attr(w, kAXPositionAttribute), let s = attr(w, kAXSizeAttribute) else { return nil }
+        guard let p = value(attr(w, kAXPositionAttribute)), let s = value(attr(w, kAXSizeAttribute)) else { return nil }
         var pos = CGPoint.zero, size = CGSize.zero
-        AXValueGetValue(p as! AXValue, .cgPoint, &pos)
-        AXValueGetValue(s as! AXValue, .cgSize, &size)
+        AXValueGetValue(p, .cgPoint, &pos)
+        AXValueGetValue(s, .cgSize, &size)
         return CGRect(origin: pos, size: size)
     }
 
-    static func app(_ pid: pid_t) -> AXUIElement {
+    static func app(_ pid: pid_t, timeout: Float = 0.3) -> AXUIElement {
         let e = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(e, 0.3)
+        AXUIElementSetMessagingTimeout(e, timeout)
         return e
+    }
+
+    /// An attribute value that is an element, without a forced cast.
+    static func element(_ v: AnyObject?) -> AXUIElement? {
+        guard let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+
+    static func value(_ v: AnyObject?) -> AXValue? {
+        guard let v, CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+        return (v as! AXValue)
     }
 
     static func windows(of pid: pid_t) -> [AXUIElement] {
@@ -607,26 +618,35 @@ enum AX {
         return d
     }
 
-    static func windows(scope: String, pid: pid_t?) -> [[String: Any]] {
-        let order = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
-            .compactMap { $0[kCGWindowNumber as String] as? Int }
-        var rank: [Int: Int] = [:]
-        for (i, id) in order.enumerated() { rank[id] = i }
-        var out: [[String: Any]] = []
-        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && (pid == nil || $0.processIdentifier == pid) }
-        for app in apps {
-            for w in windows(of: app.processIdentifier) {
-                guard (attr(w, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole as String else { continue }
-                out.append(describe(w, app))
-            }
+    /// Windows as the switcher finds them, front to back, so the launcher and switcher list the same ones.
+    static func windows(pid: pid_t?) -> [[String: Any]] {
+        let me = getpid()
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier != me && (pid == nil || $0.processIdentifier == pid)
         }
-        return out.sorted { (rank[$0.int("id", -1)] ?? 10_000) < (rank[$1.int("id", -1)] ?? 10_000) }
+        let byPid = Dictionary(apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { a, _ in a })
+        var rank: [CGWindowID: Int] = [:]
+        for (i, w) in Switcher.zorder().enumerated() where rank[w.1] == nil { rank[w.1] = i }
+        let wins = Switcher.windows(Array(byPid.keys)).sorted {
+            (rank[$0.wid] ?? .max, $0.pid, $0.wid) < (rank[$1.wid] ?? .max, $1.pid, $1.wid)
+        }
+        return wins.compactMap { w in
+            guard let app = byPid[w.pid] else { return nil }
+            var d = Host.describe(app)
+            d["app"] = app.localizedName ?? ""
+            d["app_id"] = d.removeValue(forKey: "id")
+            d["title"] = w.title
+            d["minimized"] = w.minimized
+            d["id"] = Int(w.wid)
+            d["frame"] = ["x": w.frame.minX, "y": w.frame.minY, "w": w.frame.width, "h": w.frame.height]
+            return d
+        }
     }
 
     static func frontWindow() -> [String: Any]? {
         guard let app = NSWorkspace.shared.frontmostApplication,
-              let w = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute) else { return nil }
-        return describe(w as! AXUIElement, app)
+              let w = element(attr(self.app(app.processIdentifier), kAXFocusedWindowAttribute)) else { return nil }
+        return describe(w, app)
     }
 
     private static func target(_ a: [String: Any]) -> (NSRunningApplication, CGWindowID)? {
@@ -717,13 +737,13 @@ enum AX {
 
     static func selectedText(pid: pid_t?) -> String? {
         let sys = AXUIElementCreateSystemWide()
-        guard let focused = attr(sys, kAXFocusedUIElementAttribute) else { return nil }
-        let s = attr(focused as! AXUIElement, kAXSelectedTextAttribute) as? String
+        guard let focused = element(attr(sys, kAXFocusedUIElementAttribute)) else { return nil }
+        let s = attr(focused, kAXSelectedTextAttribute) as? String
         return (s?.isEmpty ?? true) ? nil : s
     }
 
     static func menuItems(pid: pid_t) -> [[String: Any]] {
-        guard let bar = attr(app(pid), kAXMenuBarAttribute) else { return [] }
+        guard let bar = element(attr(app(pid), kAXMenuBarAttribute)) else { return [] }
         var out: [[String: Any]] = []
         func walk(_ e: AXUIElement, _ path: [String], _ depth: Int) {
             guard depth < 5, out.count < 1500 else { return }
@@ -754,7 +774,7 @@ enum AX {
                 }
             }
         }
-        let tops = (attr(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        let tops = (attr(bar, kAXChildrenAttribute) as? [AXUIElement]) ?? []
         for top in tops.dropFirst() {
             walk(top, [attr(top, kAXTitleAttribute) as? String ?? ""], 0)
         }
@@ -762,7 +782,7 @@ enum AX {
     }
 
     static func press(pid: pid_t, path: [String]) -> Bool {
-        guard var cur = attr(AXUIElementCreateApplication(pid), kAXMenuBarAttribute).map({ $0 as! AXUIElement }) else { return false }
+        guard var cur = element(attr(app(pid), kAXMenuBarAttribute)) else { return false }
         for name in path {
             var found: AXUIElement?
             var queue = (attr(cur, kAXChildrenAttribute) as? [AXUIElement]) ?? []

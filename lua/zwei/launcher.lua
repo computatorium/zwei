@@ -6,6 +6,7 @@ local visible, presentation = false, 0
 zwei.on("zwei.show", function()
   visible = true
   zwei.has.reset("perm")
+  zwei.has.reset("cli")
 end)
 zwei.on("zwei.hide", function()
   visible = false
@@ -245,12 +246,14 @@ end
 function zwei.confirm(text, opts, cb)
   if type(opts) == "function" then cb, opts = opts, nil end
   opts = opts or {}
+  local items = {
+    { title = opts.ok or "Confirm", icon = opts.danger and "symbol:exclamationmark.triangle" or "symbol:checkmark",
+      value = true },
+    { title = "Cancel", icon = "symbol:xmark", value = false },
+  }
+  if opts.default == "cancel" then items[1], items[2] = items[2], items[1] end
   return task.call(function(done)
-    local handle = zwei.pick({
-      { title = opts.ok or "Confirm", icon = opts.danger and "symbol:exclamationmark.triangle" or "symbol:checkmark",
-        value = true },
-      { title = "Cancel", icon = "symbol:xmark", value = false },
-    }, { title = text, placeholder = text }, function(item) done(item ~= nil and item.value) end)
+    local handle = zwei.pick(items, { title = text, placeholder = text }, function(item) done(item ~= nil and item.value) end)
     return handle.cancel
   end, cb)
 end

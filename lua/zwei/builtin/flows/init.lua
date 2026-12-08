@@ -135,10 +135,16 @@ return {
     { "New Workflow from Template", icon = "symbol:square.grid.2x2", keywords = { "flow", "automation", "example", "starter" },
       run = browse },
     { "New Workflow", icon = "symbol:plus.square.dashed", keywords = { "flow", "automation", "create" }, run = function()
-      local name = zwei.ask("Workflow name", { placeholder = "Name" })
-      if not name or name == "" then return end
-      local file = flow.dir() .. "/" .. zwei.str.slug(name) .. ".lua"
-      if not zwei.fs.exists(file) then zwei.fs.write(file, TEMPLATE:format(name, name)) end
+      local name = zwei.str.trim(zwei.ask("Workflow name", { placeholder = "Name" }) or "")
+      if name == "" then return end
+      local base = zwei.str.slug(name)
+      if base == "" then base = "workflow" end
+      local file, n = flow.dir() .. "/" .. base .. ".lua", 2
+      while zwei.fs.exists(file) do
+        file, n = flow.dir() .. "/" .. base .. "-" .. n .. ".lua", n + 1
+      end
+      local ok, err = zwei.fs.write(file, TEMPLATE:format(name, name))
+      if not ok then return zwei.toast(err or "Could not create the workflow", { kind = "error" }) end
       flow.load(file)
       open(file)
     end },

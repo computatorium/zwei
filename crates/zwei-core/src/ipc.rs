@@ -2,13 +2,16 @@
 use crate::paths::Paths;
 use crate::state::Spawner;
 use serde_json::{json, Value as JV};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
+
+const MAX_REQUEST: u64 = 16 << 20;
+const MAX_CLIENTS: usize = 64;
 
 pub enum ServeError {
     Running,
@@ -42,10 +45,34 @@ pub fn serve(paths: &Paths, spawner: Spawner) -> Result<(), ServeError> {
         .name("zwei-ipc".into())
         .spawn(move || {
             let _lock = lock;
-            for stream in listener.incoming().flatten() {
-                if !same_user(&stream) { continue; }
-                let spawner = spawner.clone();
-                std::thread::spawn(move || handle(stream, spawner));
+            let clients = Arc::new(AtomicUsize::new(0));
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
+                if !same_user(&stream) {
+                    continue;
+                }
+                if clients.fetch_add(1, Ordering::AcqRel) >= MAX_CLIENTS {
+                    clients.fetch_sub(1, Ordering::AcqRel);
+                    let _ = writeln!(
+                        stream,
+                        "{}",
+                        json!({ "ok": false, "error": "Zwei is busy. Try again." })
+                    );
+                    continue;
+                }
+                let (spawner, done) = (spawner.clone(), clients.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("zwei-ipc-client".into())
+                    .spawn(move || {
+                        handle(stream, spawner);
+                        done.fetch_sub(1, Ordering::AcqRel);
+                    });
+                if spawned.is_err() {
+                    clients.fetch_sub(1, Ordering::AcqRel);
+                }
             }
         })
         .map_err(ServeError::Io)?;
@@ -55,23 +82,42 @@ pub fn serve(paths: &Paths, spawner: Spawner) -> Result<(), ServeError> {
 #[cfg(target_os = "macos")]
 fn same_user(stream: &UnixStream) -> bool {
     let (mut uid, mut gid) = (0, 0);
-    unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid() }
+    unsafe {
+        libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid()
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn same_user(_stream: &UnixStream) -> bool { true }
+fn same_user(_stream: &UnixStream) -> bool {
+    true
+}
 
+/// Whether the client closed its end. A client that only shut down writing still wants its reply.
 fn gone(stream: &UnixStream) -> bool {
-    let mut probe = [0u8; 1];
-    // SAFETY: recv only peeks into this live socket using a writable one-byte buffer.
-    (unsafe {
-        libc::recv(
-            stream.as_raw_fd(),
-            probe.as_mut_ptr().cast(),
-            probe.len(),
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+    let fd = stream.as_raw_fd();
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: sets an int option on this live socket, so the probe below can't raise SIGPIPE.
+    unsafe {
+        let on: libc::c_int = 1;
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_NOSIGPIPE,
+            (&on as *const libc::c_int).cast(),
+            4,
+        );
+    }
+    #[cfg(target_vendor = "apple")]
+    let flags = libc::MSG_DONTWAIT;
+    #[cfg(not(target_vendor = "apple"))]
+    let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+    // SAFETY: an empty send on this live socket only reports whether the peer can still receive.
+    let sent = unsafe { libc::send(fd, [0u8; 0].as_ptr().cast(), 0, flags) };
+    sent < 0
+        && matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EPIPE | libc::ECONNRESET | libc::ENOTCONN)
         )
-    }) == 0
 }
 
 fn handle(stream: UnixStream, spawner: Spawner) {
@@ -81,12 +127,37 @@ fn handle(stream: UnixStream, spawner: Spawner) {
     let Ok(watch) = stream.try_clone() else {
         return;
     };
-    for line in BufReader::new(stream).lines() {
-        let Ok(line) = line else { break };
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut buf = Vec::new();
+        match reader
+            .by_ref()
+            .take(MAX_REQUEST + 1)
+            .read_until(b'\n', &mut buf)
+        {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if buf.len() as u64 > MAX_REQUEST {
+            let _ = writeln!(
+                writer,
+                "{}",
+                json!({ "ok": false, "error": "Request too large. Keep it under 16 MB." })
+            );
+            break;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            let _ = writeln!(
+                writer,
+                "{}",
+                json!({ "ok": false, "error": "bad request: not UTF-8" })
+            );
+            break;
+        };
         if line.trim().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str::<JV>(&line) {
+        let reply = match serde_json::from_str::<JV>(line) {
             Ok(req) => {
                 let method = req
                     .get("method")
@@ -96,9 +167,12 @@ fn handle(stream: UnixStream, spawner: Spawner) {
                 let args = req.get("args").cloned().unwrap_or(JV::Null);
                 let (tx, rx) = mpsc::channel();
                 let pending = Arc::new(AtomicU64::new(0));
-                let slot = pending.clone();
+                let left = Arc::new(AtomicBool::new(false));
+                let (slot, abandoned) = (pending.clone(), left.clone());
                 spawner.post(Box::new(move |core| {
-                    core.call_deferred(&method, args, tx, &slot)
+                    if !abandoned.load(Ordering::Acquire) {
+                        core.call_deferred(&method, args, tx, &slot)
+                    }
                 }));
                 loop {
                     match rx.recv_timeout(Duration::from_millis(250)) {
@@ -107,6 +181,7 @@ fn handle(stream: UnixStream, spawner: Spawner) {
                             break json!({ "ok": false, "error": "cancelled" })
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) if gone(&watch) => {
+                            left.store(true, Ordering::Release);
                             let id = pending.load(Ordering::Relaxed);
                             spawner.post(Box::new(move |core| core.cancel_reply(id)));
                             return;
@@ -133,7 +208,12 @@ pub fn request(
 ) -> Result<Option<JV>, String> {
     let mut stream = match UnixStream::connect(&paths.socket) {
         Ok(stream) => stream,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
             return Ok(None);
         }
         Err(e) => return Err(format!("{}: {e}", paths.socket.display())),
@@ -160,7 +240,6 @@ pub fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
 
     #[test]
     fn checking_for_disconnect_does_not_consume_a_pending_request() {
@@ -168,10 +247,37 @@ mod tests {
         assert!(!gone(&server));
         client.write_all(b"next request\n").unwrap();
         assert!(!gone(&server));
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(
+            !gone(&server),
+            "a half-closed client still waits for its reply"
+        );
+        writeln!(server, "reply").unwrap();
+        let mut reply = [0u8; 6];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"reply\n");
         drop(client);
         let mut request = String::new();
         server.read_to_string(&mut request).unwrap();
         assert_eq!(request, "next request\n");
         assert!(gone(&server));
+    }
+
+    #[test]
+    fn oversized_requests_are_refused() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let spawner = Spawner { tx, host: None };
+        let t = std::thread::spawn(move || handle(server, spawner));
+        let chunk = vec![b'x'; 1 << 20];
+        for _ in 0..=MAX_REQUEST >> 20 {
+            if client.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+        let mut reply = String::new();
+        BufReader::new(&client).read_line(&mut reply).unwrap();
+        assert!(reply.contains("too large"), "{reply}");
+        t.join().unwrap();
     }
 }

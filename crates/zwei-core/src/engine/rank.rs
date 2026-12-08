@@ -248,7 +248,9 @@ pub fn rank(
             let (score, section) = match scope.pattern {
                 Some(p) => {
                     let alias = p.alias_match(it);
-                    let Some(q) = p.quality(it, m, alias) else { continue };
+                    let Some(q) = p.quality(it, m, alias) else {
+                        continue;
+                    };
                     let usage = if s.frecency && !it.disabled {
                         (frec.score(&it.id) + Frecency::learned_bonus(scope.learned, &it.id))
                             * t.frecency
@@ -267,7 +269,11 @@ pub fn rank(
                         } else {
                             0.0
                         }
-                        + if alias == AliasMatch::Exact { t.alias } else { 0.0 };
+                        + if alias == AliasMatch::Exact {
+                            t.alias
+                        } else {
+                            0.0
+                        };
                     if it.disabled {
                         sc -= 40.0;
                     }

@@ -16,7 +16,8 @@ return {
   name = "textmate", title = "TextMate", icon = ICON, order = 67, needs = "kit:textmate",
   commands = {
     { "TextMate: Recent Projects", icon = ICON, keywords = { "editor", "mate" },
-      view = { title = "TextMate Projects", icon = ICON, placeholder = "Search projects", items = projects } },
+      view = { title = "TextMate Projects", icon = ICON, placeholder = "Search projects", items = projects,
+               empty = { icon = "folder", title = "No Recent Projects", subtitle = "Folders you open in TextMate appear here." } } },
     { "TextMate: Open Front Finder Folder", icon = ICON, needs = "kit:finder",
       run = guard(function() tm.open(K.finder.dir()) end) },
     { "TextMate: Open Finder Selection", icon = ICON, needs = "kit:finder", run = guard(function()

@@ -23,7 +23,7 @@ pub mod runtime;
 mod sqlite;
 mod state;
 mod worker;
-mod writer;
+pub mod writer;
 
 pub use state::{Client, HostFn};
 
@@ -75,7 +75,12 @@ impl Drop for Enter<'_> {
 }
 
 fn extend_path() {
-    let home = std::env::var("HOME").unwrap_or_default();
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(extend_path_now);
+}
+
+fn extend_path_now() {
+    let home = paths::expand("~").to_string_lossy().into_owned();
     let mut path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
     for dir in [
         "/opt/homebrew/bin".into(),
@@ -174,6 +179,13 @@ impl Core {
 
     fn reload(&self) {
         self.reload_with_package(None);
+    }
+
+    /// Run quit handlers and wait for pending writes, before a headless process exits.
+    pub fn shutdown(&self) {
+        let _ = self.lua_rpc("event", json!({ "name": "zwei.quit" }));
+        self.st.flush();
+        writer::sync();
     }
 
     fn reload_with_package(&self, enable: Option<(&str, &str)>) {
@@ -295,7 +307,11 @@ impl Core {
         match timer {
             None => {}
             Some(Timer::Flush) => st.flush(),
-            Some(Timer::Debounce { source, client, request }) => {
+            Some(Timer::Debounce {
+                source,
+                client,
+                request,
+            }) => {
                 engine::call_dynamic(&lua, st, source, client, request);
             }
             Some(Timer::Lua { cb, every, due }) => {
@@ -425,7 +441,11 @@ impl Core {
         let j = Out::Json;
         match method {
             "query" => {
-                if client == Client::Ui && args["collapsed"] == true && s("text").is_empty() && st.views.borrow().is_empty() {
+                if client == Client::Ui
+                    && args["collapsed"] == true
+                    && s("text").is_empty()
+                    && st.views.borrow().is_empty()
+                {
                     st.query_text.borrow_mut().clear();
                     let mut results = st.results.borrow_mut();
                     let slot = &mut results[client as usize];
@@ -434,8 +454,10 @@ impl Core {
                     slot.refs.clear();
                     st.ui_dirty.set(false);
                     st.view_dirty.set(false);
-                    return Ok(j(json!({ "gen": slot.gen, "items": [], "total": 0, "scanned": 0,
-                        "errors": st.errors.borrow().len(), "view": engine::view_info(st) })));
+                    return Ok(j(
+                        json!({ "gen": slot.gen, "items": [], "total": 0, "scanned": 0,
+                        "errors": st.errors.borrow().len(), "view": engine::view_info(st) }),
+                    ));
                 }
                 let limit = args
                     .get("limit")
@@ -451,10 +473,16 @@ impl Core {
                 )))
             }
             "activate" | "view.actions.activate" => {
-                let path = args.get("path").and_then(|p| p.as_array()).map(|a| {
-                    a.iter().map(|v| v.as_u64().map(|v| v as usize).ok_or("invalid action path"))
-                        .collect::<Result<Vec<_>, _>>()
-                }).transpose()?.unwrap_or_default();
+                let path = args
+                    .get("path")
+                    .and_then(|p| p.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .map(|v| v.as_u64().map(|v| v as usize).ok_or("invalid action path"))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
                 if method == "activate" {
                     engine::activate(&lua, st, client, index()?, n("gen"), &path, &s("key")).map(j)
                 } else {
@@ -480,14 +508,24 @@ impl Core {
                 Ok(j(engine::view_info(st)))
             }
             "view.info" => Ok(j(engine::view_info(st))),
-            "alias.conflicts" => Ok(j(engine::alias_conflicts(&lua, st, args["cached_only"] != true))),
+            "alias.conflicts" => Ok(j(engine::alias_conflicts(
+                &lua,
+                st,
+                args["cached_only"] != true,
+            ))),
             "config.schema" => Ok(j(st.options.borrow().schema())),
             "config.choices" => match s("provider").as_str() {
                 "apps" => {
                     let (apps, _) = apps::list();
-                    Ok(j(JV::Array(apps.iter().map(|a| json!({
-                        "value": a.name, "title": a.name, "path": a.path
-                    })).collect())))
+                    Ok(j(JV::Array(
+                        apps.iter()
+                            .map(|a| {
+                                json!({
+                                    "value": a.name, "title": a.name, "path": a.path
+                                })
+                            })
+                            .collect(),
+                    )))
                 }
                 "packages" => {
                     let packages = self.lua_rpc("packages", JV::Null)?;
@@ -495,10 +533,14 @@ impl Core {
                         .filter(|p| !matches!(p["name"].as_str(), Some("user" | "zwei")))
                         .map(|p| json!({ "value": p["install_name"].as_str().or_else(|| p["name"].as_str()), "title": p["title"] })).collect())))
                 }
-                "sources" => Ok(j(JV::Array(st.sources.borrow().iter()
-                    .filter(|s| !s.name.starts_with("view:"))
-                    .map(|s| json!({ "value": s.name, "title": s.title }))
-                    .collect()))),
+                "sources" => Ok(j(JV::Array(
+                    st.sources
+                        .borrow()
+                        .iter()
+                        .filter(|s| !s.name.starts_with("view:"))
+                        .map(|s| json!({ "value": s.name, "title": s.title }))
+                        .collect(),
+                ))),
                 _ => Ok(j(json!([]))),
             },
             "config.get" => {
@@ -525,7 +567,9 @@ impl Core {
                     let value = args.get("value").cloned().unwrap_or(JV::Null);
                     st.options.borrow_mut().set(&key, value, true)?;
                 } else {
-                    if st.options.borrow_mut().unset(&key)? { st.reload_pending.set(true); }
+                    if st.options.borrow_mut().unset(&key)? {
+                        st.reload_pending.set(true);
+                    }
                 }
                 engine::option_changed(st, &key);
                 let _ = self.lua_rpc("option.changed", json!({ "key": key }));
@@ -541,19 +585,31 @@ impl Core {
                 let feature = feature.as_str();
                 let target = feature.unwrap_or(&name);
                 let list = self.lua_rpc("packages", JV::Null)?;
-                let pkg = list.as_array().into_iter().flatten()
-                    .find(|p| p["name"] == target || (feature.is_none() && p["install_name"] == target))
-                    .ok_or_else(|| format!("Package `{name}` was not found. Run `zwei pkg list`."))?;
+                let pkg = list
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|p| {
+                        p["name"] == target || (feature.is_none() && p["install_name"] == target)
+                    })
+                    .ok_or_else(|| {
+                        format!("Package `{name}` was not found. Run `zwei pkg list`.")
+                    })?;
                 let owner = pkg["name"].as_str().unwrap_or(target);
-                let id = if feature.is_some() { &name } else { pkg["install_name"].as_str().unwrap_or(owner) };
+                let id = if feature.is_some() {
+                    &name
+                } else {
+                    pkg["install_name"].as_str().unwrap_or(owner)
+                };
                 let enable = method == "packages.enable";
                 let external = feature.is_none() && pkg["plugin"] == true;
-                let activating = enable && external
-                    && (pkg["enabled"] != true || pkg["load_error"] == true);
+                let activating =
+                    enable && external && (pkg["enabled"] != true || pkg["load_error"] == true);
                 if activating && client == Client::Ui && st.depth.get() > 1 {
                     st.spawner.post(Box::new(move |core| {
                         if let Err(error) = core.call(Client::Remote, "packages.enable", args) {
-                            core.st.host_call("ui.toast", &json!({ "text": error, "kind": "error" }));
+                            core.st
+                                .host_call("ui.toast", &json!({ "text": error, "kind": "error" }));
                         }
                     }));
                     return Ok(j(json!({ "started": true })));
@@ -580,10 +636,17 @@ impl Core {
                 if activating {
                     self.reload_with_package(Some((id, owner)));
                     let loaded = self.lua_rpc("packages", JV::Null).unwrap_or(JV::Null);
-                    let row = loaded.as_array().into_iter().flatten().find(|p| p["install_name"] == id);
+                    let row = loaded
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|p| p["install_name"] == id);
                     let failure = match row {
                         Some(p) if p["enabled"] == true && p["load_error"] != true => None,
-                        p => Some(p.and_then(|p| p["reason"].as_str()).unwrap_or("Package did not load")),
+                        p => Some(
+                            p.and_then(|p| p["reason"].as_str())
+                                .unwrap_or("Package did not load"),
+                        ),
                     };
                     if let Some(error) = failure {
                         if pkg["enabled"] != true {
@@ -598,7 +661,8 @@ impl Core {
                     }
                     activated = row.cloned();
                 }
-                let saved = st.options
+                let saved = st
+                    .options
                     .borrow_mut()
                     .set("packages.disabled", json!(disabled), true);
                 if saved.is_err() && activating {
@@ -668,10 +732,15 @@ impl Core {
                 Ok(j(json!(lua.used_memory())))
             }
             "search.sources" => {
-                let rows: Vec<_> = st.sources.borrow().iter()
+                let rows: Vec<_> = st
+                    .sources
+                    .borrow()
+                    .iter()
                     .filter(|s| s.root || !s.prefix.is_empty())
-                    .map(|s| json!({ "name": s.name, "title": s.title,
-                        "root": s.root && s.prefix.is_empty(), "fallback": s.fallback }))
+                    .map(|s| {
+                        json!({ "name": s.name, "title": s.title,
+                        "root": s.root && s.prefix.is_empty(), "fallback": s.fallback })
+                    })
                     .collect();
                 Ok(j(json!(rows)))
             }
@@ -740,7 +809,8 @@ impl Core {
                 }
                 Ok(j(json!({ "dir": dir, "main": dir.join("init.lua") })))
             }
-            "flow.render" => flow::render_edit(&args["graph"], args["source"].as_str()).map(|source| j(JV::String(source))),
+            "flow.render" => flow::render_edit(&args["graph"], args["source"].as_str())
+                .map(|source| j(JV::String(source))),
             "flow.read" => {
                 let path = flow_file::path(&s("path"))?;
                 let (source, revision) = flow_file::read(&path)?;

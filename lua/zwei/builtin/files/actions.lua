@@ -24,7 +24,7 @@ end
 
 local function sibling(p, suffix, e)
   local stem = F.split(path.base(p))
-  return F.free(path.dir(p) .. "/" .. stem .. (suffix or "") .. "." .. e)
+  return F.free(path.join(path.dir(p), stem .. (suffix or "") .. "." .. e))
 end
 
 local function read(p, max)
@@ -72,7 +72,7 @@ local function rename(p)
   local name = zwei.ask("Rename", { title = "Rename " .. path.base(p), default = path.base(p), ok = "Rename", icon = "symbol:pencil" })
   if not name or name == "" or name == path.base(p) then return end
   if name:find("/") then error("Names can't contain “/”", 0) end
-  local dest = path.dir(p) .. "/" .. name
+  local dest = path.join(path.dir(p), name)
   if fs.exists(dest) and dest:lower() ~= p:lower() then error("“" .. name .. "” already exists", 0) end
   sh { "/bin/mv", p, dest }
   zwei.toast("Renamed to " .. name, { icon = "file:" .. dest })
@@ -89,7 +89,7 @@ end
 
 local function duplicate(p)
   local stem, e = F.split(path.base(p))
-  local dest = F.free(path.dir(p) .. "/" .. stem .. " copy" .. (e and ("." .. e) or ""))
+  local dest = F.free(path.join(path.dir(p), stem .. " copy" .. (e and ("." .. e) or "")))
   sh { "/bin/cp", "-cRp", p, dest }
   done(dest)
 end
@@ -428,7 +428,7 @@ F.action { "Check Signature", types = { "pkg" }, group = "Installer", icon = "sy
 end }
 
 F.action { "Expand to Folder", types = { "pkg" }, group = "Installer", icon = "symbol:folder", run = function(p)
-  local dest = F.free(path.dir(p) .. "/" .. path.stem(p))
+  local dest = F.free(path.join(path.dir(p), path.stem(p)))
   local ok, err = F.run({ "/usr/sbin/pkgutil", "--expand-full", p, dest }, { title = "Expanding " .. path.base(p) })
   if not ok then error(err, 0) end
   done(dest)

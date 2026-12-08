@@ -30,19 +30,13 @@ final class ProgressHUD {
 
     init(id: String) {
         self.id = id
-        panel = HUDPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.level = .statusBar
-        panel.hasShadow = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        let glass = HoverGlass()
-        glass.cornerRadius = 20
-        let box = NSView()
-        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        panel = .overlay(level: .statusBar, radius: 20)
+        let t = Theme.current
+        label.font = t.font(13, .semibold)
+        label.textColor = t.text
         label.lineBreakMode = .byTruncatingMiddle
         detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        detail.textColor = .secondaryLabelColor
+        detail.textColor = t.dim
         detail.lineBreakMode = .byTruncatingMiddle
         bar.style = .bar
         bar.controlSize = .small
@@ -51,22 +45,21 @@ final class ProgressHUD {
         cancel.bezelStyle = .circular
         cancel.isBordered = false
         cancel.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Cancel")?
-            .withSymbolConfiguration(.init(pointSize: 17, weight: .regular).applying(.init(hierarchicalColor: .secondaryLabelColor)))
+            .withSymbolConfiguration(.init(pointSize: 17, weight: .regular).applying(.init(hierarchicalColor: t.dim)))
         cancel.target = self
         cancel.action = #selector(stop)
         cancel.toolTip = "Cancel"
-        for v in [label, detail, bar, cancel] as [NSView] { box.addSubview(v) }
         let w: CGFloat = 360, h: CGFloat = 74
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+        for v in [label, detail, bar, cancel] as [NSView] { box.addSubview(v) }
         label.frame = NSRect(x: 18, y: 44, width: w - 64, height: 18)
         bar.frame = NSRect(x: 18, y: 28, width: w - 64, height: 12)
         detail.frame = NSRect(x: 18, y: 9, width: w - 64, height: 15)
         cancel.frame = NSRect(x: w - 40, y: 24, width: 26, height: 26)
-        glass.contentView = box
-        panel.contentView = glass
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        let area = screen?.visibleFrame ?? .zero
+        let area = Theme.mouseScreen?.visibleFrame ?? .zero
         let offset = CGFloat(ProgressHUD.shown.count) * (h + 10)
-        panel.setFrame(NSRect(x: area.maxX - w - 18, y: area.maxY - h - 18 - offset, width: w, height: h), display: true)
+        panel.setFrame(NSRect(x: area.maxX - w - 18, y: area.maxY - h - 18 - offset, width: w, height: h), display: false)
+        panel.show(box)
         panel.ignoresMouseEvents = false
     }
 

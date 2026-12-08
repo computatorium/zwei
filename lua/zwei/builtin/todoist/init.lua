@@ -43,7 +43,8 @@ end end
 local function tasks(filter)
   return function()
     return { title = filter, icon = ICON, placeholder = "Search tasks",
-             items = function() return K.items("todoist", "tasks", { filter = filter }) end }
+             items = function() return K.items("todoist", "tasks", { filter = filter }) end,
+             empty = { icon = "checkmark.circle", title = "No Tasks", subtitle = "Nothing matches “" .. filter .. "”." } }
   end
 end
 
@@ -67,7 +68,8 @@ return {
     end },
     { "Todoist: Projects", icon = ICON, needs = "secret:todoist",
       view = function()
-        return { title = "Projects", icon = ICON, items = function() return K.items("todoist", "projects") end }
+        return { title = "Projects", icon = ICON, placeholder = "Search projects",
+                 items = function() return K.items("todoist", "projects") end }
       end },
     { "Todoist: Open Today", icon = ICON, run = function() td.show("today") end },
     { "Todoist: Open Upcoming", icon = ICON, run = function() td.show("upcoming") end },

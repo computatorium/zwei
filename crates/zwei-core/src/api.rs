@@ -12,6 +12,7 @@ use std::cell::{OnceCell, RefCell};
 use std::cmp::{Ordering as CmpOrdering, Reverse};
 use std::collections::BinaryHeap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,6 +52,9 @@ fn command(cmd: &LV, opts: Option<&Table>) -> mlua::Result<(Command, Option<Vec<
         }
         _ => return Err(rt("a command is a string or a list of arguments")),
     };
+    if !terminal() {
+        c.process_group(0);
+    }
     let (mut stdin, mut timeout) = (None, 0.0);
     if let Some(o) = opts {
         let cwd = str_field(o, "cwd");
@@ -68,6 +72,13 @@ fn command(cmd: &LV, opts: Option<&Table>) -> mlua::Result<(Command, Option<Vec<
         timeout = num_field(o, "timeout").unwrap_or(0.0);
     }
     Ok((c, stdin, timeout))
+}
+
+/// Whether this process has a terminal. There children stay in its foreground group, so their
+/// password prompts work and Ctrl-C reaches them; elsewhere each leads a group that stops as one.
+fn terminal() -> bool {
+    static TTY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TTY.get_or_init(|| std::fs::File::open("/dev/tty").is_ok())
 }
 
 fn read_pipe(pipe: Option<impl Read>) -> std::io::Result<Vec<u8>> {
@@ -99,7 +110,10 @@ fn collect(
                 && pid.signal(libc::SIGKILL)
         })
     });
-    let stderr = child.stderr.take().map(|r| std::thread::spawn(|| read_pipe(Some(r))));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|r| std::thread::spawn(|| read_pipe(Some(r))));
     let mut capped = false;
     let stdout = match (records, child.stdout.take()) {
         (Some(limit), Some(pipe)) => {
@@ -170,7 +184,10 @@ fn option_def(st: &State, t: &Table) -> mlua::Result<OptionDef> {
         for choice in c.sequence_values::<LV>().flatten() {
             let (value, title) = match choice {
                 LV::String(s) => (s.to_string_lossy(), String::new()),
-                LV::Table(choice) => (choice.raw_get::<String>("value")?, str_field(&choice, "title")),
+                LV::Table(choice) => (
+                    choice.raw_get::<String>("value")?,
+                    str_field(&choice, "title"),
+                ),
                 _ => continue,
             };
             if !choices.contains(&value) {
@@ -324,7 +341,11 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         let save = save.unwrap_or(false);
         let value = to_json(&value);
         st.options.borrow_mut().set(&key, value, save).map_err(rt)?;
-        if !save { st.options.borrow_mut().locate(&key, source, line.unwrap_or(0)); }
+        if !save {
+            st.options
+                .borrow_mut()
+                .locate(&key, source, line.unwrap_or(0));
+        }
 
         engine::option_changed(st, &key);
         Ok(())
@@ -356,11 +377,16 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         let schema = st.options.borrow().schema();
         from_json(lua, &schema)
     });
-    native!("opt_settings", |_l, st, (tree, managed): (Table, Option<bool>)| {
-        let tree = to_json(&LV::Table(tree));
-        st.options.borrow_mut().load_user(tree, managed.unwrap_or(false));
-        Ok(())
-    });
+    native!(
+        "opt_settings",
+        |_l, st, (tree, managed): (Table, Option<bool>)| {
+            let tree = to_json(&LV::Table(tree));
+            st.options
+                .borrow_mut()
+                .load_user(tree, managed.unwrap_or(false));
+            Ok(())
+        }
+    );
     native!("opt_block", |_l, st, _a: ()| Ok(st
         .options
         .borrow_mut()
@@ -462,7 +488,13 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             let res = match c.spawn() {
                 Ok(child) => {
                     let pid = ChildPid::new(&child);
-                    collect(child, pid, stdin, if timeout > 0.0 { timeout } else { 10.0 }, None)
+                    collect(
+                        child,
+                        pid,
+                        stdin,
+                        if timeout > 0.0 { timeout } else { 10.0 },
+                        None,
+                    )
                 }
                 Err(e) => spawn_failed(e),
             };
@@ -482,7 +514,8 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             .and_then(|o| o.raw_get::<Option<bool>>("detach").ok().flatten())
             .unwrap_or(false);
         if detach {
-            c.stdin(Stdio::null())
+            c.process_group(0)
+                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
         } else {
@@ -494,14 +527,16 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         st.callbacks
             .borrow_mut()
             .insert(id, lua.create_registry_value(cb)?);
-        let stdin = Arc::new(Mutex::new(child.stdin.take()));
-        st.procs.borrow_mut().insert(
-            id,
-            Proc {
-                pid: pid.clone(),
-                stdin: Some(stdin),
-            },
-        );
+        if !detach {
+            let stdin = Arc::new(Mutex::new(child.stdin.take()));
+            st.procs.borrow_mut().insert(
+                id,
+                Proc {
+                    pid: pid.clone(),
+                    stdin: Some(stdin),
+                },
+            );
+        }
         let (sp, epoch) = (st.spawner.clone(), st.epoch.get());
         let pipe = |r: Option<Box<dyn Read + Send>>, kind: &'static str| {
             let sp = sp.clone();
@@ -542,7 +577,11 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         );
         let sp = sp.clone();
         std::thread::spawn(move || {
-            let code = pid.wait(&mut child).ok().and_then(|s| s.code()).unwrap_or(-1);
+            let code = pid
+                .wait(&mut child)
+                .ok()
+                .and_then(|s| s.code())
+                .unwrap_or(-1);
             for t in [out, err].into_iter().flatten() {
                 let _ = t.join();
             }
@@ -573,12 +612,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         }
     });
     native!("which", |_l, _st, name: String| {
-        let path = std::env::var("PATH").unwrap_or_default();
-        let hit = path
-            .split(':')
-            .map(|d| std::path::Path::new(d).join(&name))
-            .find(|p| p.is_file());
-        Ok(hit.map(|p| p.to_string_lossy().into_owned()))
+        Ok(crate::paths::which(&name).map(|p| p.to_string_lossy().into_owned()))
     });
     native!(
         "worker",
@@ -685,15 +719,27 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             Ok(())
         }
     );
-    native!("alias_key", |_lua, _st, text: String| Ok(engine::alias_key(&text)));
-    native!("workflow_match", |lua, _st, (names, words, text): (Table, usize, String)| {
+    native!("alias_key", |_lua, _st, text: String| Ok(
+        engine::alias_key(&text)
+    ));
+    native!("workflow_match", |lua,
+                               _st,
+                               (names, words, text): (
+        Table,
+        usize,
+        String
+    )| {
         let mut rest = text.trim_start();
         let mut key = String::new();
         let mut best = None;
         for _ in 0..words {
-            if rest.is_empty() { break; }
+            if rest.is_empty() {
+                break;
+            }
             let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            if !key.is_empty() { key.push(' '); }
+            if !key.is_empty() {
+                key.push(' ');
+            }
             key.extend(rest[..end].chars().flat_map(char::to_lowercase));
             rest = rest[end..].trim_start();
             if let Some(ids) = names.raw_get::<Option<Table>>(key.as_str())? {
@@ -707,7 +753,10 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         Ok((ids, arg.map(|s| s.to_owned())))
     });
     native!("alias_conflicts", |lua, st, load: Option<bool>| {
-        crate::conv::from_json(lua, &crate::engine::alias_conflicts(lua, st, load.unwrap_or(true)))
+        crate::conv::from_json(
+            lua,
+            &crate::engine::alias_conflicts(lua, st, load.unwrap_or(true)),
+        )
     });
     native!("problems", |lua, st, _a: ()| {
         let list = st.errors.borrow().clone();
@@ -855,24 +904,27 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         }));
         Ok(())
     });
-    native!(
-        "store_write",
-        |_l, st, (path, value, origin): (String, LV, String)| {
-            let (data, sp) = (to_json(&value), st.spawner.clone());
-            crate::writer::submit(Box::new(move || {
-                let res = serde_json::to_vec(&data)
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| {
-                        crate::writer::atomic(&crate::paths::expand(&path), &b)
-                            .map_err(|e| e.to_string())
-                    });
-                if let Err(e) = res {
-                    sp.post(Box::new(move |core| core.st.report(&origin, &e)));
-                }
-            }));
-            Ok(())
-        }
-    );
+    native!("store_write", |_l,
+                            st,
+                            (path, value, origin): (
+        String,
+        LV,
+        String
+    )| {
+        let (data, sp) = (to_json(&value), st.spawner.clone());
+        crate::writer::submit(Box::new(move || {
+            let res = serde_json::to_vec(&data)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    crate::writer::atomic(&crate::paths::expand(&path), &b)
+                        .map_err(|e| e.to_string())
+                });
+            if let Err(e) = res {
+                sp.post(Box::new(move |core| core.st.report(&origin, &e)));
+            }
+        }));
+        Ok(())
+    });
     native!("power_hold", |_l, st, (kind, reason): (String, String)| {
         let raw = power::assert(&kind, &reason).map_err(rt)?;
         let id = st.next_id();
@@ -901,9 +953,10 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     });
     native!("packages", |lua, _st, _a: ()| lua
         .create_sequence_from(runtime::builtin_packages()));
-    native!("runtime_read", |_l, _st, rel: String| Ok(
-        runtime::file(&rel).map(|s| s.into_owned())
-    ));
+    native!("runtime_read", |_l, _st, rel: String| Ok(runtime::file(
+        &rel
+    )
+    .map(|s| s.into_owned())));
     native!("runtime_list", |lua, _st, prefix: String| lua
         .create_sequence_from(
             runtime::runtime_files()
@@ -995,7 +1048,9 @@ fn glob_matches(pattern: &[char], name: &[char]) -> bool {
                 n += 1;
             }
             _ => {
-                let Some((after_star, used)) = retry else { return false };
+                let Some((after_star, used)) = retry else {
+                    return false;
+                };
                 (p, n) = (after_star, used + 1);
                 retry = Some((p, n));
             }
@@ -1173,7 +1228,10 @@ mod process_tests {
     #[test]
     fn collect_drains_large_pipes_and_caps_complete_records() {
         for (script, cap) in [
-            ("head -c 262144 /dev/zero >&2; head -c 262144 /dev/zero", None),
+            (
+                "head -c 262144 /dev/zero >&2; head -c 262144 /dev/zero",
+                None,
+            ),
             (r"printf 'first\0second\0third\0'", Some(2)),
         ] {
             let mut cmd = Command::new("/bin/sh");
@@ -1239,7 +1297,10 @@ mod text_tests {
         .exec()
         .unwrap();
         cancel.store(true, Ordering::Relaxed);
-        let err = lua.load("return _zwei_native.rank('a', {'a'})").exec().unwrap_err();
+        let err = lua
+            .load("return _zwei_native.rank('a', {'a'})")
+            .exec()
+            .unwrap_err();
         assert!(err.to_string().contains("cancelled"));
     }
 
@@ -1367,7 +1428,10 @@ fn rank(
         let Some(score) = p.score(hay.slice(..), &mut matcher.borrow_mut()) else {
             continue;
         };
-        let hit = Ranked { order: (Reverse(score), i), value };
+        let hit = Ranked {
+            order: (Reverse(score), i),
+            value,
+        };
         if let Some(limit) = limit {
             if best.len() < limit {
                 best.push(hit);
@@ -1400,7 +1464,7 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
     let state = st.cloned();
     let worker_matcher = OnceCell::new();
     pure!("rank", |lua,
-                  (pattern, list, key, limit): (
+                   (pattern, list, key, limit): (
         String,
         Table,
         Option<String>,
@@ -1413,7 +1477,14 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
             Some(st) => &st.matcher,
             None => worker_matcher.get_or_init(|| RefCell::new(crate::state::new_matcher())),
         };
-        rank(lua, matcher, &pattern, &list, key.as_deref().unwrap_or("title"), limit)
+        rank(
+            lua,
+            matcher,
+            &pattern,
+            &list,
+            key.as_deref().unwrap_or("title"),
+            limit,
+        )
     });
     let done = |lua: &Lua, r: std::io::Result<()>| match r {
         Ok(()) => Ok((LV::Boolean(true), LV::Nil)),
@@ -1475,12 +1546,15 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
     pure!("fs_move", |lua, (a, b): (String, String)| {
         done(
             lua,
-            std::fs::rename(crate::paths::expand(&a), crate::paths::expand(&b)),
+            crate::paths::rename(&crate::paths::expand(&a), &crate::paths::expand(&b)),
         )
     });
     pure!("fs_move_exclusive", |lua, (a, b): (String, String)| {
-        let result = crate::paths::move_exclusive(&crate::paths::expand(&a), &crate::paths::expand(&b));
-        let collision = result.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists);
+        let result =
+            crate::paths::move_exclusive(&crate::paths::expand(&a), &crate::paths::expand(&b));
+        let collision = result
+            .as_ref()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists);
         let (ok, error) = done(lua, result)?;
         Ok((ok, error, collision))
     });
@@ -1490,7 +1564,12 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
             std::fs::copy(crate::paths::expand(&a), crate::paths::expand(&b)).map(|_| ()),
         )
     });
-    pure!("fs_relocate", |_lua, (sources, dest, moving): (Vec<String>, String, bool)| {
+    pure!("fs_relocate", |_lua,
+                          (sources, dest, moving): (
+        Vec<String>,
+        String,
+        bool
+    )| {
         Ok(match crate::paths::relocate(&sources, &dest, moving) {
             Ok(paths) => (Some(paths), None),
             Err(err) => (None, Some(err.to_string())),
@@ -1500,7 +1579,15 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
         use std::os::unix::fs::MetadataExt;
         match std::fs::metadata(crate::paths::expand(&p)) {
             Ok(m) if m.is_dir() => Ok((
-                Some(format!("{}:{}:{}:{}:{}:{}", m.dev(), m.ino(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())),
+                Some(format!(
+                    "{}:{}:{}:{}:{}:{}",
+                    m.dev(),
+                    m.ino(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec()
+                )),
                 None,
             )),
             Ok(_) => Ok((None, Some("This path is not a folder".to_string()))),

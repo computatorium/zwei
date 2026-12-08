@@ -1,16 +1,13 @@
 local game, gfx = zwei.game, zwei.gfx
+local core <const> = require "zwei.builtin.games.chesscore"
 
 local P <const>, N <const>, B <const>, R <const>, Q <const>, K <const> = 1, 2, 3, 4, 5, 6
-local VALUE <const> = { 100, 320, 330, 500, 900, 0 }
-local KNIGHT <const> = { { -2, -1 }, { -2, 1 }, { -1, -2 }, { -1, 2 }, { 1, -2 }, { 1, 2 }, { 2, -1 }, { 2, 1 } }
-local DIAG <const> = { { -1, -1 }, { -1, 1 }, { 1, -1 }, { 1, 1 } }
-local LINE <const> = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } }
-local ALL <const> = { { -1, -1 }, { -1, 1 }, { 1, -1 }, { 1, 1 }, { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } }
 
 local Ch = game.new {
-  id = "chess", title = "Chess", icon = "symbol:crown",
+  id = "chess", title = "Chess", icon = "symbol:crown", flip = true, panel = 132,
+  firsts = { "white", "black", "alternate" }, first = "Play As",
   board = { cols = 8, rows = 8, cell = 54, gap = 0, pad = 14 },
-  levels = { easy = { depth = 1, noise = 0.3 }, medium = { depth = 3, budget = 1.2 }, hard = { depth = 6, budget = 3 } },
+  levels = { easy = { depth = 1, noise = 220 }, medium = { depth = 4, budget = 0.8 }, hard = { depth = 64, budget = 2.5 } },
   looks = {
     glass = { light = { "text", 0.05 }, dark = { "accent", 0.3 }, white = "#fbfbf8", black = "#28282c" },
     wood = { light = "#eed7b2", dark = "#b7865a", board = "#6e4b2f", white = "#fffaf0", black = "#2a1d14" },
@@ -19,227 +16,128 @@ local Ch = game.new {
   },
 }
 
-local function rc(i) return (i - 1) // 8, (i - 1) % 8 end
-local function at(r, c) return (r >= 0 and r < 8 and c >= 0 and c < 8) and r * 8 + c + 1 or nil end
-local function sign(p) return p > 0 and 1 or p < 0 and -1 or 0 end
+-- UI moves are promo * 10000 + from * 100 + to, with 1-based cells (a8 = 1).
+local function ui(m)
+  return ((m >> 14) & 7) * 10000 + core.cell(m & 127) * 100 + core.cell((m >> 7) & 127)
+end
 
-function Ch.start()
-  local back = { R, N, B, Q, K, B, N, R }
+local function state(pos, keys)
   local b = {}
-  for i = 1, 64 do b[i] = 0 end
-  for c = 1, 8 do
-    b[c], b[8 + c], b[48 + c], b[56 + c] = -back[c], -P, P, back[c]
-  end
-  return { b = b, turn = 1, castle = "KQkq", ep = 0, half = 0 }
-end
-
-function Ch.at(s, i) return s.b[i] end
-function Ch.side(m) return m == 1 and "White" or "Black" end
-
-local function attacked(b, i, by)
-  local r, c = rc(i)
-  for _, dc in ipairs { -1, 1 } do
-    local j = at(r + by, c + dc)
-    if j and b[j] == P * by then return true end
-  end
-  for _, d in ipairs(KNIGHT) do
-    local j = at(r + d[1], c + d[2])
-    if j and b[j] == N * by then return true end
-  end
-  for _, d in ipairs(ALL) do
-    local j = at(r + d[1], c + d[2])
-    if j and b[j] == K * by then return true end
-  end
-  for set, kinds in pairs { [DIAG] = { B, Q }, [LINE] = { R, Q } } do
-    for _, d in ipairs(set) do
-      local rr, cc = r + d[1], c + d[2]
-      while true do
-        local j = at(rr, cc)
-        if not j then break end
-        local p = b[j]
-        if p ~= 0 then
-          if p == kinds[1] * by or p == kinds[2] * by then return true end
-          break
-        end
-        rr, cc = rr + d[1], cc + d[2]
-      end
-    end
-  end
-  return false
-end
-
-local function king(b, side)
-  for i = 1, 64 do if b[i] == K * side then return i end end
-end
-
-local function pseudo(s)
-  local b, me, out = s.b, s.turn, {}
-  local function add(from, to) out[#out + 1] = from * 100 + to end
-  for i = 1, 64 do
-    local p = b[i]
-    if sign(p) == me then
-      local kind, r, c = math.abs(p), rc(i)
-      if kind == P then
-        local f = at(r - me, c)
-        if f and b[f] == 0 then
-          add(i, f)
-          local start = me == 1 and 6 or 1
-          local f2 = at(r - 2 * me, c)
-          if r == start and b[f2] == 0 then add(i, f2) end
-        end
-        for _, dc in ipairs { -1, 1 } do
-          local t = at(r - me, c + dc)
-          if t and (sign(b[t]) == -me or t == s.ep) then add(i, t) end
-        end
-      elseif kind == N or kind == K then
-        for _, d in ipairs(kind == N and KNIGHT or ALL) do
-          local t = at(r + d[1], c + d[2])
-          if t and sign(b[t]) ~= me then add(i, t) end
-        end
-      else
-        local dirs = kind == B and DIAG or kind == R and LINE or ALL
-        for _, d in ipairs(dirs) do
-          local rr, cc = r + d[1], c + d[2]
-          while true do
-            local t = at(rr, cc)
-            if not t or sign(b[t]) == me then break end
-            add(i, t)
-            if b[t] ~= 0 then break end
-            rr, cc = rr + d[1], cc + d[2]
-          end
-        end
-      end
-    end
-  end
-  local home = me == 1 and 61 or 5
-  if b[home] == K * me and not attacked(b, home, -me) then
-    local ks, qs = me == 1 and "K" or "k", me == 1 and "Q" or "q"
-    if s.castle:find(ks, 1, true) and b[home + 1] == 0 and b[home + 2] == 0 and b[home + 3] == R * me
-      and not attacked(b, home + 1, -me) and not attacked(b, home + 2, -me) then
-      add(home, home + 2)
-    end
-    if s.castle:find(qs, 1, true) and b[home - 1] == 0 and b[home - 2] == 0 and b[home - 3] == 0
-      and b[home - 4] == R * me and not attacked(b, home - 1, -me) and not attacked(b, home - 2, -me) then
-      add(home, home - 2)
-    end
-  end
-  return out
-end
-
-function Ch.play(s, m)
-  local from, to = m // 100, m % 100
-  local b = { table.unpack(s.b, 1, 64) }
-  local p, me = b[from], s.turn
-  local captured = b[to]
-  if math.abs(p) == P and to == s.ep and captured == 0 then
-    b[to + 8 * me] = 0
-    captured = -P * me
-  end
-  b[to], b[from] = p, 0
-  local tr = rc(to)
-  if math.abs(p) == P and (tr == 0 or tr == 7) then b[to] = Q * me end
-  if math.abs(p) == K and math.abs(to - from) == 2 then
-    if to > from then b[to - 1], b[to + 1] = b[to + 1], 0 else b[to + 1], b[to - 2] = b[to - 2], 0 end
-  end
-  local castle = s.castle
-  local function drop(ch) castle = castle:gsub(ch, "") end
-  if p == K then drop("K") drop("Q") end
-  if p == -K then drop("k") drop("q") end
-  for sq, ch in pairs { [64] = "K", [57] = "Q", [8] = "k", [1] = "q" } do
-    if from == sq or to == sq then drop(ch) end
-  end
-  local ep = (math.abs(p) == P and math.abs(to - from) == 16) and (from + to) // 2 or 0
-  local half = (math.abs(p) == P or captured ~= 0) and 0 or s.half + 1
-  return { b = b, turn = -me, castle = castle, ep = ep, half = half }
+  for i = 1, 64 do b[i] = pos.b[core.sq(i)] end
+  local fen = pos:fen()
+  keys[#keys + 1] = fen:match("^%S+ %S+ %S+ %S+")
+  return { b = b, turn = pos.side, fen = fen, half = pos.half, keys = keys }
 end
 
 local cache = setmetatable({}, { __mode = "k" })
 
-function Ch.moves(s)
+local function info(s)
   local hit = cache[s]
   if hit then return hit end
-  local legal, caps = {}, {}
-  for _, m in ipairs(pseudo(s)) do
-    local n = Ch.play(s, m)
-    local k = king(n.b, s.turn)
-    if k and not attacked(n.b, k, -s.turn) then
-      local victim = s.b[m % 100]
-      if victim ~= 0 then caps[#caps + 1] = { m, VALUE[math.abs(victim)] } else legal[#legal + 1] = m end
-    end
+  local pos = core.load(s.fen)
+  local legal = pos:legal()
+  local moves, map = {}, {}
+  for i, m in ipairs(legal) do
+    moves[i] = ui(m)
+    map[moves[i]] = m
   end
-  table.sort(caps, function(a, b) return a[2] > b[2] end)
-  local out = {}
-  for _, c in ipairs(caps) do out[#out + 1] = c[1] end
-  for _, m in ipairs(legal) do out[#out + 1] = m end
-  cache[s] = out
-  return out
+  hit = { pos = pos, legal = legal, moves = moves, map = map, check = pos:check() }
+  cache[s] = hit
+  return hit
 end
 
-local function check(s)
-  local k = king(s.b, s.turn)
-  return k ~= nil and attacked(s.b, k, -s.turn)
+function Ch.start() return state(core.load(core.START), {}) end
+function Ch.from(fen) return state(core.load(fen), {}) end
+function Ch.at(s, i) return s.b[i] end
+function Ch.side(m) return m == 1 and "White" or "Black" end
+function Ch.moves(s) return info(s).moves end
+function Ch.cells(m) return { m % 10000 // 100, m % 100 } end
+
+function Ch.play(s, m)
+  local pos = core.load(s.fen)
+  pos:make(info(s).map[m] or error("illegal move " .. tostring(m)))
+  local keys = {}
+  if pos.half > 0 then table.move(s.keys, 1, #s.keys, 1, keys) end
+  return state(pos, keys)
+end
+
+local function repeats(s)
+  local key, n = s.keys[#s.keys], 0
+  for _, k in ipairs(s.keys) do if k == key then n = n + 1 end end
+  return n
 end
 
 function Ch.winner(s)
-  if #Ch.moves(s) == 0 then return check(s) and -s.turn or 0 end
-  if s.half >= 100 then return 0 end
-  for i = 1, 64 do
-    local p = math.abs(s.b[i])
-    if p ~= 0 and p ~= K then return nil end
-  end
-  return 0
+  local i = info(s)
+  if #i.legal == 0 then return i.check and -s.turn or 0 end
+  if s.half >= 100 or repeats(s) >= 3 or i.pos:insufficient() then return 0 end
 end
 
-function Ch.status(s) return check(s) and "Check" or nil end
+function Ch.reason(s)
+  local i = info(s)
+  if #i.legal == 0 then return i.check and "Checkmate" or "Stalemate" end
+  if s.half >= 100 then return "Fifty-move rule" end
+  if repeats(s) >= 3 then return "Threefold repetition" end
+  if i.pos:insufficient() then return "Insufficient material" end
+end
 
-function Ch.score(s)
-  local total = 0
-  for i = 1, 64 do
-    local p = s.b[i]
-    if p ~= 0 then
-      local kind, side = math.abs(p), sign(p)
-      local r, c = rc(i)
-      local v = VALUE[kind]
-      if kind == N or kind == B then
-        v = v + (7 - math.abs(r - 3.5) - math.abs(c - 3.5)) * 5
-      elseif kind == P then
-        v = v + (side == 1 and (6 - r) or (r - 1)) * 7 + (c >= 2 and c <= 5 and 6 or 0)
-      elseif kind == K then
-        v = v + (((side == 1 and r == 7) or (side == -1 and r == 0)) and 20 or 0)
-      end
-      total = total + v * side
-    end
-  end
-  return total * s.turn
+function Ch.status(s) return info(s).check and "Check" or nil end
+
+function Ch.alert(s)
+  if not info(s).check then return nil end
+  for i = 1, 64 do if s.b[i] == K * s.turn then return i end end
+end
+
+function Ch.notation(s, m)
+  local i = info(s)
+  return i.pos:san(i.map[m], i.legal)
 end
 
 function Ch.pick(s, i, sel)
   if sel then
+    local found = {}
     for _, m in ipairs(Ch.moves(s)) do
-      if m // 100 == sel and m % 100 == i then return m end
+      if m % 10000 // 100 == sel and m % 100 == i then found[#found + 1] = m end
     end
+    if #found > 1 then
+      table.sort(found, function(a, b) return a > b end)
+      return { choose = found }
+    end
+    if found[1] then return found[1] end
   end
-  if sign(s.b[i]) == s.turn then return { select = i } end
+  if s.b[i] * s.turn > 0 then return { select = i } end
 end
+
+Ch.choose_keys = { q = 1, r = 2, b = 3, n = 4 }
+
+function Ch.choice(s, m, x, y, size, L) Ch.piece(m // 10000 * s.turn, x, y, size, 1, L) end
 
 function Ch.targets(s, sel)
   local out = {}
   for _, m in ipairs(Ch.moves(s)) do
-    if m // 100 == sel then out[#out + 1] = m % 100 end
+    if m % 10000 // 100 == sel then out[#out + 1] = m % 100 end
   end
   return out
 end
 
-function Ch.hinted(m) return m end
+--- Worker entry: search the position in `a.state` and return a UI move.
+function Ch.work(a)
+  local s = a.state
+  local pos = core.load(s.fen)
+  for k = 1, #s.keys - 1 do pos:remember(core.load(s.keys[k]).hash) end
+  local m, stats = pos:think { budget = a.budget, depth = a.depth, noise = a.noise }
+  if a.info then return { m and ui(m), stats } end
+  return m and ui(m)
+end
 
-function Ch.tile(i, x, y, w, h)
-  local r, c = rc(i)
+function Ch.tile(i, x, y, w, h, _, flip)
+  local r, c = (i - 1) // 8, (i - 1) % 8
   gfx.color((r + c) % 2 == 0 and "light" or "dark")
   gfx.rect("fill", x, y, w, h)
   gfx.font(9, "semibold")
   gfx.color((r + c) % 2 == 0 and "dark" or "light")
-  if c == 0 then gfx.text(tostring(8 - r), x + 3, y + 2) end
-  if r == 7 then gfx.text(string.char(97 + c), x, y + h - 13, { w = w - 3, align = "right" }) end
+  if c == (flip and 7 or 0) then gfx.text(tostring(8 - r), x + 3, y + 2) end
+  if r == (flip and 0 or 7) then gfx.text(string.char(97 + c), x, y + h - 13, { w = w - 3, align = "right" }) end
 end
 
 local SHAPES <const> = {

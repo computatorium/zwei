@@ -318,12 +318,7 @@ local function describe(it, list, pre, map)
         if type(checked) == "function" then checked = checked() end
         d.checked = checked or nil
         d.mixed = e.mixed
-        local reason = e.disabled
-        if e.needs then
-          local ok, why = zwei.has(e.needs)
-          if not ok then reason = why end
-        end
-        d.disabled = reason == true and "Unavailable" or reason or nil
+        d.disabled = zwei.has.why(e)
         if e.items then d.children = describe(it, e.items, ref .. ".", map) end
       end
       out[#out + 1] = d

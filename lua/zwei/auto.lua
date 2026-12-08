@@ -24,7 +24,7 @@ function M.jxa(script, args, cb)
 end
 
 function M.tell(app, body, cb)
-  return M.osa(string.format('tell application %q\n%s\nend tell', app, body), cb)
+  return M.osa("tell application " .. zwei.str.applescript(app) .. "\n" .. body .. "\nend tell", cb)
 end
 
 function M.shortcut(name, input, cb)
@@ -39,38 +39,24 @@ function M.shortcut(name, input, cb)
   return zwei.proc.sh(argv, { stdin = stdin, timeout = 120 }, cb)
 end
 
-M.browsers = {
-  { id = "com.apple.Safari", name = "Safari", webkit = true },
-  { id = "com.apple.SafariTechnologyPreview", name = "Safari Technology Preview", webkit = true },
-  { id = "com.google.Chrome", name = "Google Chrome" },
-  { id = "company.thebrowser.Browser", name = "Arc" },
-  { id = "com.brave.Browser", name = "Brave Browser" },
-  { id = "com.microsoft.edgemac", name = "Microsoft Edge" },
-  { id = "com.vivaldi.Vivaldi", name = "Vivaldi" },
-  { id = "org.chromium.Chromium", name = "Chromium" },
-  { id = "com.kagi.kagimacOS", name = "Orion", webkit = true },
-}
-
----The front browser's current tab: `{url, title, app}`. Uses `app` (name or bundle id) when given.
+---The front (or named) browser's current tab: `{url, title, app}`. `app` is a name or bundle id.
 function M.tab(app)
-  local b
-  local front = zwei.app.front and zwei.app.front()
-  for _, x in ipairs(M.browsers) do
-    if app and (x.id == app or x.name:lower() == app:lower()) then b = x break end
-    if not app and front and front.id == x.id then b = x break end
+  local B <const> = require "zwei.kit.browser"
+  local scripted = B.scripting()
+  local id
+  if app then
+    local a = scripted[app] and { id = app } or zwei.app.find(app)
+    id = a and scripted[a.id] and a.id
+  else
+    local front = zwei.app.front()
+    id = front and scripted[front.id] and front.id or zwei.tbl.find(B.recent(), function(x) return scripted[x] ~= nil end)
   end
-  if not b and not app then
-    for _, x in ipairs(M.browsers) do
-      if N.host("app.running.one", { id = x.id }) ~= nil then b = x break end
-    end
-  end
-  if not b then return nil, "no supported browser is running" end
-  local body = b.webkit and "set t to current tab of front window\nreturn (URL of t) & linefeed & (name of t)"
-    or "set t to active tab of front window\nreturn (URL of t) & linefeed & (title of t)"
-  local out, err = M.osa(string.format('tell application id %q\n%s\nend tell', b.id, body), { timeout = 5 })
-  if not out then return nil, err end
-  local url, title = out:match("^([^\n]*)\n?(.*)$")
-  return { url = url, title = title, app = b.name }
+  if not id then return nil, "no supported browser is running" end
+  local ok, t = pcall(B.front, id)
+  if not ok then return nil, t end
+  if not t then return nil, "no browser window is open" end
+  local a = zwei.app.find(id)
+  return { url = t.url, title = t.title, app = a and a.name or id }
 end
 
 function M.shortcuts()
