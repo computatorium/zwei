@@ -43,7 +43,7 @@ class LuaSemanticTextView: NSTextView {
     /// One worker and type index for every editor; its state is only touched on its queue.
     private static let shared = LuaSemanticWorker()
     private var worker: LuaSemanticWorker { Self.shared }
-    private var analysis: LuaSemantic?
+    private(set) var analysis: LuaSemantic?
     private var pending: (work: DispatchWorkItem, ticket: LuaAnalysisTicket)?
     private var revision = 0
     private var completionRequest: (position: Int, automatic: Bool)?
@@ -76,6 +76,7 @@ class LuaSemanticTextView: NSTextView {
                 self.pending = nil
                 self.analysis = result
                 self.underline(result.issues)
+                self.analysisDidChange()
                 if let request = self.completionRequest,
                    self.selectedRange() == NSRange(location: request.position, length: 0),
                    self.window?.firstResponder === self {
@@ -88,21 +89,25 @@ class LuaSemanticTextView: NSTextView {
         worker.queue.asyncAfter(deadline: .now() + 0.11, execute: work)
     }
 
+    /// Called on the main thread whenever fresh analysis lands.
+    func analysisDidChange() {}
+
+    /// Show completions for the word at the caret; the default is AppKit's list.
+    func presentCompletions(_ analysis: LuaSemantic, range: NSRange, automatic: Bool) {
+        if automatic, analysis.completion(range: range, in: string as NSString).count < 2 { return }
+        super.complete(nil)
+    }
+
     override func didChangeText() {
         super.didChangeText()
         updateLuaAnalysis()
-    }
-
-    override func insertText(_ insertString: Any, replacementRange: NSRange) {
-        super.insertText(insertString, replacementRange: replacementRange)
-        if let text = insertString as? String, text == "." || text == ":" { showCompletions(nil, automatic: true) }
     }
 
     override func complete(_ sender: Any?) {
         showCompletions(sender, automatic: false)
     }
 
-    private func showCompletions(_ sender: Any?, automatic: Bool) {
+    func showCompletions(_ sender: Any?, automatic: Bool) {
         guard !hasMarkedText(), selectedRange().length == 0 else { return }
         guard let analysis else {
             completionRequest = (selectedRange().location, automatic)
@@ -110,8 +115,7 @@ class LuaSemanticTextView: NSTextView {
         }
         let range = rangeForUserCompletion
         guard range.location != NSNotFound else { return }
-        if automatic, analysis.completion(range: range, in: string as NSString).count < 2 { return }
-        super.complete(sender)
+        presentCompletions(analysis, range: range, automatic: automatic)
     }
 
     override var rangeForUserCompletion: NSRange {
@@ -195,12 +199,12 @@ class LuaSemanticTextView: NSTextView {
         if let issue { reveal(issue.range) }
     }
 
-    private func reveal(_ range: NSRange) {
+    func reveal(_ range: NSRange) {
         setSelectedRange(range)
         scrollRangeToVisible(range)
     }
 
-    private func show(_ info: LuaSemantic.Reference) {
+    func show(_ info: LuaSemantic.Reference) {
         guard let window else { return }
         let label = NSTextField(wrappingLabelWithString: info.symbol.description(info.name))
         label.font = .monospacedSystemFont(ofSize: 12, weight: .regular)

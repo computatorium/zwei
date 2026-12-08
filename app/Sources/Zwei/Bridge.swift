@@ -113,7 +113,7 @@ enum Host {
         let text: String?
         switch result {
         case let s as String: text = JSON.string([s]).map { String($0.dropFirst().dropLast()) }
-        case let b as Bool: text = b ? "true" : "false"
+        case let n as NSNumber where CFGetTypeID(n) == CFBooleanGetTypeID(): text = n.boolValue ? "true" : "false"
         case let n as NSNumber: text = n.stringValue
         default: text = JSON.string(result)
         }

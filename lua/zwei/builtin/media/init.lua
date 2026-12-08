@@ -13,7 +13,8 @@ end
 local function now_label()
   local n = media.now()
   if not n then return nil end
-  return (n.playing and "Playing · " or "Paused · ") .. n.title .. " — " .. n.artist
+  local artist = (n.artist or "") ~= "" and (" — " .. n.artist) or ""
+  return (n.playing and "Playing · " or "Paused · ") .. (n.title or "") .. artist
 end
 
 local function devices(kind)

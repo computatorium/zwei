@@ -72,7 +72,20 @@ pub unsafe extern "C" fn zwei_call(method: *const c_char, args: *const c_char) -
         return out(r#"{"ok":false,"error":"not started"}"#.into());
     };
     let method = text(method);
-    let args: JV = serde_json::from_str(&text(args)).unwrap_or(JV::Null);
+    let raw = text(args);
+    let args: JV = if raw.is_empty() {
+        JV::Null
+    } else {
+        match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                return out(
+                    json!({ "ok": false, "error": format!("bad args for {method}: {e}") })
+                        .to_string(),
+                )
+            }
+        }
+    };
     let reply = catch_unwind(AssertUnwindSafe(|| core.call(Client::Ui, &method, args)));
     out(match reply {
         Ok(Ok(Out::Raw(s))) => format!("{{\"ok\":true,\"result\":{s}}}"),

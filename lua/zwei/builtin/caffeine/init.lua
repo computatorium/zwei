@@ -34,13 +34,20 @@ local function release()
   end
 end
 
+-- `pmset disablesleep` outlives Zwei, so saved.lid remembers to undo it after a crash.
+local function lid_off(sync)
+  S.lid = false
+  local function off()
+    power.nosleep(false)
+    if power.nosleep() == false then saved.lid = nil end
+  end
+  if sync then off() else zwei.go(off) end
+end
+
 local function stop(reason)
   if not active() then return end
   release()
-  if S.lid then
-    zwei.go(power.nosleep, false)
-    S.lid = false
-  end
+  if S.lid then lid_off() end
   S.ends, saved.ends = nil, nil
   if reason == "done" and opt().notify.done then zwei.notify { title = "Caffeine", body = "Your Mac can sleep again" } end
   if reason and reason ~= "done" and reason ~= "user" then zwei.toast("Caffeine off: " .. reason) end
@@ -55,15 +62,9 @@ local function watch()
   if b and not b.plugged then
     if o.stop.on_battery then return stop("unplugged") end
     if o.stop.battery > 0 and b.percent <= o.stop.battery then return stop("battery low") end
-    if S.lid and not o.lid.on_battery then
-      zwei.go(power.nosleep, false)
-      S.lid = false
-    end
+    if S.lid and not o.lid.on_battery then lid_off() end
   end
-  if S.lid and S.lid_until and os.time() > S.lid_until then
-    zwei.go(power.nosleep, false)
-    S.lid = false
-  end
+  if S.lid and S.lid_until and os.time() > S.lid_until then lid_off() end
   refresh()
 end
 
@@ -89,12 +90,10 @@ local function start(secs)
   saved.ends = S.ends or 0
   if S.ends then S.timer = zwei.timer.after(secs, function() stop("done") end) end
   S.watch = zwei.timer.every(60, watch)
-  if S.lid and not o.lid.awake then
-    zwei.go(power.nosleep, false)
-    S.lid = false
-  end
+  if S.lid and not o.lid.awake then lid_off() end
   if o.lid.awake and not S.lid and zwei.has { "hw:lid" } then
     zwei.go(function()
+      saved.lid = true
       local ok, err = power.nosleep(true)
       if ok then
         S.lid = true
@@ -258,6 +257,7 @@ return {
   },
   setup = function()
     local o = opt()
+    if saved.lid then lid_off(true) end
     if o.restore and saved.ends ~= nil then
       if saved.ends == 0 then start(0) elseif saved.ends > os.time() then start(saved.ends - os.time()) end
     elseif o.start_on_launch then
@@ -266,6 +266,6 @@ return {
   end,
   teardown = function()
     release()
-    if S.lid then zwei.go(power.nosleep, false) end
+    if S.lid then lid_off(true) end
   end,
 }

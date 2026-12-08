@@ -120,6 +120,11 @@ enum FileInfo {
         return i
     }
 
+    /// Text of a file, at most `max` bytes.
+    static func text(_ url: URL, _ max: Int = 4 * 1024 * 1024) -> String? {
+        read(url.path, max).flatMap { text($0.0) }
+    }
+
     static func read(_ path: String, _ max: Int = codeLimit, tail: Bool = false) -> (Data, Bool)? {
         guard let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
@@ -1041,7 +1046,7 @@ enum FileInfo {
         let para = NSMutableParagraphStyle()
         para.paragraphSpacing = 8
         let out = NSMutableAttributedString(string: (u?.host ?? t) + "\n", attributes: [.font: theme.makeFont(22, .semibold), .foregroundColor: theme.text, .paragraphStyle: para])
-        out.append(NSAttributedString(string: t, attributes: [.font: theme.makeFont(13), .foregroundColor: NSColor.linkColor, .link: u as Any]))
+        out.append(NSAttributedString(string: t, attributes: [.font: theme.makeFont(13), .foregroundColor: theme.accent, .link: u as Any]))
         s.body = .prose(out)
     }
 
@@ -1064,7 +1069,7 @@ enum FileInfo {
     }
 
     private static func calendar(_ s: Spec, _ url: URL) {
-        guard let t = try? String(contentsOf: url, encoding: .utf8) else { return }
+        guard let t = text(url) else { return }
         var events: [[String: String]] = []
         var cur: [String: String]?
         for l in unfold(t) {
@@ -1104,7 +1109,7 @@ enum FileInfo {
     }
 
     private static func contact(_ s: Spec, _ url: URL) {
-        guard let t = (try? String(contentsOf: url, encoding: .utf8)) ?? (try? String(contentsOf: url, encoding: .isoLatin1)) else { return }
+        guard let t = text(url) else { return }
         let cards = t.components(separatedBy: "BEGIN:VCARD").dropFirst()
         guard let first = cards.first else { return }
         var photo: NSImage?
@@ -1183,7 +1188,7 @@ enum FileInfo {
     }
 
     private static func mail(_ s: Spec, _ url: URL) {
-        guard var raw = (try? String(contentsOf: url, encoding: .utf8)) ?? (try? String(contentsOf: url, encoding: .isoLatin1)) else { return }
+        guard var raw = text(url) else { return }
         if url.pathExtension == "emlx", let nl = raw.firstIndex(of: "\n") { raw = String(raw[raw.index(after: nl)...]) }
         raw = raw.replacingOccurrences(of: "\r\n", with: "\n")
         func split(_ part: String) -> ([String: String], String) {
@@ -1201,8 +1206,9 @@ enum FileInfo {
         var text = "", html = "", files: [String] = []
         func walk(_ h: [String: String], _ body: String, depth: Int) {
             let type = h["content-type"]?.lowercased() ?? "text/plain"
-            if type.hasPrefix("multipart/"), depth < 6, let b = (h["content-type"] ?? "").components(separatedBy: "boundary=").dropFirst().first {
-                let boundary = "--" + b.split(separator: ";").first!.trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+            if type.hasPrefix("multipart/"), depth < 6, let b = (h["content-type"] ?? "").components(separatedBy: "boundary=").dropFirst().first,
+               let token = b.split(separator: ";").first?.trimmingCharacters(in: CharacterSet(charactersIn: "\" ")), !token.isEmpty {
+                let boundary = "--" + token
                 for part in body.components(separatedBy: boundary).dropFirst() where !part.hasPrefix("--") {
                     let (ph, pb) = split(String(part.drop { $0 == "\n" }))
                     walk(ph, pb, depth: depth + 1)

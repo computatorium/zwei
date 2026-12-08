@@ -43,12 +43,12 @@ fn compile(files: &[(String, String)], out: &Path, code: &mut String) {
         if !rel.starts_with("zwei/") || !rel.ends_with(".lua") || rel == "zwei/template.lua" {
             continue;
         }
-        let Ok(src) = std::fs::read_to_string(abs) else {
-            continue;
-        };
-        let Ok(f) = lua.load(&src).set_name(format!("@{rel}")).into_function() else {
-            continue;
-        };
+        let src = std::fs::read_to_string(abs).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        let f = lua
+            .load(&src)
+            .set_name(format!("@{rel}"))
+            .into_function()
+            .unwrap_or_else(|e| panic!("{rel} does not compile: {e}"));
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, f.dump(false)).unwrap();

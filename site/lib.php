@@ -208,7 +208,10 @@ function public_manifest(?array $data, ?string $tag = null): ?array {
         $assets[$arch] = ['url' => $url, 'sha256' => strtolower($sha)];
     }
     if (!$assets) return null;
-    return ['version' => $version, 'notes' => is_string($data['notes'] ?? null) ? $data['notes'] : '', 'assets' => $assets];
+    $out = ['version' => $version, 'notes' => is_string($data['notes'] ?? null) ? $data['notes'] : '', 'assets' => $assets];
+    $commit = $data['commit'] ?? '';
+    if (is_string($commit) && preg_match('/^[a-f0-9]{40}$/D', $commit)) $out['commit'] = $commit;
+    return $out;
 }
 
 function remote_manifest(array $rel): ?array {

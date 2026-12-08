@@ -88,7 +88,6 @@ return {
     C("things", "todos", { title = "Things Today", params = { list = "today" } }),
     C("obsidian", "daily", { title = "Obsidian Daily Note" }),
     C("obsidian", "notes", { title = "Search Obsidian Notes" }),
-    C("onepassword", "items", { title = "Search 1Password", keywords = { "password", "login" } }),
     C("spotify", "search", { title = "Search Spotify" }),
 
     C("system", "nightshift", { title = "Toggle Night Shift", params = { state = "toggle" }, done = "Night Shift toggled" }),

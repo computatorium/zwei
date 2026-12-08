@@ -66,13 +66,23 @@ function M.cache(key, ttl, fn)
   return value
 end
 
+local function quoted(s) return '"' .. s:gsub('[\\"]', "\\%0") .. '"' end
+
+-- The secret never goes on a command line: the app uses the Security framework, the CLI pipes to `security -i`.
 function M.secret(key, value)
   local service = "zwei." .. (N.owner() or "user")
+  if not zwei.headless then
+    if value == nil then return N.host("kc.get", { service = service, account = key }) end
+    return N.host("kc.set", { service = service, account = key, value = value }) == true
+  end
   if value == nil then
     local r = N.proc_run_sync({ "security", "find-generic-password", "-s", service, "-a", key, "-w" }, {})
     return r.ok and (r.stdout:gsub("\n$", "")) or nil
   end
-  return N.proc_run_sync({ "security", "add-generic-password", "-U", "-s", service, "-a", key, "-w", value }, {}).ok
+  if tostring(value):find("[\r\n]") then return false end
+  local cmd = "add-generic-password -U -s " .. quoted(service) .. " -a " .. quoted(key) .. " -w " .. quoted(tostring(value))
+  local r = N.proc_run_sync({ "security", "-i" }, { stdin = cmd .. "\n" })
+  return r.ok and r.stderr == ""
 end
 
 zwei.on("zwei.quit", M.flush)

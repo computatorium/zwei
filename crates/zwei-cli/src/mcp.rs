@@ -1,7 +1,7 @@
 //! `zwei mcp`: a Model Context Protocol server on stdio, and registering it
 //! with agent tools.
 use serde_json::{json, Map, Value as JV};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -557,7 +557,7 @@ impl Srv {
                     }
                     let changed = out != src;
                     if changed {
-                        std::fs::write(&p, &out).map_err(|e| e.to_string())?;
+                        zwei_core::writer::atomic(&p, out.as_bytes()).map_err(|e| e.to_string())?;
                     }
                     rows.push(json!({ "path": p, "changed": changed }));
                 }
@@ -1014,8 +1014,15 @@ fn error(id: &JV, code: i64, msg: &str, data: Option<JV>) -> JV {
 
 impl Srv {
     fn handle(&mut self, m: &JV) -> Option<JV> {
-        let method = m.get("method")?.as_str()?;
-        let id = m.get("id")?.clone();
+        let id = m.get("id").cloned();
+        let Some(method) = m.get("method").and_then(JV::as_str) else {
+            // A reply from the client carries `result` or `error` and needs no answer.
+            let reply = m.get("result").is_some() || m.get("error").is_some();
+            return id
+                .filter(|_| !reply)
+                .map(|id| error(&id, -32600, "invalid request: missing method", None));
+        };
+        let id = id?;
         let p = m.get("params").cloned().unwrap_or_else(|| json!({}));
         let modern = p["_meta"][VKEY].as_str();
         if let Some(v) = modern {
@@ -1109,26 +1116,27 @@ pub fn serve(paths: Paths) -> Result<(), String> {
     let stdout = std::io::stdout();
     let mut stdin = std::io::stdin().lock();
     let mut buf = Vec::new();
-    loop {
+    let mut read = |buf: &mut Vec<u8>| {
         buf.clear();
-        if stdin
-            .read_until(b'\n', &mut buf)
-            .map_err(|e| e.to_string())?
-            == 0
-        {
+        stdin
+            .by_ref()
+            .take(MAX_LINE)
+            .read_until(b'\n', buf)
+            .map_err(|e| e.to_string())
+    };
+    loop {
+        if read(&mut buf)? == 0 {
             break;
         }
-        let line = String::from_utf8_lossy(&buf);
-        if line.trim().is_empty() {
-            continue;
-        }
-        let reply = match serde_json::from_str::<JV>(&line) {
-            Ok(JV::Array(batch)) => {
-                let out: Vec<JV> = batch.iter().filter_map(|m| srv.handle(m)).collect();
-                (!out.is_empty()).then_some(JV::Array(out))
+        let reply = if buf.len() as u64 == MAX_LINE && buf.last() != Some(&b'\n') {
+            while read(&mut buf)? > 0 && buf.last() != Some(&b'\n') {}
+            Some(error(&JV::Null, -32600, "request too large", None))
+        } else {
+            let line = String::from_utf8_lossy(&buf);
+            if line.trim().is_empty() {
+                continue;
             }
-            Ok(m) => srv.handle(&m),
-            Err(e) => Some(error(&JV::Null, -32700, &format!("parse error: {e}"), None)),
+            message(&mut srv, &line)
         };
         if let Some(r) = reply {
             let mut out = stdout.lock();
@@ -1138,6 +1146,26 @@ pub fn serve(paths: Paths) -> Result<(), String> {
     }
     srv.drop_core();
     Ok(())
+}
+
+/// Longest JSON-RPC line read from stdin.
+const MAX_LINE: u64 = 16 << 20;
+
+fn message(srv: &mut Srv, line: &str) -> Option<JV> {
+    match serde_json::from_str::<JV>(line) {
+        Ok(JV::Array(batch)) if batch.is_empty() => Some(error(
+            &JV::Null,
+            -32600,
+            "invalid request: empty batch",
+            None,
+        )),
+        Ok(JV::Array(batch)) => {
+            let out: Vec<JV> = batch.iter().filter_map(|m| srv.handle(m)).collect();
+            (!out.is_empty()).then_some(JV::Array(out))
+        }
+        Ok(m) => srv.handle(&m),
+        Err(e) => Some(error(&JV::Null, -32700, &format!("parse error: {e}"), None)),
+    }
 }
 
 /// Write the embedded `zwei/**` runtime under `dir`, read-only, with a
@@ -1616,7 +1644,11 @@ fn snippets(path: &Path, home: &Path, dry: bool) -> Result<String, String> {
         .find(|(n, _)| *n == "vscode/snippets.json")
         .and_then(|(_, s)| serde_json::from_str(s).ok())
         .unwrap_or_default();
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}; left unchanged", tilde(path, home))),
+    };
     let mut all: Map<String, JV> = if text.trim().is_empty() {
         Map::new()
     } else {

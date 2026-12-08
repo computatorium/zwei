@@ -7,7 +7,7 @@ package.loaded.zwei = zwei
 
 local modules <const> = {}
 for name in ([[anim app audio auto bar calc clip designer dev drag files flow fs game gfx help http json key kit love media menu mouse nl notify
-  path power preview proc screen store str sys tbl time timer ui url win]]):gmatch("%a+") do
+  path power preview proc screen spans store str sys tbl time timer ui url win]]):gmatch("%a+") do
   modules[name] = true
 end
 
@@ -80,6 +80,7 @@ print = zwei.log
 local listeners <const> = {}
 
 function zwei.on(name, fn)
+  assert(type(fn) == "function", "zwei.on expects a function")
   local list = listeners[name]
   if not list then
     list = {}
@@ -150,6 +151,7 @@ zwei.option = setmetatable({
   origin = N.opt_origin,
   schema = N.opt_schema,
   watch = function(key, fn)
+    assert(type(fn) == "function", "zwei.option.watch expects a function")
     local w = { key, fn }
     watchers[#watchers + 1] = w
     return function()

@@ -153,6 +153,14 @@ function M.editor(spec)
   return n
 end
 
+---Calculator pad: `{ value =, answers = { { text?, plain?, err? } }, spans = { { i, j, kind } }, on = fn(text) }`.
+function M.pad(spec)
+  local n = node("pad", spec, { "focus" }, { change = spec.on })
+  n.p.value, n.p.answers = spec.value or "", spec.answers or {}
+  n.p.spans = require("zwei.spans").flat(n.p.value, spec.spans)
+  return n
+end
+
 function M.stepper(spec)
   local n = node("stepper", spec, { "min", "max", "step", "unit", "enabled", "integer" }, { bind = spec.bind, change = spec.on })
   n.p.value = spec.value

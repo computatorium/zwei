@@ -1,4 +1,6 @@
 local gfx, ui = zwei.gfx, zwei.ui
+local battery <const> = require "zwei.builtin.monitor.battery"
+local focus <const> = require "zwei.builtin.monitor.focus"
 local LEN <const> = 30
 local H = { cpu = {}, mem = {}, rx = {}, tx = {} }
 local now, seq = {}, 0
@@ -104,13 +106,15 @@ local function top()
 end
 
 return {
-  name = "monitor", title = "System Monitor", icon = "symbol:waveform.path.ecg", order = 61,
+  name = "monitor", title = "Status Items", icon = "symbol:waveform.path.ecg", order = 61,
+  summary = "CPU, memory, network, battery and Focus in the menu bar",
   needs = { "host" },
   options = {
-    { "style", "cpu+mem", choices = { "cpu", "cpu+mem", "net", "text" }, title = "Show" },
-    { "interval", 2, min = 1, max = 10, unit = "s", title = "Update Every" },
+    { "style", "cpu+mem", choices = { "cpu", "cpu+mem", "net", "text" }, title = "Show", group = "System Monitor" },
+    { "interval", 2, min = 1, max = 10, unit = "s", title = "Update Every", group = "System Monitor" },
+    battery.option, focus.option,
   },
-  bar = {
+  bar = { {
     id = "monitor", order = 20, default = false, draw = draw,
     every = function() return opt().interval end,
     state = function()
@@ -140,5 +144,5 @@ return {
           run = function() zwei.sh { "open", "-b", "com.apple.ActivityMonitor" } end },
       }
     end,
-  },
+  }, battery.bar, focus.bar },
 }

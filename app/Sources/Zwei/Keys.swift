@@ -19,7 +19,81 @@ enum Keys {
         "f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4, "f5": kVK_F5, "f6": kVK_F6, "f7": kVK_F7,
         "f8": kVK_F8, "f9": kVK_F9, "f10": kVK_F10, "f11": kVK_F11, "f12": kVK_F12,
     ]
-    static let names: [Int: String] = Dictionary(codes.map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+    /// Keypad keys read as the keys they type.
+    private static let keypad: [Int: String] = [
+        kVK_ANSI_KeypadEnter: "enter", kVK_ANSI_Keypad0: "0", kVK_ANSI_Keypad1: "1", kVK_ANSI_Keypad2: "2", kVK_ANSI_Keypad3: "3",
+        kVK_ANSI_Keypad4: "4", kVK_ANSI_Keypad5: "5", kVK_ANSI_Keypad6: "6", kVK_ANSI_Keypad7: "7", kVK_ANSI_Keypad8: "8",
+        kVK_ANSI_Keypad9: "9", kVK_ANSI_KeypadPlus: "+", kVK_ANSI_KeypadMinus: "-", kVK_ANSI_KeypadMultiply: "*",
+        kVK_ANSI_KeypadDivide: "/", kVK_ANSI_KeypadDecimal: ".", kVK_ANSI_KeypadEquals: "=",
+    ]
+    /// Physical (US ANSI) names; `name(_:)` is what a key types on the current layout.
+    static let names: [Int: String] = Dictionary(codes.map { ($1, $0) }, uniquingKeysWith: { a, _ in a }).merging(keypad) { a, _ in a }
+
+    /// Keys matched by position on every layout, as macOS matches Command-digit and Command-`.
+    private static let positional: Set<String> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "`"]
+    private static let layoutLock = NSLock()
+    nonisolated(unsafe) private static var typed: [Int: String] = [:]
+    nonisolated(unsafe) private static var typedCodes: [String: Int] = [:]
+    nonisolated(unsafe) private static var layoutLoaded = false
+
+    /// Reads the current keyboard layout; main thread only. Follows layout switches from then on.
+    static func loadLayout() {
+        guard Thread.isMainThread else { return }
+        if !layoutLoaded {
+            DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+                                                                object: nil, queue: .main) { _ in loadLayout() }
+        }
+        var map: [Int: String] = [:]
+        if let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+           let ptr = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) {
+            let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+            data.withUnsafeBytes { raw in
+                guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
+                for code in 0..<128 where names[code] != nil && keypad[code] == nil {
+                    var dead: UInt32 = 0, len = 0
+                    var chars = [UniChar](repeating: 0, count: 4)
+                    guard UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                                         OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &len, &chars) == noErr, len > 0 else { continue }
+                    let c = String(utf16CodeUnits: chars, count: len).lowercased()
+                    if c.count == 1, let u = c.unicodeScalars.first, u.isASCII, u.value > 32, u.value < 127 { map[code] = c }
+                }
+            }
+        }
+        layoutLock.lock()
+        typed = map
+        typedCodes = Dictionary(map.sorted { $0.key < $1.key }.map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        layoutLoaded = true
+        layoutLock.unlock()
+    }
+
+    /// The key's name as its keycap reads on the current layout: letters and symbols follow the layout,
+    /// named keys, digits and ` stay positional, and keys typing no ASCII fall back to their US position.
+    static func name(_ code: Int) -> String {
+        guard let physical = names[code] else { return "" }
+        if physical.count > 1 || keypad[code] != nil || positional.contains(physical) { return physical }
+        if !layoutLoaded { loadLayout() }
+        layoutLock.lock()
+        defer { layoutLock.unlock() }
+        return typed[code] ?? physical
+    }
+
+    /// The key code that types `key` on the current layout.
+    static func code(_ key: String) -> Int? {
+        guard key.count == 1, !positional.contains(key) else { return codes[key] }
+        if !layoutLoaded { loadLayout() }
+        layoutLock.lock()
+        defer { layoutLock.unlock() }
+        return typedCodes[key] ?? codes[key]
+    }
+
+    /// One spelling per chord: `ctrl+alt+shift+cmd+key`, as the engine and `chord(_:)` write it.
+    static func canon(_ chord: String) -> String {
+        let (mods, key) = split(chord.lowercased())
+        let order = ["ctrl", "alt", "shift", "cmd"]
+        let alias = ["control": "ctrl", "opt": "alt", "option": "alt", "command": "cmd"]
+        let set = Set(mods.map { alias[$0] ?? $0 })
+        return (order.filter(set.contains) + [key]).joined(separator: "+")
+    }
 
     static let glyphs: [String: String] = [
         "cmd": "⌘", "alt": "⌥", "ctrl": "⌃", "shift": "⇧", "enter": "↩", "escape": "esc", "tab": "⇥",
@@ -33,7 +107,8 @@ enum Keys {
         if m.contains(.option) { out += "alt+" }
         if m.contains(.shift) { out += "shift+" }
         if m.contains(.command) { out += "cmd+" }
-        return out + (names[Int(e.keyCode)] ?? (e.charactersIgnoringModifiers ?? "").lowercased())
+        let k = name(Int(e.keyCode))
+        return out + (k.isEmpty ? (e.charactersIgnoringModifiers ?? "").lowercased() : k)
     }
 
     static func split(_ chord: String) -> (mods: [String], key: String) {
@@ -114,7 +189,7 @@ enum Hotkeys {
 
     private static func combination(_ chord: String) -> (code: UInt32, mods: UInt32)? {
         let (mods, key) = Keys.split(chord)
-        guard let code = Keys.codes[key] else { return nil }
+        guard let code = Keys.code(key) else { return nil }
         var carbon: UInt32 = 0
         for m in mods {
             switch m {

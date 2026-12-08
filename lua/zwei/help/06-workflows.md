@@ -70,9 +70,11 @@ Select a block to edit it in the inspector: its name and each of its fields. Lis
 
 | Key | What it does |
 | --- | --- |
-| Delete | Delete the selected block or wire |
-| ⌘Z | Undo |
-| ⌘D | Duplicate the selected block |
+| Delete | Delete the selected blocks or wire |
+| ⌘Z and ⇧⌘Z | Undo and redo, including Lua edits |
+| ⌘C, ⌘X and ⌘V | Copy, cut and paste blocks (pasting workflow Lua adds its blocks) |
+| ⌘A | Select all blocks; Shift-click adds or removes one |
+| ⌘D | Duplicate the selected blocks with the wires between them |
 | ⌘R | Run |
 | ⌘L | Tidy Up |
 | ⌘0 | Zoom to Fit |
@@ -173,7 +175,7 @@ return f
 - `flow.new { … }` sets the name and icon. `disabled = true` keeps the triggers off.
 - Each `local name = f:kind { … }` is one block. Positional values come first, then `key = value`.
 - `f:wire(a, b, c)` connects blocks in order. `check.no` picks the `no` output.
-- Any other code, such as a helper function, is kept as it is.
+- Any other code, such as a helper function, is kept as it is. Editing in the graph rewrites only the lines it changes, so your comments and formatting stay. Settings computed in Lua, such as `flow.new(opts)`, are left alone; change them in Lua.
 - Zwei keeps block positions in a `--[[ zwei:layout … ]]` comment at the end. Leave it alone.
 
 `zwei flow fmt <file>` rewrites a file in the canonical form the editor writes; `zwei flow check <file>` executes the file’s top-level Lua to check its blocks and connections. Check only files you trust. It exits with an error if it finds a problem.

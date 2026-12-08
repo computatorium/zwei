@@ -15,6 +15,8 @@ struct Feel {
 
 enum Motion {
     static var on: Bool { Theme.current.animate }
+    /// Frames and shapes may move; under Reduce Motion only opacity changes.
+    static var moves: Bool { on && !Theme.current.reduceMotion }
 
     static var feel: Feel {
         let t = Theme.current
@@ -79,7 +81,19 @@ enum Motion {
         }
     }
 
-    static func fade(_ layer: CALayer?, _ dur: Double? = nil) {
+    /// Brings in new content by opacity alone. A transition snapshot would stretch if the layer resizes mid-fade.
+    static func fade(_ layer: CALayer?, _ dur: Double? = nil, from: Float = 0.35) {
+        guard on, let layer else { return }
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = layer.animation(forKey: "fade") == nil ? from : layer.presentation()?.opacity ?? from
+        a.toValue = layer.opacity
+        a.duration = dur ?? feel.xfade
+        a.timingFunction = easeOut
+        layer.add(a, forKey: "fade")
+    }
+
+    /// Cross-fades old content into new; only for layers that keep their size meanwhile.
+    static func crossfade(_ layer: CALayer?, _ dur: Double? = nil) {
         guard on, let layer else { return }
         let t = CATransition()
         t.type = .fade
@@ -157,6 +171,8 @@ final class FrameTransition: NSObject {
     private var duration: CFTimeInterval = 0
     private(set) var target = NSRect.zero
     var onStep: (() -> Void)?
+    /// Runs once when the frame arrives; dropped by `stop()`.
+    var onDone: (() -> Void)?
     var running: Bool { link != nil }
 
     init(_ w: NSWindow) { window = w }
@@ -177,6 +193,7 @@ final class FrameTransition: NSObject {
     func stop() {
         link?.invalidate()
         link = nil
+        onDone = nil
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -196,8 +213,10 @@ final class FrameTransition: NSObject {
             onStep?()
         }
         if fraction >= 1 {
+            let done = onDone
             stop()
             w.invalidateShadow()
+            done?()
         }
     }
 }

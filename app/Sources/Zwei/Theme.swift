@@ -30,7 +30,7 @@ struct Theme {
     var selectionRadius: CGFloat = 12
     var top: CGFloat = 0.22
     var layout = "list"
-    var singleLine: Bool { layout == "bar" }
+    var singleLine: Bool { layout == "bar" || layout == "menubar" }
     var icons = true
     var searchIcon = "zwei:"
     var subtitles = true
@@ -81,7 +81,7 @@ struct Theme {
 
     var barHeight: CGFloat { max((querySize * 1.3).rounded(.up) + 6, icons ? iconSize + 8 : 0) }
     /// A bar at the very top edge spans the screen, as dmenu does.
-    var docked: Bool { singleLine && position == "top" && top <= 0 }
+    var docked: Bool { layout == "bar" && position == "top" && top <= 0 }
 
     static func clampedRadius(_ radius: CGFloat, for size: CGSize) -> CGFloat {
         max(0, min(radius, min(size.width, size.height) / 2))
@@ -100,6 +100,9 @@ struct Theme {
     var maxResults = 50
     var rememberFor: Double = 600
     var selectOnShow = false
+    var resetOnShow = true
+    var clearOnHide = true
+    var hideOnBlur = true
     var hoverSelect = true
     var problems = true
     var keyVim = true
@@ -174,13 +177,16 @@ struct Theme {
         t.maxResults = max(1, min(500, all.int("launcher.max_results", 50)))
         t.rememberFor = all.num("launcher.remember_for", 600)
         t.selectOnShow = all.bool("launcher.select_on_show", false)
+        t.resetOnShow = all.bool("launcher.reset_on_show", true)
+        t.clearOnHide = all.bool("launcher.clear_on_hide", true)
+        t.hideOnBlur = all.bool("launcher.hide_on_blur", true)
         t.hoverSelect = all.bool("launcher.hover_select", true)
         t.problems = all.bool("advanced.problems", true)
         t.keyVim = all.bool("keys.vim", true)
         t.keyNumbers = all.bool("keys.numbers", true)
         for (name, builtin) in keyDefaults {
-            let chord = all.str("keys." + name)
-            guard !chord.isEmpty, chord != builtin else { continue }
+            let chord = Keys.canon(all.str("keys." + name))
+            guard !chord.isEmpty, chord != Keys.canon(builtin) else { continue }
             t.keyAlias[chord] = builtin
             t.keyShown[builtin] = chord
         }
@@ -221,15 +227,21 @@ struct Theme {
         t.badges = b("badges", true)
         t.iconStyle = s("icon_style").isEmpty ? "plain" : s("icon_style")
         t.highlight = b("highlight_matches", true)
+        t.tokenStyle = ["color", "chip", "underline", "off"].contains(s("token_style")) ? s("token_style") : "chip"
+        for k in Spans.kinds { t.tokens[k] = NSColor(hex: s("token_" + k)) }
         let l = all
         t.preview = l.str("launcher.preview").isEmpty ? "auto" : l.str("launcher.preview")
         t.placeholder = l.str("launcher.placeholder").isEmpty ? "Search" : l.str("launcher.placeholder")
         if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency, t.material != "solid" { t.material = "solid" }
+        if !t.topMode.isEmpty { t.joinNotch() }
         t.onAccent = NSColor(hex: s("selection_text")) ?? t.accentInk
         return t
     }
 
     var iconStyle = "plain"
+    /// Query highlighting: color, chip, underline or off, and `token_<kind>` colours set by the theme or the user.
+    var tokenStyle = "chip"
+    var tokens: [String: NSColor] = [:]
 
     /// Relative luminance (WCAG), from linear sRGB.
     static func lum(_ c: NSColor) -> CGFloat {

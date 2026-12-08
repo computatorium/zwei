@@ -359,7 +359,7 @@ fn calculator_rows_actions_and_api() {
     assert_eq!(
         out,
         [
-            "5.90551 Copy as Shown,Copy with Unit,Paste",
+            "5.90551 Copy as Shown,Copy with Unit,Paste,Open in Calculator",
             "many 0.00111847 miles",
             "256 0x100",
             "16.00 EUR 20.00 USD · ECB rate of 2026-12-01",
@@ -390,7 +390,10 @@ fn calculator_offline_and_speed() {
         )
         .eval()
         .unwrap();
-    assert_eq!(offline, "Exchange rates are unavailable | No exchange rates");
+    assert_eq!(
+        offline,
+        "Exchange rates are unavailable | No exchange rates"
+    );
     let micros: f64 = lua
         .load(
             r#"
@@ -408,4 +411,43 @@ fn calculator_offline_and_speed() {
         .unwrap();
     eprintln!("calculator: {micros:.1} µs per query");
     assert!(micros < 2000.0, "{micros} µs per query");
+}
+
+#[test]
+#[ignore = "calculator pad and spans are still being built"]
+fn calculator_env_pad_and_spans() {
+    let (_root, core) = boot();
+    let lua = core.lua();
+    lua.load(SETUP).exec().unwrap();
+    let out: String = lua
+        .load(
+            r##"
+            local out = {}
+            local env = { vars = {}, funcs = {} }
+            for _, s in ipairs { "x = 5", "2x + 1", "f(t) = t^2 + 1", "f(3)", "ans * 2", "5 choose 2", "npr(5, 2)",
+                                 "median(1, 5, 3, 9)", "stdev(2, 4, 4, 4, 5, 5, 7, 9)", "6 and 3", "~5", "clamp(15, 0, 10)" } do
+              local r, why = zwei.calc.eval(s, { env = env })
+              out[#out + 1] = r and r.title or ("nil " .. tostring(why))
+            end
+            local pad = zwei.calc.pad("# Costs\nRent: 1200\nFood: 300 // weekly\ntotal\naverage\n\nline2 * 12\n1 m + 1 kg\nfood + bar\nBuy 3 apples")
+            for _, l in ipairs(pad.lines) do out[#out + 1] = l.kind .. ":" .. (l.text or l.err or "") end
+            for _, s in ipairs(zwei.spans.of("5 km to mi")) do out[#out + 1] = s[1] .. "-" .. s[2] .. s[3] end
+            out[#out + 1] = tostring(zwei._spans("20 °C to F"))
+            out[#out + 1] = tostring(#zwei.spans.of("iphone 15"))
+            return table.concat(out, "\n")
+            "##,
+        )
+        .eval()
+        .unwrap();
+    assert_eq!(
+        out,
+        [
+            "5", "11", "f(t)", "10", "20", "10", "20", "4", "2.1380899353", "2", "-6", "10",
+            "heading:", "result:1,200", "result:300", "result:1,500", "result:750", "blank:",
+            "result:14,400", "error:Can't add meters and kilograms", "error:Unknown name food", "prose:",
+            "1-1number", "3-4unit", "6-7keyword", "9-10unit",
+            "[0,2,\"number\",3,2,\"unit\",6,2,\"keyword\",9,1,\"unit\"]", "0",
+        ]
+        .join("\n")
+    );
 }

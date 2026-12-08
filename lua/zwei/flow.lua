@@ -1407,8 +1407,16 @@ K("rename", { title = "Rename Files", icon = "pencil", group = "Files", keywords
     local out = {}
     for i, p in ipairs(paths(input)) do
       local parts = { name = zwei.path.base(p), stem = zwei.path.stem(p), ext = zwei.path.ext(p) or "", index = i }
-      local to = zwei.path.join(zwei.path.dir(p), expand(cfg[1], p, ctx, parts))
-      assert(zwei.fs.move(p, to))
+      local name = expand(cfg[1], p, ctx, parts)
+      if name == "" or name == "." or name == ".." or name:find("/", 1, true) then
+        error(("Rename Files: “%s” is not a file name. Use a name without “/”."):format(name), 0)
+      end
+      local to = zwei.path.join(zwei.path.dir(p), name)
+      if to ~= p then
+        local ok, err, taken = N.fs_move_exclusive(p, to)
+        if taken then error(("Rename Files: %s already exists. Add {index} to the name."):format(name), 0) end
+        assert(ok, err)
+      end
       out[#out + 1] = to
     end
     return type(input) == "table" and out or out[1]
@@ -2149,6 +2157,7 @@ end
 
 local function catalog()
   if M.catalog then return M.catalog end
+  local help <const> = require "zwei.flow.help"
   local out = {}
   for _, name in ipairs(M.order) do
     local k = M.kinds[name]
@@ -2161,6 +2170,7 @@ local function catalog()
                        keywords = p.keywords, summary = p.summary or k.summary, args = argjson(p.args or {}) }
       end
       local e = { kind = name, title = k.title, icon = k.icon, group = k.group, keywords = k.keywords, summary = k.summary,
+                  help = k.help or help[name] or k.summary,
                   trigger = k.trigger or false, passive = k.passive or false, ports = k.ports or { "out" },
                   labels = k.labels, dynamic = k.dynamic, fields = fields, presets = presets, disabled = needs(k) }
       if name == "action" then
@@ -2278,7 +2288,7 @@ function M.types()
     "---@return zwei.Flow", "function M.new(meta) end",
     "---Defines a block kind for flows and the editor",
     "---@param name string",
-    "---@param spec {title: string, icon: string, group: string, keywords: string?, summary: string?, fields: table[]?, ports: string[]?, labels: table<string, string>?, run: (fun(input: any, cfg: table, ctx: zwei.FlowCtx): any, (string|false)?)?, start: fun(cfg: table, emit: fun(value: any)): fun()?}",
+    "---@param spec {title: string, icon: string, group: string, keywords: string?, summary: string?, help: string?, fields: table[]?, ports: string[]?, labels: table<string, string>?, run: (fun(input: any, cfg: table, ctx: zwei.FlowCtx): any, (string|false)?)?, start: fun(cfg: table, emit: fun(value: any)): fun()?}",
     "function M.kind(name, spec) end",
     "---@param f zwei.Flow", "---@return string[] problems", "function M.check(f) end",
     "return M",

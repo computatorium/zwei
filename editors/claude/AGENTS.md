@@ -61,7 +61,7 @@ return {
 
 Spec fields (`zwei.Package`):
 
-- `name`, `title`, `icon`, `summary`, `order`, `group`, `version`, `author`, `homepage`, `weight`.
+- `name`, `title`, `icon`, `summary`, `order`, `group`, `version`, `author`, `homepage`, `weight`. `group` files the package under a family in Settings › Packages: `Search`, `System`, `Time & Tasks`, `App Integrations` or `Develop & Automate`; without one it shows under Installed.
 - `needs` gates the whole package. It takes a string, a list (all of them), or `{ any = {...} }`. Kinds: `app:Name|bundle.id`, `cli:tool`, `perm:accessibility|screen|automation|disk|contacts|calendar|reminders|notifications`, `hw:…`, `os:…`, `host`, `pkg:name`, `opt:key`, `shortcut:Name`, `kit:name`. Unmet needs show the item disabled with a reason and a fix. Don't check for these at runtime yourself.
 - `options` is a list of `{ key, default, type=?, title=?, choices=?, provider=?, min=?, max=?, step=?, unit=?, group=? }`. The positional key becomes `<name>.<key>`. Use named `key = "full.key"` to supply a fully qualified key. Types: `bool int number duration string text enum multiselect color hotkey list map app sound font path credential`. A credential uses an empty default and a command name as its provider. Its Settings button runs that command to collect the value with a secret prompt and save it in the Keychain. Each option appears in Settings automatically. Use `tab`, `group`, `subgroup` and `order` to arrange controls within the package page.
 - Give `enum` and `multiselect` options a list of string IDs or `{ value = "id", title = "Display Label" }` choices. A function returning the list runs when the option is registered. A multiselect stores an array of IDs and displays checkboxes. Use a `list` with `provider = "apps"` for bundle IDs, `"app_names"` for app names, `"packages"` for package names, or `"sources"` for source IDs. These lists also accept custom strings.
@@ -70,6 +70,7 @@ Spec fields (`zwei.Package`):
 - `hotkeys` is a list of `{ "id", "cmd+shift+k"?, title=?, run=fn }`. Each one becomes the rebindable option `<name>.hotkey.<id>`.
 - `actions` is a list of `zwei.PayloadAction` specs: `{ "Title", accepts = { "files"|"text"|"url"|"image" }, icon, subtitle, needs, when=fn(payload)→bool, run=fn(payload) }`. They are offered for drags, clipboard content, the selection, and launcher items with a payload. Check optional payload fields before using them, and keep `when` synchronous.
 - `menus` is a list of `zwei.MenuSpec` for menu bar extras: `{ id, title, icon, tooltip, items=list|fn(menu), click, right_click, scroll, draw=fn(w,h,dt,menu), w }`.
+- `bar` is a `zwei.BarSpec` or a list of them: a menu bar status item `{ id, name, order, default, show, state=fn→{icon, title, tooltip, hidden}, on=events, every=secs, menu=list|fn, panel, draw=fn(w,h), click }`. Settings › Menu Bar gets a switch for each. `zwei.bar.add(spec)` adds one from code; `zwei.bar.get(id):update()` re-runs `state`.
 - `events` is a table: `{ ["app.launch"] = fn, ... }` (see `zwei.on`).
 - `apps` is a table: `{ ["bundle.id"] = adapter }`. An adapter is active only when that app is installed.
 - `setup(pkg)` runs in a task after every package has loaded. `teardown(pkg)` runs before a reload or quit.

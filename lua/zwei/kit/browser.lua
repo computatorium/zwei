@@ -16,10 +16,11 @@ function M.sql(db, sql)
     u.sh { "cp", "-f", db, tmp }
     if zwei.fs.exists(db .. "-wal") then u.sh { "cp", "-f", db .. "-wal", tmp .. "-wal" } end
   end)
-  local rows = ok and u.json({ "sqlite3", "-readonly", "-json", tmp, sql }, { timeout = 10 }) or {}
+  local got, rows = pcall(function() return ok and u.json({ "sqlite3", "-readonly", "-json", tmp, sql }, { timeout = 10 }) end)
   os.remove(tmp)
   os.remove(tmp .. "-wal")
-  return rows
+  if not got then error(rows, 0) end
+  return rows or {}
 end
 
 function M.like(q)
@@ -274,7 +275,10 @@ function M.chromium(o)
   o.summary = o.summary or "Tabs, history, bookmarks and profiles"
   local k = scripted(o, ids, o.arc and "arc" or "chrome")
   local function root() return dirs[M.pick(ids)] end
-  local function launch(id, dir) u.sh { "open", "-n", "-b", id, "--args", "--profile-directory=" .. dir } end
+  local function launch(id, dir)
+    if not dir or dir == "" then return u.sh { "open", "-n", "-b", id } end
+    u.sh { "open", "-n", "-b", id, "--args", "--profile-directory=" .. dir }
+  end
 
   local function profiles()
     local out = {}

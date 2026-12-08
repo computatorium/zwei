@@ -3,6 +3,7 @@ local NUMBER_ICON <const> = "symbol:number"
 local CONVERT_ICON <const> = "symbol:arrow.left.arrow.right"
 local CURRENCY_ICON <const> = "symbol:banknote"
 local EXAMPLES <const> = "Try 5 km to mi, 180 cm in ft and in, or -40 °C"
+local PAD_ICON <const> = "symbol:list.number"
 
 local calc <const> = require "zwei.calc"
 local function engine() return require "zwei.builtin.calc.parse", require "zwei.builtin.calc.format" end
@@ -37,12 +38,95 @@ local function others(rec, o)
   return items
 end
 
+-- Pads: plain text files in <data>/pads, the last one used remembered in the calc store.
+
+local function dir() return zwei.paths.data .. "/pads" end
+local function file(name) return dir() .. "/" .. name .. ".txt" end
+local function current() return zwei.store("calc").pad or "Scratch" end
+local function read(name) return zwei.fs.read(file(name)) or "" end
+local function write(name, text)
+  zwei.fs.write(file(name) .. ".tmp", text)
+  zwei.fs.move(file(name) .. ".tmp", file(name))
+end
+local function clean(name) return name and name:gsub("[/:]", "-"):gsub("^[%s.]+", ""):gsub("%s+$", "") or "" end
+
+local function open_pad(name, line)
+  name = name or current()
+  zwei.store("calc").pad = name
+  local state = { text = read(name) }
+  if line then
+    state.text = state.text .. ((state.text == "" or state.text:sub(-1) == "\n") and "" or "\n") .. line
+    write(name, state.text)
+  end
+  local function eval() state.r = calc.pad(state.text) end
+  eval()
+  zwei.push {
+    title = name, icon = PAD_ICON, size = { 680, 420 },
+    ui = function()
+      return zwei.ui.pad { value = state.text, answers = state.r.lines, spans = state.r.spans, focus = true, grow = true,
+                           on = function(text)
+                             state.text = text
+                             write(name, text)
+                             eval()
+                           end }
+    end,
+    close = function() write(name, state.text) end,
+  }
+end
+
+local function pads()
+  local items = {}
+  for _, e in ipairs(zwei.fs.list(dir()) or {}) do
+    local name = e.name:match("^(.+)%.txt$")
+    if name and not e.dir then
+      local first = (read(name):match("[^\n]*%S[^\n]*") or ""):match("^%s*(.-)%s*$")
+      items[#items + 1] = {
+        title = name, subtitle = first ~= "" and first or "Empty", icon = PAD_ICON, action = "Open",
+        badge = name == current() and "Last Used" or nil, run = function() open_pad(name) end,
+        actions = {
+          { "Rename", icon = "symbol:pencil", run = function()
+            zwei.ask("New name for " .. name, { default = name, ok = "Rename" }, function(to)
+              to = clean(to)
+              if to == "" or to == name then return end
+              zwei.fs.move(file(name), file(to))
+              if current() == name then zwei.store("calc").pad = to end
+              zwei.refresh()
+            end)
+          end },
+          { "Delete", icon = "symbol:trash", run = function()
+            zwei.confirm("Delete " .. name .. "?", { ok = "Delete", danger = true }, function(yes)
+              if yes then
+                zwei.fs.rm(file(name))
+                zwei.refresh()
+              end
+            end)
+          end },
+        },
+      }
+    end
+  end
+  items[#items + 1] = { title = "New Pad", icon = "symbol:plus", action = "Create", run = function()
+    zwei.ask("Pad name", { ok = "Create" }, function(name)
+      name = clean(name)
+      if name == "" then return end
+      if not zwei.fs.exists(file(name)) then write(name, "") end
+      open_pad(name)
+    end)
+  end }
+  return items
+end
+
+local function open_pads()
+  zwei.push { title = "Pads", icon = PAD_ICON, placeholder = "Search pads", items = pads }
+end
+
 local function item(rec, o, rates)
   local money = rec.kind == "currency" or (rec.r.src and rec.r.src.u and rec.r.src.u[1].d.cur)
   local sub = rec.subtitle
   if money and rates then sub = (sub and sub .. " · " or "") .. "ECB rate of " .. tostring(rates.date) end
   local it = row("calc", rec.title, sub, rec.plain, money and CURRENCY_ICON or rec.q.u and CONVERT_ICON or ICON)
   it.score = 90
+  it.actions[#it.actions + 1] = { "Open in Calculator", icon = PAD_ICON, run = function() open_pad(nil, rec.r.input) end }
   if rec.short ~= rec.plain then
     table.insert(it.actions, 1, { "Copy with Unit", icon = "symbol:doc.on.doc", run = copy(rec.short) })
   end
@@ -98,19 +182,39 @@ local function evaluate(text, ctx, o)
   return F.result(r, o), nil, rates
 end
 
+-- The last query and whether it showed a result, so highlighting needs no second evaluation.
+local last = {}
+
 local function query(text, ctx)
   local o = calc.options()
+  last.text, last.shown, last.raw = text, false, nil
   local rec, why, rates = evaluate(text, ctx, o)
   if not rec then return { why } end
   if rec.r.trivial and not rec.alt then return {} end
   if rec.title:gsub("[%s,]", "") == text:gsub("[%s,]", "") then return {} end
+  last.shown = true
   return { item(rec, o, rates), based(rec) }
+end
+
+local function spans(text)
+  local s = text:match("^%s*(.-)$")
+  if last.raw == text then return last.spans end
+  local P = engine()
+  local o = calc.options()
+  local shown = last.shown
+  if last.text ~= s then
+    local ok, r = pcall(P.run, s, o)
+    shown = ok and r ~= nil and (not r.trivial or r.alone)
+  end
+  last.raw, last.spans = text, shown and P.tokens(text, o) or nil
+  return last.spans
 end
 
 local function conversion_query(text, ctx)
   if text == "" then return {} end
   local o = calc.options()
   local rec, why, rates = evaluate(text, ctx, o)
+  last.text, last.shown, last.raw = text, rec ~= nil, nil
   if rec and rec.q.u then
     if rec.r.conv or rec.r.mixed then return { item(rec, o, rates) } end
     local items = others(rec, o)
@@ -121,7 +225,8 @@ end
 
 local function open_converter()
   zwei.push { title = "Convert Units", placeholder = "Enter a value and unit", icon = CONVERT_ICON,
-              empty = { title = "Convert Units", subtitle = EXAMPLES, icon = CONVERT_ICON }, query = conversion_query }
+              empty = { title = "Convert Units", subtitle = EXAMPLES, icon = CONVERT_ICON }, query = conversion_query,
+              spans = spans }
 end
 
 return {
@@ -133,7 +238,11 @@ return {
       title = "Decimal Separator", group = "Format" },
     { "currency", true, title = "Convert Currencies (rates from api.frankfurter.dev)", group = "Currency" },
   },
+  spans = spans,
   commands = {
+    { "Calculator", icon = PAD_ICON, subtitle = "A pad that works out each line as you type",
+      keywords = { "pad", "notepad", "soulver", "numi", "math" }, run = function() open_pad() end,
+      drill = open_pads, drill_title = "Pads", actions = { { "Pads…", icon = "symbol:folder", run = open_pads } } },
     { "Convert Units", icon = CONVERT_ICON, subtitle = "Length, area, volume, mass, temperature, speed, data, energy and more",
       keywords = { "calculator", "unit conversion" }, run = open_converter, drill = open_converter, drill_title = "Convert Units" },
   },

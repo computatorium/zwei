@@ -13,7 +13,7 @@ local function opt(key, def)
 end
 M.opt = opt
 
-local function low(s) return (s:lower():gsub("[’‘]", "'"):gsub("[“”]", '"')) end
+local function low(s) return (s:lower():gsub("\226\128[\152\153]", "'"):gsub("\226\128[\156\157]", '"')) end
 
 local function stem(w)
   w = w:gsub("'s$", "")
@@ -61,14 +61,16 @@ end
 M.number = function(s) return s and number(low(tostring(s)):match("^%s*(.-)%s*$")) end
 
 local function tokens(text)
-  local orig, lw, st = {}, {}, {}
-  for w in text:gsub("[,;]", " "):gmatch("%S+") do
+  local orig, lw, st, at = {}, {}, {}, {}
+  for a, w in text:gsub("[,;]", " "):gmatch("()(%S+)") do
     local l = low(w):gsub("^[\"(]+", ""):gsub("[\"%)?!]+$", "")
     if l ~= "" then
       if #lw > 0 or l ~= "please" then
         orig[#orig + 1] = w:gsub("^[\"(]+", ""):gsub("[\"%)?!]+$", "")
         lw[#lw + 1] = l
         st[#st + 1] = stem(l)
+        local i = a + #w:match("^[\"(]*")
+        at[#at + 1] = { i, i + #orig[#orig] - 1 }
       end
     end
   end
@@ -77,11 +79,12 @@ local function tokens(text)
     lw[n] = lw[n]:sub(1, -2)
     orig[n] = orig[n]:sub(1, -2)
     st[n] = stem(lw[n])
+    at[n][2] = at[n][2] - 1
   end
   if lw[n] == "please" and n > 1 then
-    orig[n], lw[n], st[n] = nil, nil, nil
+    orig[n], lw[n], st[n], at[n] = nil, nil, nil, nil
   end
-  return orig, lw, st
+  return orig, lw, st, at
 end
 M.tokens = function(text) return select(2, tokens(text)) end
 
@@ -928,6 +931,7 @@ local function walk(node, j, C, k)
     local t = C.w[j]
     if t and (t == node.lit or C.st[j] == node.st) then
       C.lits = C.lits + 1
+      C.L[C.lits] = j
       if k(j + 1) then return true end
       C.lits = C.lits - 1
     end
@@ -964,23 +968,23 @@ local function walk(node, j, C, k)
       if node.kind ~= "enum" then C.cache[key] = v end
     end
     if v ~= false then
-      local old, oldr = C.S[node.slot], C.R[node.slot]
-      C.S[node.slot], C.R[node.slot] = v, table.concat(C.o, " ", j, e)
+      local old, oldr, oldj = C.S[node.slot], C.R[node.slot], C.J[node.slot]
+      C.S[node.slot], C.R[node.slot], C.J[node.slot] = v, table.concat(C.o, " ", j, e), { j, e, node.kind }
       local span = e - j + 1
       if T.free then C.free = C.free + span else C.typed = C.typed + span end
       if k(e + 1) then return true end
       if T.free then C.free = C.free - span else C.typed = C.typed - span end
-      C.S[node.slot], C.R[node.slot] = old, oldr
+      C.S[node.slot], C.R[node.slot], C.J[node.slot] = old, oldr, oldj
     end
   end
   return false
 end
 
 local function context(text)
-  local o, w, st = tokens(text)
+  local o, w, st, at = tokens(text)
   local set = {}
   for i = 1, #w do set[w[i]], set[st[i]] = true, true end
-  return { o = o, w = w, st = st, n = #w, set = set, cache = {} }
+  return { o = o, w = w, st = st, at = at, n = #w, set = set, cache = {} }
 end
 
 local function try(pat, C)
@@ -991,10 +995,11 @@ local function try(pat, C)
     end
     if not hit then return nil end
   end
-  C.S, C.R, C.lits, C.typed, C.free = {}, {}, 0, 0, 0
+  C.S, C.R, C.J, C.L, C.lits, C.typed, C.free = {}, {}, {}, {}, 0, 0, 0
   if walk(pat.root, 1, C, function(j) return j == C.n + 1 end) then
     local cover = (C.lits + C.typed) / C.n
-    return C.S, 60 * cover + 4 * C.lits + 2 * C.typed - C.free * 0.5, C.R
+    local words = { slots = C.J, lits = table.move(C.L, 1, C.lits, 1, {}), at = C.at }
+    return C.S, 60 * cover + 4 * C.lits + 2 * C.typed - C.free * 0.5, C.R, words
   end
 end
 
@@ -1076,16 +1081,19 @@ local function enabled(it)
   return true
 end
 
-local function finish(it, S, score, text, R)
+local function finish(it, S, score, text, R, W)
   local spec = it.spec
-  local m = { id = it.id, owner = it.owner, slots = S, raw = R, score = score + (spec.score or 0), text = text, spec = spec }
+  local m = { id = it.id, owner = it.owner, slots = S, raw = R, score = score + (spec.score or 0), text = text, spec = spec,
+              words = W }
   if spec.check then
     local ok, v = pcall(spec.check, S, m)
     if not ok or not v then return nil end
   end
-  m.title = render(spec.title, S, m) or text
-  m.subtitle = render(spec.subtitle, S, m)
-  m.icon = type(spec.icon) == "function" and spec.icon(S) or spec.icon
+  local ok, title, sub, icon = pcall(function()
+    return render(spec.title, S, m), render(spec.subtitle, S, m), type(spec.icon) == "function" and spec.icon(S) or spec.icon
+  end)
+  if not ok then return nil end
+  m.title, m.subtitle, m.icon = title or text, sub, icon
   if spec.act then
     local ok, plan = pcall(spec.act, S, m)
     if ok then m.plan = plan end
@@ -1102,13 +1110,13 @@ function M.parse(text, o)
   local out = {}
   for _, it in ipairs(intents) do
     if (not o.owner or o.owner == it.owner) and (not o.later or it.spec.later) then
-      local best, bs, br
+      local best, bs, br, bw
       for _, pat in ipairs(it.pats) do
-        local S, sc, R = try(pat, C)
-        if S and (not bs or sc > bs) then best, bs, br = S, sc, R end
+        local S, sc, R, W = try(pat, C)
+        if S and (not bs or sc > bs) then best, bs, br, bw = S, sc, R, W end
       end
       if best and enabled(it) then
-        local m = finish(it, best, bs, text, br)
+        local m = finish(it, best, bs, text, br, bw)
         if m then out[#out + 1] = m end
       end
     end
@@ -1116,6 +1124,35 @@ function M.parse(text, o)
   table.sort(out, function(a, b) return a.score > b.score end)
   if o.limit then
     for i = #out, o.limit + 1, -1 do out[i] = nil end
+  end
+  if not o.owner and not o.later then M._last = { text = text, list = out } end
+  return out
+end
+
+local DATE <const> = { date = true, time = true, duration = true, period = true }
+local ENTITY <const> = { app = true, apps = true, file = true, folder = true, contact = true, kind = true }
+local NUMBER <const> = { number = true, pct = true }
+
+---Highlight spans for the best shown intent of text, reusing the last parse of the same text.
+function M.spans(text)
+  local lead = #text:match("^%s*")
+  local s = text:sub(lead + 1)
+  local list = M._last and M._last.text == s and M._last.list or M.parse(s, { limit = 4 })
+  local m
+  for _, x in ipairs(list) do
+    if x.spec.show ~= false then m = x break end
+  end
+  local W = m and m.words
+  if not W then return nil end
+  local out = {}
+  local function add(a, b, kind)
+    if W.at[a] and W.at[b] then out[#out + 1] = { W.at[a][1] + lead, W.at[b][2] + lead, kind } end
+  end
+  for _, j in ipairs(W.lits) do add(j, j, "keyword") end
+  for _, r in pairs(W.slots) do
+    local k = r[3]
+    local kind = DATE[k] and "date" or ENTITY[k] and "entity" or NUMBER[k] and "number" or k == "enum" and "keyword"
+    if kind then add(r[1], r[2], kind) end
   end
   return out
 end

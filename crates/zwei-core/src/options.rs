@@ -69,6 +69,9 @@ pub struct Options {
     pages: Vec<Page>,
     path: PathBuf,
     backed_up: bool,
+    /// Keys in the settings block: (line in init.lua, computed by code).
+    block_keys: HashMap<String, (usize, bool)>,
+    block_line: usize,
 }
 
 pub const FENCE_BEGIN: &str = "-- zwei:settings begin";
@@ -133,6 +136,7 @@ impl Options {
             rest.extend(block.bytes().filter(|&c| c == b'\n').map(|_| '\n'));
             rest.push_str(&text[range.end..]);
             self.disk_block = Some(block.clone());
+            self.index_block();
             Ok((block, Some(rest)))
         });
         result.unwrap_or_else(|e| {
@@ -431,13 +435,58 @@ impl Options {
                 node.remove(key);
             }
         }
+        let stored = value.as_ref().map(|v| match (self.def(key), v.as_f64()) {
+            (Some(d), Some(secs)) if d.kind == "duration" => JV::String(format_duration(secs)),
+            _ => v.clone(),
+        });
         change(&mut next, &key.split('.').collect::<Vec<_>>(), value);
-        let block = self.render_values(&next, false);
-        self.write_block(&block)?;
+        let block = match &self.disk_block {
+            Some(old) => {
+                let base = self.block_line;
+                edit_block(old, key, stored.as_ref(), &|at| {
+                    base + old[..at].matches('\n').count()
+                })?
+            }
+            None => self.render_values(&next, false),
+        };
+        if self.disk_block.as_deref() != Some(block.as_str()) {
+            self.write_block(&block)?;
+        }
         self.user = next;
         self.user_loaded = true;
         self.disk_block = Some(block);
+        self.index_block();
         Ok(())
+    }
+
+    fn index_block(&mut self) {
+        self.block_keys.clear();
+        let (Some(block), Ok(Some(range))) = (&self.disk_block, block_range(&self.source)) else {
+            return;
+        };
+        self.block_line = self.source[..range.start].matches('\n').count() + 1;
+        let Some((b, root)) = Block::root(block) else {
+            return;
+        };
+        let mut keys = Vec::new();
+        walk_block(&b, &root, "", &mut keys);
+        for (k, at, v) in keys {
+            let line = self.block_line + block[..at].matches('\n').count();
+            self.block_keys.insert(k, (line, v.is_none()));
+        }
+    }
+
+    /// The settings-block line of `key`, and whether code there computes it or a table holding it.
+    fn block_key(&self, key: &str) -> Option<(usize, bool)> {
+        let mut found = self.block_keys.get(key).copied();
+        let mut prefix = key;
+        while let Some((head, _)) = prefix.rsplit_once('.') {
+            prefix = head;
+            if let Some(&(line, true)) = self.block_keys.get(prefix) {
+                found = Some((line, true));
+            }
+        }
+        found
     }
 
     pub fn unknown(&self, key: &str) -> String {
@@ -505,7 +554,8 @@ impl Options {
                 } else {
                     ""
                 };
-                format!("{}{sep}{block}\n{}", &old[..start], &old[start..])
+                let gap = if old[start..].is_empty() { "" } else { "\n" };
+                format!("{}{sep}{block}{gap}{}", &old[..start], &old[start..])
             };
             delta = out.lines().count() as isize - old.lines().count() as isize;
             Ok(out)
@@ -591,52 +641,30 @@ impl Options {
     }
 
     fn render_values(&self, values: &Map<String, JV>, redact: bool) -> String {
-        let mut out =
-            format!("{FENCE_BEGIN} (edited by Settings and `zwei config`)\nzwei.settings ");
-        self.table(&mut out, values, "", 0, redact);
-        out.push_str(&format!("\n{FENCE_END}\n"));
-        out
-    }
-
-    fn table(
-        &self,
-        out: &mut String,
-        o: &Map<String, JV>,
-        prefix: &str,
-        depth: usize,
-        redact: bool,
-    ) {
-        if o.is_empty() {
-            out.push_str("{}");
-            return;
-        }
-        out.push_str("{\n");
-        let mut keys: Vec<&String> = o.keys().collect();
-        keys.sort();
-        for k in keys {
-            let key = if prefix.is_empty() {
-                k.clone()
-            } else {
-                format!("{prefix}.{k}")
-            };
-            if redact && self.def(&key).is_some_and(|d| d.kind == "credential") {
-                continue;
+        fn prep(o: &Options, m: &Map<String, JV>, prefix: &str, redact: bool) -> Map<String, JV> {
+            let mut out = Map::new();
+            for (k, v) in m {
+                let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                let def = o.def(&key);
+                if redact && def.is_some_and(|d| d.kind == "credential") {
+                    continue;
+                }
+                let v = match (v, def) {
+                    (JV::Object(child), None) => JV::Object(prep(o, child, &key, redact)),
+                    (v, Some(d)) if d.kind == "duration" && v.is_number() => {
+                        JV::String(format_duration(v.as_f64().unwrap_or(0.0)))
+                    }
+                    (v, _) => v.clone(),
+                };
+                out.insert(k.clone(), v);
             }
-            out.push_str(&"  ".repeat(depth + 1));
-            out.push_str(&lua_key(k));
-            out.push_str(" = ");
-            match (&o[k], self.def(&key)) {
-                (JV::Object(child), None) => self.table(out, child, &key, depth + 1, redact),
-                (v, Some(d)) if d.kind == "duration" => match v.as_f64() {
-                    Some(secs) => out.push_str(&lua_string(&format_duration(secs))),
-                    None => lua_value(out, v, depth + 1),
-                },
-                (v, _) => lua_value(out, v, depth + 1),
-            }
-            out.push_str(",\n");
+            out
         }
-        out.push_str(&"  ".repeat(depth));
-        out.push('}');
+        let tree = JV::Object(prep(self, values, "", redact));
+        format!(
+            "{FENCE_BEGIN} (edited by Settings and `zwei config`)\nzwei.settings {}\n{FENCE_END}\n",
+            render(&tree, "", "  ", false)
+        )
     }
 
     /// Hash of everything the generated option types depend on.
@@ -724,8 +752,15 @@ impl Options {
                         d.order,
                     )
                 });
+                let line = defs
+                    .iter()
+                    .filter_map(|d| self.block_key(&d.key).map(|b| b.0))
+                    .chain(self.block_keys.get(id.as_str()).map(|b| b.0))
+                    .min()
+                    .unwrap_or(self.block_line);
                 json!({
                     "id": id,
+                    "line": line,
                     "title": if m.title.is_empty() { title_case(id) } else { m.title },
                     "icon": if m.icon.is_empty() { "shippingbox".to_string() } else { m.icon },
                     "group": if m.group.is_empty() { "Packages".to_string() } else { m.group },
@@ -793,9 +828,14 @@ impl Options {
             Map::new()
         };
         let location = self.locations.get(&d.key);
+        let block = self.block_key(&d.key).filter(|_| location.is_none());
+        let computed = block.is_some_and(|b| b.1);
+        let path = self.path.display().to_string();
         json!({
-            "editable": !self.session.contains_key(&d.key) || location.is_some_and(|loc| loc.literal.is_some()),
-            "source": location.map(|loc| &loc.path), "line": location.map(|loc| loc.line),
+            "editable": !computed && (!self.session.contains_key(&d.key) || location.is_some_and(|loc| loc.literal.is_some())),
+            "computed": computed,
+            "source": location.map(|loc| loc.path.clone()).or(block.map(|_| path)),
+            "line": location.map(|loc| loc.line).or(block.map(|b| b.0)),
             "key": d.key, "type": d.kind, "default": d.default, "value": self.public_value(d),
             "origin": self.origin(&d.key), "themes": themes,
             "title": if d.title.is_empty() { title_case(leaf) } else { d.title.clone() },
@@ -1083,6 +1123,589 @@ pub fn lua_value(out: &mut String, v: &JV, depth: usize) {
     }
 }
 
+// Settings block: parse `zwei.settings { … }` with byte spans and edit it in place,
+// so comments, order and hand formatting survive and computed values are never rewritten.
+
+type Span = std::ops::Range<usize>;
+
+#[derive(Debug)]
+enum Val {
+    Lit(JV),
+    Table(Tbl),
+    Code,
+}
+
+#[derive(Debug)]
+struct Entry {
+    key: Option<String>,
+    start: usize,
+    vstart: usize,
+    vend: usize,
+    end: usize,
+    sep: bool,
+    val: Val,
+}
+
+#[derive(Debug)]
+struct Tbl {
+    open: usize,
+    close: usize,
+    entries: Vec<Entry>,
+}
+
+struct Block<'a> {
+    src: &'a str,
+    toks: Vec<crate::flow::Tok>,
+    comments: Vec<Span>,
+    i: usize,
+}
+
+impl<'a> Block<'a> {
+    fn new(src: &'a str) -> Block<'a> {
+        let (comments, toks) = crate::flow::lex(src)
+            .into_iter()
+            .partition::<Vec<_>, _>(|t| t.kind == crate::flow::Tk::Comment);
+        Block {
+            src,
+            comments: comments.iter().map(|t| t.start..t.end).collect(),
+            toks,
+            i: 0,
+        }
+    }
+
+    fn at(&self, k: usize) -> &str {
+        self.toks.get(k).map_or("", |t| &self.src[t.start..t.end])
+    }
+
+    /// The last `zwei.settings { … }` or `zwei.settings({ … })` table in the block.
+    fn root(src: &'a str) -> Option<(Block<'a>, Tbl)> {
+        let mut b = Block::new(src);
+        let k = (0..b.toks.len()).rev().find(|&k| {
+            b.at(k) == "zwei"
+                && b.at(k + 1) == "."
+                && b.at(k + 2) == "settings"
+                && (b.at(k + 3) == "{" || (b.at(k + 3) == "(" && b.at(k + 4) == "{"))
+        })?;
+        b.i = k + if b.at(k + 3) == "(" { 4 } else { 3 };
+        let t = b.table()?;
+        Some((b, t))
+    }
+
+    fn table(&mut self) -> Option<Tbl> {
+        let open = self.toks.get(self.i)?.start;
+        self.i += 1;
+        let mut entries = Vec::new();
+        loop {
+            let start = self.toks.get(self.i)?.start;
+            if self.at(self.i) == "}" {
+                self.i += 1;
+                return Some(Tbl {
+                    open,
+                    close: start,
+                    entries,
+                });
+            }
+            let mut key = None;
+            let mut code = false;
+            if self.toks[self.i].kind == crate::flow::Tk::Name && self.at(self.i + 1) == "=" {
+                key = Some(self.at(self.i).to_string());
+                self.i += 2;
+            } else if self.at(self.i) == "[" {
+                let k = self.i + 1;
+                match self.toks.get(k) {
+                    Some(t)
+                        if t.kind == crate::flow::Tk::Str
+                            && self.at(k + 1) == "]"
+                            && self.at(k + 2) == "=" =>
+                    {
+                        key = crate::flow::decode_string(self.at(k));
+                        code = key.is_none();
+                        self.i = k + 3;
+                    }
+                    _ => code = true,
+                }
+            }
+            let vstart = self.toks.get(self.i)?.start;
+            let first = self.i;
+            let mut val = Val::Code;
+            if !code && self.at(self.i) == "{" {
+                if let Some(t) = self
+                    .table()
+                    .filter(|_| matches!(self.at(self.i), "," | ";" | "}"))
+                {
+                    val = Val::Table(t);
+                } else {
+                    self.i = first;
+                }
+            }
+            if matches!(val, Val::Code) {
+                self.skip();
+                if !code {
+                    if let Some(v) = self.literal(first, self.i) {
+                        val = Val::Lit(v);
+                    }
+                }
+            }
+            if self.i == first {
+                return None;
+            }
+            let vend = self.toks[self.i - 1].end;
+            let sep = matches!(self.at(self.i), "," | ";");
+            if sep {
+                self.i += 1;
+            } else if self.at(self.i) != "}" {
+                return None;
+            }
+            entries.push(Entry {
+                key,
+                start,
+                vstart,
+                vend,
+                end: self.toks[self.i - 1].end,
+                sep,
+                val,
+            });
+        }
+    }
+
+    fn skip(&mut self) {
+        let mut depth = 0i32;
+        while let Some(t) = self.toks.get(self.i) {
+            let s = &self.src[t.start..t.end];
+            let name = t.kind == crate::flow::Tk::Name;
+            if depth == 0 && t.kind == crate::flow::Tk::Sym && matches!(s, "," | ";" | "}") {
+                return;
+            }
+            match s {
+                "(" | "{" | "[" if !name => depth += 1,
+                ")" | "}" | "]" if !name => depth -= 1,
+                "function" | "if" | "do" | "repeat" if name => depth += 1,
+                "end" | "until" if name => depth -= 1,
+                _ => {}
+            }
+            self.i += 1;
+        }
+    }
+
+    fn literal(&self, a: usize, b: usize) -> Option<JV> {
+        use crate::flow::Tk;
+        let num = |s: &str| {
+            let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"));
+            match hex {
+                Some(h) => i64::from_str_radix(h, 16).ok().map(JV::from),
+                None => s.parse::<i64>().map(JV::from).ok().or_else(|| {
+                    s.parse::<f64>()
+                        .ok()
+                        .filter(|f| f.is_finite())
+                        .map(|f| json!(f))
+                }),
+            }
+        };
+        match (b - a, self.toks.get(a).map(|t| t.kind)) {
+            (1, Some(Tk::Str)) => crate::flow::decode_string(self.at(a)).map(JV::String),
+            (1, Some(Tk::Num)) => num(self.at(a)),
+            (1, Some(Tk::Name)) => match self.at(a) {
+                "true" => Some(JV::Bool(true)),
+                "false" => Some(JV::Bool(false)),
+                _ => None,
+            },
+            (2, _) if self.at(a) == "-" && self.toks[a + 1].kind == Tk::Num => {
+                match num(self.at(a + 1))? {
+                    JV::Number(n) if n.is_i64() => Some(JV::from(-n.as_i64()?)),
+                    JV::Number(n) => Some(json!(-n.as_f64()?)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn line_start(&self, at: usize) -> usize {
+        self.src[..at].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    fn indent(&self, at: usize) -> &str {
+        let s = &self.src[self.line_start(at)..];
+        &s[..s.len() - s.trim_start_matches([' ', '\t']).len()]
+    }
+
+    fn owns_line(&self, at: usize) -> bool {
+        self.src[self.line_start(at)..at].trim().is_empty()
+    }
+
+    /// End of the line after `at` when only blanks and a line comment follow, else `None`.
+    fn rest_of_line(&self, at: usize) -> Option<usize> {
+        let tail = &self.src[at..];
+        let blank = tail.len() - tail.trim_start_matches([' ', '\t', '\r']).len();
+        let mut j = at + blank;
+        if let Some(c) = self.comments.iter().find(|c| c.start == j) {
+            if self.src[c.clone()].contains('\n') {
+                return None;
+            }
+            j = c.end;
+            j += self.src[j..].len() - self.src[j..].trim_start_matches([' ', '\t', '\r']).len();
+        }
+        match self.src.as_bytes().get(j) {
+            Some(b'\n') => Some(j + 1),
+            None => Some(j),
+            _ => None,
+        }
+    }
+
+    fn removal(&self, t: &Tbl, idx: usize) -> Span {
+        let e = &t.entries[idx];
+        if self.owns_line(e.start) {
+            if let Some(end) = self.rest_of_line(e.end) {
+                return self.line_start(e.start)..end;
+            }
+        }
+        if e.sep {
+            let tail = &self.src[e.end..t.close];
+            return e.start..e.end + tail.len() - tail.trim_start_matches([' ', '\t']).len();
+        }
+        match idx.checked_sub(1).map(|p| &t.entries[p]) {
+            Some(prev) => prev.vend..e.end,
+            None => e.start..e.end,
+        }
+    }
+
+    fn commented(&self, t: &Tbl, except: &Span) -> bool {
+        self.comments
+            .iter()
+            .any(|c| c.start > t.open && c.start < t.close && !except.contains(&c.start))
+    }
+
+    /// Start of the comment lines directly above the line at `at`.
+    fn lead(&self, t: &Tbl, at: usize) -> usize {
+        let mut start = self.line_start(at);
+        while start > t.open + 1 {
+            let prev = self.line_start(start - 1);
+            if prev <= t.open || !self.src[prev..start].trim_start().starts_with("--") {
+                break;
+            }
+            start = prev;
+        }
+        start
+    }
+}
+
+enum Change {
+    Same,
+    Edit(Vec<(Span, String)>),
+    Empty,
+}
+
+fn short(s: &str) -> bool {
+    !s.contains('\n') && s.len() <= 72
+}
+
+/// Lua for a setting value: sorted keys, short lists on one line, nested tables one entry per line.
+fn render(v: &JV, indent: &str, unit: &str, inline: bool) -> String {
+    let inner = format!("{indent}{unit}");
+    match v {
+        JV::Array(a) if a.is_empty() => "{}".into(),
+        JV::Object(o) if o.is_empty() => "{}".into(),
+        JV::Array(a) => {
+            let items: Vec<String> = a.iter().map(|x| render(x, &inner, unit, inline)).collect();
+            let one = format!("{{ {} }}", items.join(", "));
+            if inline || (short(&one) && a.iter().all(|x| !x.is_object() && !x.is_array())) {
+                return one;
+            }
+            let mut out = String::from("{\n");
+            for x in items {
+                out.push_str(&format!("{inner}{x},\n"));
+            }
+            out + indent + "}"
+        }
+        JV::Object(o) => {
+            let mut keys: Vec<&String> = o.keys().collect();
+            keys.sort();
+            let items: Vec<String> = keys
+                .iter()
+                .map(|k| format!("{} = {}", lua_key(k), render(&o[*k], &inner, unit, inline)))
+                .collect();
+            if inline {
+                return format!("{{ {} }}", items.join(", "));
+            }
+            let mut out = String::from("{\n");
+            for x in items {
+                out.push_str(&format!("{inner}{x},\n"));
+            }
+            out + indent + "}"
+        }
+        v => {
+            let mut out = String::new();
+            lua_value(&mut out, v, 0);
+            out
+        }
+    }
+}
+
+fn nest(rest: &[&str], v: JV) -> JV {
+    rest.iter().rev().fold(v, |v, k| {
+        let mut m = Map::new();
+        m.insert((*k).to_string(), v);
+        JV::Object(m)
+    })
+}
+
+impl Block<'_> {
+    fn unit(&self, t: &Tbl) -> String {
+        let outer = self.indent(t.open);
+        t.entries
+            .iter()
+            .find(|e| self.owns_line(e.start))
+            .map(|e| self.indent(e.start))
+            .and_then(|i| i.strip_prefix(outer).filter(|u| !u.is_empty()))
+            .unwrap_or("  ")
+            .to_string()
+    }
+
+    fn insert(&self, t: &Tbl, key: &str, v: &JV, unit: &str) -> Vec<(Span, String)> {
+        let outer = self.indent(t.open).to_string();
+        let multi = self.src[t.open..t.close].contains('\n');
+        let field = |indent: &str, inline: bool| {
+            format!("{} = {}", lua_key(key), render(v, indent, unit, inline))
+        };
+        if !multi {
+            if t.entries.is_empty() {
+                let inner = format!("{outer}{unit}");
+                return vec![(
+                    t.open..t.close + 1,
+                    format!("{{\n{inner}{},\n{outer}}}", field(&inner, false)),
+                )];
+            }
+            let text = field("", true);
+            if let Some(e) = t
+                .entries
+                .iter()
+                .find(|e| e.key.as_deref().is_some_and(|k| k > key))
+            {
+                return vec![(e.start..e.start, format!("{text}, "))];
+            }
+            let last = t.entries.last().unwrap();
+            return vec![if last.sep {
+                (last.end..last.end, format!(" {text},"))
+            } else {
+                (last.vend..last.vend, format!(", {text}"))
+            }];
+        }
+        let indent = t
+            .entries
+            .iter()
+            .find(|e| self.owns_line(e.start))
+            .map_or(format!("{outer}{unit}"), |e| {
+                self.indent(e.start).to_string()
+            });
+        let line = format!("{indent}{},\n", field(&indent, false));
+        let after = t
+            .entries
+            .iter()
+            .find(|e| self.owns_line(e.start) && e.key.as_deref().is_some_and(|k| k > key));
+        if let Some(e) = after {
+            let at = self.lead(t, e.start);
+            return vec![(at..at, line)];
+        }
+        let (p, comma) = match t.entries.last() {
+            Some(l) => (l.end, if l.sep { "" } else { "," }),
+            None => (t.open + 1, ""),
+        };
+        match self.rest_of_line(p).filter(|&at| at <= t.close) {
+            Some(at) if comma.is_empty() => vec![(at..at, line)],
+            Some(at) => vec![(p..p, comma.into()), (at..at, line)],
+            None => vec![(p..p, format!("{comma}\n{}", line.trim_end_matches('\n')))],
+        }
+    }
+
+    fn set(
+        &self,
+        t: &Tbl,
+        segs: &[&str],
+        v: Option<&JV>,
+        line: &dyn Fn(usize) -> usize,
+    ) -> Result<Change, String> {
+        let seg = segs[0];
+        let unit = self.unit(t);
+        let Some(idx) = t
+            .entries
+            .iter()
+            .rposition(|e| e.key.as_deref() == Some(seg))
+        else {
+            return Ok(match v {
+                None => Change::Same,
+                Some(v) => Change::Edit(self.insert(t, seg, &nest(&segs[1..], v.clone()), &unit)),
+            });
+        };
+        let e = &t.entries[idx];
+        let remove = |t: &Tbl| {
+            let span = self.removal(t, idx);
+            if t.entries.len() == 1 && !self.commented(t, &span) {
+                Change::Empty
+            } else {
+                Change::Edit(vec![(span, String::new())])
+            }
+        };
+        let computed = || {
+            Err(format!(
+                "init.lua line {} computes this setting. Edit it there.",
+                line(e.start)
+            ))
+        };
+        match (&e.val, segs.len(), v) {
+            (Val::Code, _, _) => computed(),
+            (_, 1, None) => Ok(remove(t)),
+            (Val::Table(sub), n, _) if n > 1 => match self.set(sub, &segs[1..], v, line)? {
+                Change::Empty => Ok(remove(t)),
+                c => Ok(c),
+            },
+            (_, n, Some(v)) => {
+                let v = nest(&segs[1..n], v.clone());
+                let text = render(
+                    &v,
+                    self.indent(e.start),
+                    &unit,
+                    !self.src[t.open..t.close].contains('\n'),
+                );
+                Ok(if self.src[e.vstart..e.vend] == text {
+                    Change::Same
+                } else {
+                    Change::Edit(vec![(e.vstart..e.vend, text)])
+                })
+            }
+            (_, _, None) => Ok(Change::Same),
+        }
+    }
+}
+
+/// Literal values of a parsed table, keyed by dotted path, plus each path's line offset and whether code computes it.
+fn walk_block(b: &Block, t: &Tbl, prefix: &str, out: &mut Vec<(String, usize, Option<JV>)>) {
+    for e in &t.entries {
+        let Some(k) = &e.key else { continue };
+        let key = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}.{k}")
+        };
+        match &e.val {
+            Val::Lit(v) => out.push((key, e.start, Some(v.clone()))),
+            Val::Code => out.push((key, e.start, None)),
+            Val::Table(sub) => {
+                out.push((key.clone(), e.start, Some(table_json(sub))));
+                walk_block(b, sub, &key, out);
+            }
+        }
+    }
+}
+
+fn table_json(t: &Tbl) -> JV {
+    let mut arr = Vec::new();
+    let mut map = Map::new();
+    for e in &t.entries {
+        let v = match &e.val {
+            Val::Lit(v) => v.clone(),
+            Val::Table(sub) => table_json(sub),
+            Val::Code => JV::Null,
+        };
+        match &e.key {
+            Some(k) => {
+                map.insert(k.clone(), v);
+            }
+            None => arr.push(v),
+        }
+    }
+    if map.is_empty() {
+        JV::Array(arr)
+    } else {
+        JV::Object(map)
+    }
+}
+
+/// Apply one change to a settings block, or explain why it can't be done safely.
+fn edit_block(
+    block: &str,
+    key: &str,
+    value: Option<&JV>,
+    line: &dyn Fn(usize) -> usize,
+) -> Result<String, String> {
+    let broken = || {
+        "Zwei can't find `zwei.settings { … }` in the settings block. Fix init.lua and reload."
+            .to_string()
+    };
+    let (b, root) = Block::root(block).ok_or_else(broken)?;
+    let segs: Vec<&str> = key.split('.').collect();
+    let mut edits = match b.set(&root, &segs, value, line)? {
+        Change::Same => return Ok(block.to_string()),
+        Change::Edit(e) => e,
+        Change::Empty => vec![(root.open..root.close + 1, "{}".to_string())],
+    };
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    let mut out = block.to_string();
+    for (r, s) in edits {
+        out.replace_range(r, &s);
+    }
+    let check = mlua::Lua::new();
+    if let Err(e) = check
+        .load(out.as_str())
+        .set_name("=settings")
+        .into_function()
+    {
+        return Err(format!(
+            "Zwei stopped a settings write that would break init.lua ({e}). Edit it by hand."
+        ));
+    }
+    let tree = |s: &str| -> Option<Vec<(String, Option<JV>)>> {
+        let (b, t) = Block::root(s)?;
+        let mut v = Vec::new();
+        walk_block(&b, &t, "", &mut v);
+        Some(v.into_iter().map(|(k, _, v)| (k, v)).collect())
+    };
+    let (before, after) = (
+        tree(block).ok_or_else(broken)?,
+        tree(&out).ok_or_else(broken)?,
+    );
+    let other = |v: &[(String, Option<JV>)]| -> Vec<(String, Option<JV>)> {
+        let mut v: Vec<_> = v
+            .iter()
+            .filter(|(k, _)| {
+                k != key && !k.starts_with(&format!("{key}.")) && !key.starts_with(&format!("{k}."))
+            })
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v.dedup_by(|a, b| a.0 == b.0);
+        v.into_iter()
+            .map(|(k, v)| (k, v.map(|v| norm(&v))))
+            .collect()
+    };
+    let got = after
+        .iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone());
+    let ok = other(&before) == other(&after)
+        && match value {
+            Some(v) => got.flatten().map(|g| norm(&g)) == Some(norm(v)),
+            None => got.is_none(),
+        };
+    if !ok {
+        return Err(
+            "Zwei couldn't update the settings block safely. Edit init.lua by hand.".into(),
+        );
+    }
+    Ok(out)
+}
+
+/// Empty tables compare equal whether they came from a list or a map.
+fn norm(v: &JV) -> JV {
+    match v {
+        JV::Object(o) if o.is_empty() => JV::Array(Vec::new()),
+        JV::Object(o) => JV::Object(o.iter().map(|(k, v)| (k.clone(), norm(v))).collect()),
+        JV::Array(a) => JV::Array(a.iter().map(norm).collect()),
+        JV::Number(n) => n.as_f64().map_or(v.clone(), |f| json!(f)),
+        v => v.clone(),
+    }
+}
+
 #[cfg(test)]
 mod edit_tests {
     use super::*;
@@ -1150,6 +1773,142 @@ mod edit_tests {
         assert!(opts.set("other.on", json!(false), true).is_err());
         assert_eq!(opts.get("other.on"), json!(true));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+
+    fn eval(block: &str) -> JV {
+        let lua = mlua::Lua::new();
+        lua.load("zwei = { settings = function(t) S = t end }").exec().unwrap();
+        lua.load(block).exec().unwrap();
+        crate::conv::to_json(&lua.globals().get::<mlua::Value>("S").unwrap())
+    }
+
+    fn open(path: &std::path::Path) -> Options {
+        let mut o = Options::new(path.to_path_buf());
+        for (key, kind, default) in [
+            ("appearance.width", "int", json!(640)),
+            ("appearance.theme", "string", json!("glass")),
+            ("appearance.font", "string", json!("")),
+            ("appearance.opacity", "number", json!(0)),
+            ("launcher.max_results", "int", json!(50)),
+            ("launcher.aliases", "map", json!({})),
+            ("launcher.remember_for", "duration", json!(600)),
+            ("search.order", "list", json!([])),
+            ("search.learn", "bool", json!(true)),
+        ] {
+            o.define(OptionDef {
+                key: key.into(),
+                kind: kind.into(),
+                default,
+                ..Default::default()
+            });
+        }
+        let (block, _) = o.startup();
+        if !block.is_empty() {
+            o.load_user(eval(&block), true);
+        }
+        o
+    }
+
+    const B: &str = "-- zwei:settings begin (edited by Settings and `zwei config`)\n";
+    const E: &str = "-- zwei:settings end\n";
+
+    #[test]
+    fn writer_cases() {
+        let long: Vec<String> = (0..12).map(|i| format!("source{i}")).collect();
+        let cases: Vec<(&str, String, Vec<(&str, Option<JV>)>, Result<String, &str>)> = vec![
+            ("creates block after shebang", "#!/usr/bin/env zwei\nprint(1)\n".into(),
+             vec![("appearance.width", Some(json!(700)))],
+             Ok(format!("#!/usr/bin/env zwei\n{B}zwei.settings {{\n  appearance = {{\n    width = 700,\n  }},\n}}\n{E}\nprint(1)\n"))),
+            ("changes value, keeps comments", format!("{B}-- my look\nzwei.settings {{\n  appearance = {{\n    width = 800, -- wide\n  }},\n}}\n{E}"),
+             vec![("appearance.width", Some(json!(900)))],
+             Ok(format!("{B}-- my look\nzwei.settings {{\n  appearance = {{\n    width = 900, -- wide\n  }},\n}}\n{E}"))),
+            ("inserts in order, keeps hand indent", format!("{B}zwei.settings {{\n    appearance = {{\n        -- serif\n        font = \"Georgia\",\n        width = 800\n    }},\n}}\n{E}"),
+             vec![("appearance.theme", Some(json!("nord"))), ("appearance.opacity", Some(json!(0.5)))],
+             Ok(format!("{B}zwei.settings {{\n    appearance = {{\n        -- serif\n        font = \"Georgia\",\n        opacity = 0.5,\n        theme = \"nord\",\n        width = 800\n    }},\n}}\n{E}"))),
+            ("appends with comma", format!("{B}zwei.settings {{\n  appearance = {{\n    font = \"Menlo\" -- mono\n  }},\n}}\n{E}"),
+             vec![("appearance.width", Some(json!(700)))],
+             Ok(format!("{B}zwei.settings {{\n  appearance = {{\n    font = \"Menlo\", -- mono\n    width = 700,\n  }},\n}}\n{E}"))),
+            ("removes back to default and drops empty table", format!("{B}zwei.settings {{\n  appearance = {{\n    width = 700,\n  }},\n  search = {{ learn = false }},\n}}\n{E}"),
+             vec![("appearance.width", Some(json!(640)))],
+             Ok(format!("{B}zwei.settings {{\n  search = {{ learn = false }},\n}}\n{E}"))),
+            ("keeps a commented table when emptied", format!("{B}zwei.settings {{\n  appearance = {{\n    -- try nord later\n    width = 700,\n  }},\n}}\n{E}"),
+             vec![("appearance.width", None)],
+             Ok(format!("{B}zwei.settings {{\n  appearance = {{\n    -- try nord later\n  }},\n}}\n{E}"))),
+            ("inline table", format!("{B}zwei.settings {{ launcher = {{ max_results = 10 }} }}\n{E}"),
+             vec![("launcher.aliases", Some(json!({"g": "google"}))), ("appearance.width", Some(json!(700)))],
+             Ok(format!("{B}zwei.settings {{ appearance = {{ width = 700 }}, launcher = {{ aliases = {{ g = \"google\" }}, max_results = 10 }} }}\n{E}"))),
+            ("empty root", format!("{B}zwei.settings {{}}\n{E}"),
+             vec![("search.learn", Some(json!(false)))],
+             Ok(format!("{B}zwei.settings {{\n  search = {{\n    learn = false,\n  }},\n}}\n{E}"))),
+            ("lists, maps and escapes", String::new(),
+             vec![("search.order", Some(json!(["apps", "files"]))),
+                  ("launcher.aliases", Some(json!({"g": "go \"now\"\\\n", "my key": "x", "end": "y"})))],
+             Ok(format!("{B}zwei.settings {{\n  launcher = {{\n    aliases = {{\n      [\"end\"] = \"y\",\n      g = \"go \\\"now\\\"\\\\\\n\",\n      [\"my key\"] = \"x\",\n    }},\n  }},\n  search = {{\n    order = {{ \"apps\", \"files\" }},\n  }},\n}}\n{E}"))),
+            ("long list wraps", String::new(), vec![("search.order", Some(json!(long)))],
+             Ok(format!("{B}zwei.settings {{\n  search = {{\n    order = {{\n{}    }},\n  }},\n}}\n{E}", long.iter().map(|s| format!("      \"{s}\",\n")).collect::<String>()))),
+            ("duration as text", String::new(), vec![("launcher.remember_for", Some(json!("25m")))],
+             Ok(format!("{B}zwei.settings {{\n  launcher = {{\n    remember_for = \"25m\",\n  }},\n}}\n{E}"))),
+            ("last entry without comma removed", format!("{B}zwei.settings {{\n  search = {{ order = {{ \"a\" }}, learn = false }}\n}}\n{E}"),
+             vec![("search.learn", None)],
+             Ok(format!("{B}zwei.settings {{\n  search = {{ order = {{ \"a\" }} }}\n}}\n{E}"))),
+            ("computed value is never clobbered", format!("{B}local w = 600\nzwei.settings {{\n  appearance = {{\n    width = w + 40,\n  }},\n}}\n{E}"),
+             vec![("appearance.width", Some(json!(900)))], Err("line 5 computes")),
+            ("computed table is never clobbered", format!("{B}local look = {{ width = 700 }}\nzwei.settings {{\n  appearance = look,\n}}\n{E}"),
+             vec![("appearance.font", Some(json!("Menlo")))], Err("line 4 computes")),
+            ("other computed entries survive", format!("{B}zwei.settings {{\n  appearance = {{ width = 600 + 40 }},\n  search = {{ learn = os.getenv(\"X\") == nil }},\n}}\n{E}"),
+             vec![("appearance.font", Some(json!("Menlo")))],
+             Ok(format!("{B}zwei.settings {{\n  appearance = {{ font = \"Menlo\", width = 600 + 40 }},\n  search = {{ learn = os.getenv(\"X\") == nil }},\n}}\n{E}"))),
+        ];
+        let dir = std::env::temp_dir().join(format!("zwei-block-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, (name, before, ops, want)) in cases.into_iter().enumerate() {
+            let path = dir.join(format!("init{i}.lua"));
+            std::fs::write(&path, &before).unwrap();
+            let mut o = open(&path);
+            let mut err = None;
+            for (k, v) in &ops {
+                let r = match v {
+                    Some(v) => o.set(k, v.clone(), true).map(|_| ()),
+                    None => o.unset(k).map(|_| ()),
+                };
+                if let Err(e) = r {
+                    err = Some(e);
+                    break;
+                }
+            }
+            let after = std::fs::read_to_string(&path).unwrap();
+            match want {
+                Ok(want) => {
+                    assert_eq!(err, None, "{name}");
+                    assert_eq!(after, want, "{name}");
+                    let mut again = open(&path);
+                    for d in &o.defs {
+                        assert_eq!(norm(&again.get(&d.key)), norm(&o.get(&d.key)), "{name}: reload {}", d.key);
+                    }
+                    for (k, v) in &ops {
+                        assert_eq!(again.get(k), v.clone().map(|v| coerce(again.def(k).unwrap(), v).unwrap()).unwrap_or_else(|| again.def(k).unwrap().default.clone()), "{name}: {k}");
+                        let _ = match v {
+                            Some(v) => again.set(k, v.clone(), true).map(|_| ()),
+                            None => again.unset(k).map(|_| ()),
+                        };
+                    }
+                    assert_eq!(std::fs::read_to_string(&path).unwrap(), want, "{name}: fixed point");
+                }
+                Err(msg) => {
+                    assert!(err.as_deref().is_some_and(|e| e.contains(msg)), "{name}: {err:?}");
+                    assert_eq!(after, before, "{name}: untouched");
+                    let k = ops[0].0;
+                    let d = o.describe(o.def(k).unwrap());
+                    assert_eq!((d["computed"].clone(), d["editable"].clone()), (json!(true), json!(false)), "{name}");
+                }
+            }
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

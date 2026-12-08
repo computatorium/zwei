@@ -58,6 +58,15 @@ pub struct Canvas {
     palette: RefCell<HashMap<String, Color>>,
 }
 
+/// Ends the frame even if drawing panics.
+struct Done<'a>(&'a Cell<bool>);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 impl Canvas {
     /// Record one frame. Nested draws are refused so the outer list stays intact.
     pub fn record(
@@ -73,8 +82,10 @@ impl Canvas {
         *self.ctm.borrow_mut() = vec![IDENTITY];
         self.palette.borrow_mut().clear();
         self.size.set((w, h));
-        let res = draw();
-        self.drawing.set(false);
+        let res = {
+            let _done = Done(&self.drawing);
+            draw()
+        };
         std::mem::swap(&mut *self.rec.borrow_mut(), &mut *self.out.borrow_mut());
         res
     }
@@ -603,4 +614,19 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
 
     lua.globals().raw_set("_zwei_gfx", g)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panicking_draw_does_not_block_later_frames() {
+        let c = Canvas::default();
+        let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            c.record(1.0, 1.0, || panic!("boom"))
+        }));
+        assert!(hit.is_err());
+        assert!(c.record(1.0, 1.0, || Ok(true)).unwrap());
+    }
 }

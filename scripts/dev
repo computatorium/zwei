@@ -1,0 +1,461 @@
+#!/bin/sh
+# Zwei developer tasks. Run with no arguments for usage.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+id=net.computatorium.zwei
+usage() {
+  cat >&2 <<'USAGE'
+Usage: scripts/dev <task>
+  build                      cargo and swift release builds
+  test                       Rust tests, lint and the Swift build
+  lint                       luac -p on lua/**, sh -n on shell scripts
+  bundle [--install [--dir DIR] [--no-launch]]
+                             build dist/Zwei.app (and install it)
+  release [--public] [--app APP]
+                             archives, dmg, checksums, latest.json, cask
+  dmg create|verify|verify-public APP DMG
+  notices                    regenerate packaging/ThirdPartyNotices.txt
+USAGE
+  exit 2
+}
+fail() { echo "$*" >&2; exit 1; }
+version() { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1; }
+target_dir=${CARGO_TARGET_DIR:-"$root/target"}
+case "$target_dir" in /*) ;; *) target_dir="$root/$target_dir" ;; esac
+ZWEI_LIB_DIR="$target_dir/release"
+export ZWEI_LIB_DIR
+
+# ZWEI_* keys from release.env, unless already set.
+load_env() {
+  [ -f "$root/release.env" ] && while IFS='=' read -r k v || [ -n "$k" ]; do
+    case $k in *[!A-Za-z0-9_]*) ;; ZWEI_*) eval "[ -n \"\${$k:-}\" ] || $k=\$v"; export "$k" ;; esac
+  done < "$root/release.env"
+  ZWEI_SITE_URL=${ZWEI_SITE_URL:-}
+  ZWEI_SITE_URL=${ZWEI_SITE_URL%/}
+  [ -z "$ZWEI_SITE_URL" ] || : "${ZWEI_UPDATE_URL:=$ZWEI_SITE_URL/latest.json}"
+  export ZWEI_SITE_URL
+  if [ -n "${ZWEI_UPDATE_URL:-}" ]; then export ZWEI_UPDATE_URL; else unset ZWEI_UPDATE_URL; fi
+}
+
+# C builds (mlua-sys) need the macOS SDK; site/install.sh sets the same for older tags.
+load_sdk() {
+  [ -d "${SDKROOT:-}" ] || SDKROOT=$(xcrun --sdk macosx --show-sdk-path) || SDKROOT=''
+  [ -d "$SDKROOT" ] || fail "Could not find the macOS SDK. Run: xcode-select --install"
+  : "${CC:=/usr/bin/clang}" "${CXX:=/usr/bin/clang++}"
+  export SDKROOT CC CXX
+  case "$SDKROOT" in
+    *[[:space:]]*) ;;
+    *) : "${CFLAGS=-isysroot $SDKROOT}" "${CPPFLAGS=-isysroot $SDKROOT}" "${CXXFLAGS=-isysroot $SDKROOT}"
+       export CFLAGS CPPFLAGS CXXFLAGS ;;
+  esac
+}
+
+lint() {
+  luac=$(command -v luac5.4 || echo "$(brew --prefix lua@5.4 2>/dev/null)/bin/luac")
+  [ -x "$luac" ] || luac=luac
+  find lua -name '*.lua' -exec "$luac" -p {} +
+  for f in scripts/dev scripts/bundle.sh site/install.sh; do sh -n "$f"; done
+}
+
+build() {
+  load_sdk
+  cargo build --locked --release
+  swift build -c release --package-path app
+}
+
+test_all() {
+  load_sdk
+  cargo test --workspace --locked --release --quiet
+  cargo build --locked --release --quiet -p zwei-core
+  lint
+  swift build -c release --quiet --package-path app
+  echo ok
+}
+
+bundle() (
+  install=false dir=
+  if [ "$#" -gt 0 ]; then
+    [ "$1" = --install ] || usage
+    install=true
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --dir) [ "$#" -ge 2 ] || usage; shift
+               case "$1" in ''|-*) usage ;; esac
+               [ -z "$dir" ] || usage; dir=$1 ;;
+        --no-launch) ;;
+        -*) usage ;;
+        *) [ -z "$dir" ] && [ -n "$1" ] || usage; dir=$1 ;;
+      esac
+      shift
+    done
+    case "$dir" in /*|'') ;; *) dir="$OLDPWD/$dir" ;; esac
+  fi
+  out="$root/dist/Zwei.app"
+  load_env
+  load_sdk
+  sep=$(printf '\037')
+  rustflag() { CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$sep}$1; }
+  if [ "${CARGO_ENCODED_RUSTFLAGS+x}" != x ]; then
+    set -f
+    for flag in ${RUSTFLAGS:-}; do rustflag "$flag"; done
+    set +f
+  fi
+  sysroot=$(rustc --print sysroot)
+  rustflag "--remap-path-prefix=$HOME=/home/build"
+  rustflag "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+  rustflag "--remap-path-prefix=$sysroot=/rust"
+  rustflag "--remap-path-prefix=$root=/zwei"
+  rustflag "--remap-path-prefix=$target_dir=/zwei/target"
+  export CARGO_ENCODED_RUSTFLAGS
+  cargo build --locked --release
+  if [ "$ZWEI_LIB_DIR/libzwei_core.a" -nt "$root/app/.build/release/Zwei" ]; then
+    rm -f "$root/app/.build/release/Zwei"
+  fi
+  swift build -c release --package-path app
+  rm -rf "$out"
+  mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources" "$out/Contents/Helpers"
+  cp app/.build/release/Zwei "$out/Contents/MacOS/Zwei"
+  cp "$ZWEI_LIB_DIR/zwei" "$out/Contents/Helpers/zwei"
+  strip -S "$out/Contents/MacOS/Zwei"
+  for binary in "$out/Contents/MacOS/Zwei" "$out/Contents/Helpers/zwei"; do
+    for prefix in "$HOME" "$root" "$target_dir"; do
+      case "$prefix" in /|'') continue ;; esac
+      if LC_ALL=C /usr/bin/grep -aFq -- "$prefix/" "$binary"; then
+        fail "Build paths remain in ${binary##*/}. Check compiler path remapping."
+      fi
+    done
+  done
+  cp LICENSE "$out/Contents/Resources/LICENSE"
+  cp packaging/ThirdPartyNotices.txt "$out/Contents/Resources/ThirdPartyNotices.txt"
+  std_notices="$sysroot/share/doc/rust/COPYRIGHT-library.html"
+  [ -f "$std_notices" ] || fail "Install the rust-docs component to bundle the Rust standard library notices."
+  cp "$std_notices" "$out/Contents/Resources/RustStandardLibraryNotices.html"
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  "$out/Contents/MacOS/Zwei" --iconset "$scratch/Zwei.iconset"
+  iconutil -c icns "$scratch/Zwei.iconset" -o "$out/Contents/Resources/Zwei.icns"
+  v=$(version)
+  cat > "$out/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>Zwei</string>
+  <key>CFBundleIdentifier</key><string>$id</string>
+  <key>CFBundleName</key><string>Zwei</string>
+  <key>CFBundleDisplayName</key><string>Zwei</string>
+  <key>CFBundleIconFile</key><string>Zwei</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$v</string>
+  <key>CFBundleVersion</key><string>$v</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Zwei automates apps when you run commands and workflows that ask it to.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Zwei shows and adds events when you run calendar commands.</string>
+  <key>NSRemindersFullAccessUsageDescription</key><string>Zwei shows and adds reminders when you run reminder commands.</string>
+  <key>NSContactsUsageDescription</key><string>Zwei searches your contacts when you run contact commands.</string>
+  <key>NSLocationUsageDescription</key><string>Zwei uses your location for commands that ask for it, such as weather.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Zwei uses your location for commands that ask for it, such as weather.</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict><key>CFBundleURLName</key><string>Zwei</string><key>CFBundleURLSchemes</key><array><string>zwei</string></array></dict></array>
+</dict>
+</plist>
+PLIST
+  sign() {
+    code=$1; shift
+    if [ -n "${ZWEI_SIGN_IDENTITY:-}" ]; then
+      codesign --force --sign "$ZWEI_SIGN_IDENTITY" --options runtime --timestamp --identifier "$id" "$@" "$code"
+    else
+      codesign --force --sign - --identifier "$id" "$code"
+    fi
+  }
+  sign "$out/Contents/Helpers/zwei"
+  sign "$out" --entitlements "$root/packaging/Zwei.entitlements"
+  codesign --verify --deep --strict -R "=identifier \"$id\"" "$out"
+  if "$install"; then
+    set --
+    [ -z "$dir" ] || set -- --dir "$dir"
+    "$out/Contents/Helpers/zwei" install --from-app "$out" --no-launch "$@"
+  else
+    echo "$out"
+  fi
+)
+
+dmg() (
+  [ "$#" -eq 3 ] || usage
+  app=$2 image=$3
+  work=$(mktemp -d)
+  mount="$work/mount"
+  mounted=false
+  cleanup() {
+    if "$mounted"; then
+      hdiutil detach -quiet "$mount" || hdiutil detach -quiet -force "$mount" || return 1
+    fi
+    rm -rf "$work"
+  }
+  trap cleanup EXIT
+  trap 'exit 1' HUP INT TERM
+  # Static .DS_Store generated with ds_store 1.3.4. Window 560×280 pt, icons 112 pt.
+  # Zwei.app at (146,126) and Applications at (414,126).
+  layout() {
+    base64 -D <<'DATA' | gzip -dc
+H4sIAAAAAAAC/+3ZTU8TQRgH8GdLgeVNRgRfbk0ab0iKCcaDh1o5wIkmrVgELLvtUCYuM83u
+0goEw0njVb2Z+A2Md69+CWJCvHr1qiY625liwfgBlP+PLP+ns88OO1OSkoWInMJOfZbIpd8H
+G9XfnhNlRshI2RzQh6PPEwAAAPzz+ky4yef9df25P4YtATh3nPR8ab5g/sj/e5M+8jYPTTp2
+PGUz3dPLeuq8zUOTjh1P2UzbdG0ymxmbeZuHJu1NOqnuzdt0bdqf7GRs5vEGAwAAAAAAAADA
+uWX+tz/jt6OmHyhfv/rkNwMRxbnckZPqS/cPDLpDxnCVTd5TMvaE5GFpS7VLos59L6yyqWLI
+W4K3i57kyyISvghEvLua9BS9eEv3rPb0r3fq2It3ooI9U/b8ZX29qZUKdNfaAyHrql1QO7Ie
+uVV2dX9/di43nZm9nTuYzuzP3dL1TV0fuNdyC+UNuffs1WuzpO4TQho5s9b3Zq2i1gri3SYX
+Ndk6GbGrd+53V398svrhkdGxC+OMXZy4xNjk5NTlFS8MPdnghd1Hvld73AiTeyzrGVcboagv
+bW5GPK701CudutT0akI2KqKmZEns8fXA83mwJAsqjtV2lY1HtVAFQVFFIhZKVv4YWUlG9AYt
+6gnshq91Xsd8e1FuqkrMn8TJzFU2kZxcaiZXRcs8jHSWpZKcUba7Gdl8sVusmWLIzeZnTMmS
+p7FZukF3aIHKtEGC2vSC3tA7+kAf6YiO6TN9oa/0jb7TD6ffXJXqbvyV0/vuDJptbpVCGSjZ
+IPPoeJTuUlN/BXr2GnkU61QkKVoMVM3+MjLd+lbn058dnelceqjvhuvuGX2VnuF0P7080w8A
+AAAAAAAAAAAAAAAA8H/7BTDw5GcEQAAA
+DATA
+  }
+  case "$1" in
+    create)
+      stage="$work/volume"
+      mkdir "$stage"
+      ditto "$app" "$stage/Zwei.app"
+      ln -s /Applications "$stage/Applications"
+      layout > "$stage/.DS_Store"
+      hdiutil create -quiet -srcfolder "$stage" -fs HFS+ -volname Zwei -format UDZO "$image"
+      ;;
+    verify|verify-public)
+      hdiutil verify -quiet "$image"
+      mkdir "$mount"
+      hdiutil attach -quiet -readonly -nobrowse -noautoopen -noautoopenro -noautoopenrw -mountpoint "$mount" "$image"
+      mounted=true
+      [ "$(readlink "$mount/Applications")" = /Applications ] || fail "The DMG needs an Applications link."
+      layout > "$work/layout"
+      cmp "$work/layout" "$mount/.DS_Store"
+      diff -qr "$app" "$mount/Zwei.app"
+      [ -x "$mount/Zwei.app/Contents/MacOS/Zwei" ] && [ -x "$mount/Zwei.app/Contents/Helpers/zwei" ] ||
+        fail "The DMG app and CLI must be executable."
+      codesign --verify --deep --strict -R "=identifier \"$id\"" "$mount/Zwei.app"
+      [ "$1" != verify-public ] || xcrun stapler validate "$mount/Zwei.app"
+      hdiutil detach -quiet "$mount"
+      mounted=false
+      ;;
+    *) usage ;;
+  esac
+)
+
+release() (
+  load_env
+  [ -n "${ZWEI_REPO:-}" ] || fail "Set ZWEI_REPO in release.env, for example owner/zwei."
+  git diff --quiet HEAD -- || fail "Commit your changes first; latest.json records the commit."
+  commit=$(git rev-parse HEAD)
+  v=$(version)
+  dist="$root/dist"
+  mkdir -p "$dist"
+  public=false app=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --public) public=true; shift ;;
+      --app) [ $# -ge 2 ] || usage; app=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  work=$(mktemp -d "$dist/.release.XXXXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  notarize() {
+    xcrun notarytool submit "$1" --keychain-profile "$ZWEI_NOTARY_PROFILE" --wait --output-format plist > "$work/notarization.plist"
+    [ "$(plutil -extract status raw -o - "$work/notarization.plist")" = Accepted ] || fail "Apple did not accept the notarization submission for $(basename "$1")."
+    xcrun stapler staple "$2"
+  }
+  if "$public"; then
+    [ -n "${ZWEI_SIGN_IDENTITY:-}" ] || fail "Set ZWEI_SIGN_IDENTITY to a Developer ID Application identity."
+    [ -n "${ZWEI_NOTARY_PROFILE:-}" ] || fail "Set ZWEI_NOTARY_PROFILE to a notarytool keychain profile."
+  fi
+  if [ -z "$app" ]; then
+    bundle >/dev/null
+    app="$dist/Zwei.app"
+    if "$public"; then
+      ditto -c -k --keepParent "$app" "$work/notarize.zip"
+      notarize "$work/notarize.zip" "$app"
+    fi
+  fi
+  [ "$(basename "$app")" = Zwei.app ] || fail "Choose a Zwei.app bundle."
+  plist="$app/Contents/Info.plist"
+  [ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = "$id" ] || fail "Unexpected bundle identifier."
+  [ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$v" ] || fail "Version differs from Cargo.toml."
+  [ "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" = 26.0 ] || fail "Unexpected minimum macOS version."
+  helper="$app/Contents/Helpers/zwei"
+  for code in "$app" "$helper"; do
+    codesign --verify --strict --deep -R "=identifier \"$id\"" "$code"
+    if "$public"; then
+      codesign --verify --strict -R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$code"
+      codesign -dvv "$code" 2>&1 | grep -q 'flags=.*runtime' || fail "Hardened runtime is required."
+    fi
+  done
+  if "$public"; then
+    codesign -d --entitlements - "$app" > "$work/entitlements.plist"
+    for key in com.apple.security.automation.apple-events com.apple.security.personal-information.addressbook com.apple.security.personal-information.calendars com.apple.security.personal-information.location; do
+      [ "$(/usr/libexec/PlistBuddy -c "Print :$key" "$work/entitlements.plist")" = true ] || fail "Missing resource entitlement $key."
+    done
+    xcrun stapler validate "$app"
+    syspolicy_check distribution "$app"
+  fi
+  arch=$(lipo -archs "$app/Contents/MacOS/Zwei")
+  [ "$(lipo -archs "$helper")" = "$arch" ] || fail "The app and CLI architectures differ."
+  case "$arch" in arm64) cask_arch=arm64 ;; x86_64) cask_arch=intel ;; *) fail "Expected one macOS build architecture, got $arch." ;; esac
+  base="Zwei-$v-macos-$arch"
+  name="$base.tar.gz"
+  image="$base.dmg"
+  # macOS tar preserves the stapled ticket and bundle metadata.
+  tar -czf "$work/$name" --uid 0 --gid 0 --uname root --gname wheel -C "$(dirname "$app")" Zwei.app
+  dmg create "$app" "$work/$image"
+  verify=verify
+  if "$public"; then
+    mkdir "$work/unpacked"
+    tar -xzf "$work/$name" -C "$work/unpacked"
+    codesign --verify --strict --deep "$work/unpacked/Zwei.app"
+    xcrun stapler validate "$work/unpacked/Zwei.app"
+    syspolicy_check distribution "$work/unpacked/Zwei.app"
+    codesign --force --sign "$ZWEI_SIGN_IDENTITY" --timestamp --identifier "$id" "$work/$image"
+    notarize "$work/$image" "$work/$image"
+    codesign --verify --strict -R "=anchor apple generic and identifier \"$id\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$work/$image"
+    xcrun stapler validate "$work/$image"
+    verify=verify-public
+  fi
+  dmg "$verify" "$app" "$work/$image"
+  sha=$(shasum -a 256 "$work/$name" | cut -d' ' -f1)
+  echo "$sha  $name" > "$work/$name.sha256"
+  (cd "$work" && shasum -a 256 "$image" > "$image.sha256")
+  cat > "$work/latest.json" <<JSON
+{
+  "version": "$v",
+  "commit": "$commit",
+  "notes": "",
+  "assets": {
+    "$arch": { "url": "download/$name", "sha256": "$sha" }
+  }
+}
+JSON
+  sed -e "s/@VERSION@/$v/g" -e "s/@SHA256@/$sha/g" -e "s#@REPO@#$ZWEI_REPO#g" \
+    -e "s/@ARCH@/$arch/g" -e "s/@CASK_ARCH@/$cask_arch/g" packaging/homebrew/zwei.rb > "$work/zwei.rb"
+  mv "$work/$name" "$work/$name.sha256" "$work/$image" "$work/$image.sha256" "$work/zwei.rb" "$dist/"
+  mv "$work/latest.json" "$dist/latest.json"
+  printf '%s\n' "$dist/$name" "$dist/$image"
+)
+
+notices() {
+  out=packaging/ThirdPartyNotices.txt
+  python3 -I - "$root" > "$out.tmp" <<'PY' || { rm -f "$out.tmp"; exit 1; }
+import json, re, subprocess, sys
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(sys.argv[1])
+metadata = json.loads(subprocess.check_output([
+    "cargo", "metadata", "--format-version=1", "--locked", "--offline",
+    "--filter-platform", "aarch64-apple-darwin"], cwd=ROOT))
+packages = {p["id"]: p for p in metadata["packages"]}
+nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
+pending = list(metadata["workspace_members"])
+runtime = set()
+while pending:
+    key = pending.pop()
+    if key in runtime or any("proc-macro" in t["kind"] for t in packages[key]["targets"]):
+        continue
+    runtime.add(key)
+    pending.extend(d["pkg"] for d in nodes[key]["deps"]
+                   if any(k["kind"] is None for k in d["dep_kinds"]))
+
+def package(name):
+    match, = [p for p in packages.values() if p["name"] == name]
+    return match
+
+def source_dir(p): return Path(p["manifest_path"]).parent
+def archive(p): return f'https://static.crates.io/crates/{p["name"]}/{p["name"]}-{p["version"]}.crate'
+def vcs(p): return json.loads((source_dir(p) / ".cargo_vcs_info.json").read_text())["git"]["sha1"]
+
+def license_file(p):
+    directory = source_dir(p)
+    if p["name"] == "mlua-sys":
+        mlua = package("mlua")
+        if vcs(mlua) != vcs(p) or mlua["repository"] != p["repository"]:
+            raise ValueError("Review the license from the new mlua-sys revision")
+        return source_dir(mlua) / "LICENSE"
+    for name in ("LICENSE-MIT", "LICENSE", "COPYING"):
+        if (directory / name).is_file():
+            return directory / name
+    raise FileNotFoundError(f'No reviewed license for {p["id"]}')
+
+print("""Third-party notices for Zwei
+===========================
+
+The following software is distributed in the macOS app and its CLI.
+Each Rust package below links to its exact source archive. Where MIT is offered
+alongside another license, this distribution uses the MIT option. The Rust
+standard library's own notices accompany this file in RustStandardLibraryNotices.html.
+""")
+texts = defaultdict(list)
+for p in sorted((packages[key] for key in runtime if packages[key]["source"]),
+                key=lambda p: (p["name"], p["version"])):
+    label = f'{p["name"]} {p["version"]}'
+    licenses = p["license"].split(" OR ")
+    selected = "MIT" if "MIT" in licenses else p["license"]
+    if selected not in {"MIT", "Zlib", "MPL-2.0"}:
+        raise ValueError(f"Review the license for {label}")
+    print(f'{label} ({selected})\n  {archive(p)}')
+    texts[license_file(p).read_text().strip()].append(label)
+
+matcher = package("nucleo-matcher")
+print(f"""
+The complete corresponding source for the bundled, unmodified MPL-2.0 package
+nucleo-matcher {matcher["version"]} is available at no charge:
+  {archive(matcher)}
+  {matcher["repository"]}/tree/{vcs(matcher)}/matcher
+The Mozilla Public License 2.0 is reproduced below.
+""")
+lua = package("lua-src")
+mlua_sys = package("mlua-sys")
+if "lua54" not in nodes[mlua_sys["id"]]["features"]:
+    raise ValueError("Review the selected Lua version")
+source = source_dir(lua)
+lua_dir = re.search(r'Lua54\s*=>\s*"(lua-[\d.]+)"', (source / "src/lib.rs").read_text())[1]
+label = f'Lua {lua_dir.removeprefix("lua-")} (via lua-src {lua["version"]})'
+print(f"{label} (MIT)\n  {archive(lua)}")
+header = (source / lua_dir / "lua.h").read_text()
+block = header[header.index("* Copyright (C)"):].split("****", 1)[0]
+texts["\n".join(line.removeprefix("*").lstrip() for line in block.splitlines()).strip()].append(label)
+
+print("""
+Unicode Character Database
+  https://www.unicode.org/Public/15.0.0/ucd/ReadMe.txt
+  https://www.unicode.org/Public/17.0.0/ucd/ReadMe.txt
+  https://www.unicode.org/license.txt
+
+Unicode case-folding and segmentation tables include data from Unicode 15.0
+(© 2022 Unicode®, Inc.) and Unicode 17.0 (© 2025 Unicode®, Inc.).
+""")
+texts[(source_dir(package("unicode-ident")) / "LICENSE-UNICODE").read_text().strip()].append(
+    "Unicode data tables")
+for body, labels in texts.items():
+    print("\n" + " / ".join(labels))
+    print("-" * 72)
+    print(body)
+PY
+  mv "$out.tmp" "$out"
+  echo "$out"
+}
+
+[ "$#" -gt 0 ] || usage
+task=$1; shift
+case "$task" in
+  build) build ;;
+  test) test_all ;;
+  lint) lint ;;
+  bundle) bundle "$@" ;;
+  release) release "$@" ;;
+  dmg) dmg "$@" ;;
+  notices) notices ;;
+  *) usage ;;
+esac

@@ -1,7 +1,7 @@
 local N <const> = _zwei_native
 local task <const> = zwei._task
 
-local M = { which = N.which }
+local M = { which = N.which, path = N.path }
 local Proc = {}
 Proc.__index = Proc
 

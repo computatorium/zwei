@@ -359,7 +359,7 @@ local function entries(s)
   local out = {}
   for line in s.md:gmatch("[^\n]+") do
     local sig, rest = line:match("^%- %*?%*?[^`]-`([^`]+)`(.*)$")
-    if sig then out[#out + 1] = { sig = sig, desc = plain(rest):gsub("^%s*[—-]?%s*", "") } end
+    if sig then out[#out + 1] = { sig = sig, desc = (plain(rest):gsub("^%s*", ""):gsub("^\226\128\148", "", 1):gsub("^%-?%s*", "", 1)) } end
   end
   return out
 end

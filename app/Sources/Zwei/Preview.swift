@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 
 final class PreviewHeader: NSView {
     static func drawDivider(in bounds: NSRect, previewLeft: Bool, theme: Theme = .current) {
-        theme.line.setFill()
-        NSRect(x: previewLeft ? bounds.maxX - 1 : bounds.minX, y: bounds.minY,
+        theme.hair.setFill()
+        NSRect(x: previewLeft ? bounds.maxX.rounded() - 1 : bounds.minX.rounded(), y: bounds.minY,
                width: 1, height: bounds.height).fill(using: .sourceOver)
     }
 
@@ -58,7 +58,7 @@ final class PreviewHeader: NSView {
 
 final class Gutter: NSRulerView {
     var starts: [Int] = [0]
-    var font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+    var font = UI.digits(Theme.current.font(10))
 
     func set(_ text: String) {
         var s = [0]
@@ -89,7 +89,7 @@ final class Gutter: NSRulerView {
             let mid = (lo + hi + 1) / 2
             if starts[mid] <= chars.location { lo = mid } else { hi = mid - 1 }
         }
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.tertiaryLabelColor]
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.current.faint]
         let inset = tv.textContainerOrigin.y
         let end = NSMaxRange(chars)
         var line = lo
@@ -101,7 +101,7 @@ final class Gutter: NSRulerView {
             let y = r.minY + inset - vis.minY
             let s = NSAttributedString(string: "\(line + 1)", attributes: attrs)
             let sz = s.size()
-            s.draw(at: NSPoint(x: ruleThickness - sz.width - 8, y: y + (r.height - sz.height) / 2 - 1))
+            s.draw(at: NSPoint(x: (ruleThickness - sz.width - UI.Space.s).rounded(), y: (y + (r.height - sz.height) / 2).rounded() - 1))
             line += 1
         }
     }
@@ -116,7 +116,7 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         super.init(frame: frame)
         table.style = .plain
         table.backgroundColor = .clear
-        table.usesAlternatingRowBackgroundColors = true
+        table.usesAlternatingRowBackgroundColors = false
         table.gridStyleMask = []
         table.intercellSpacing = NSSize(width: 8, height: 2)
         table.rowHeight = 18
@@ -206,14 +206,13 @@ final class MediaView: NSView {
         super.init(frame: frame)
         poster.imageScaling = .scaleProportionallyUpOrDown
         poster.wantsLayer = true
-        poster.layer?.cornerRadius = 8
+        poster.layer?.cornerRadius = UI.Radius.control
         poster.layer?.masksToBounds = true
         button.bezelStyle = .circular
         button.isBordered = false
         button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(toggle)
-        button.toolTip = "Play"
         addSubview(poster)
         addSubview(button)
         setIcon(false)
@@ -224,6 +223,8 @@ final class MediaView: NSView {
     private func setIcon(_ playing: Bool) {
         let cfg = NSImage.SymbolConfiguration(pointSize: 40, weight: .regular).applying(.init(paletteColors: [.white, NSColor.black.withAlphaComponent(0.45)]))
         button.image = NSImage(systemSymbolName: playing ? "pause.circle.fill" : "play.circle.fill", accessibilityDescription: playing ? "Pause" : "Play")?.withSymbolConfiguration(cfg)
+        button.toolTip = playing ? "Pause" : "Play"
+        button.setAccessibilityLabel(button.toolTip)
     }
 
     func show(_ url: URL, poster img: NSImage?, video: Bool) {
@@ -231,7 +232,7 @@ final class MediaView: NSView {
         self.url = url
         self.video = video
         let fallback = NSImage(systemSymbolName: video ? "film" : "music.note", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 64, weight: .light).applying(.init(hierarchicalColor: .tertiaryLabelColor)))
+            .withSymbolConfiguration(.init(pointSize: 64, weight: .light).applying(.init(hierarchicalColor: Theme.current.faint)))
         poster.image = img ?? fallback
         poster.imageScaling = img == nil ? .scaleNone : .scaleProportionallyUpOrDown
         button.isHidden = false
@@ -281,16 +282,16 @@ final class MediaView: NSView {
 
     override func layout() {
         super.layout()
-        let r = bounds.insetBy(dx: 16, dy: 12)
+        let r = bounds.insetBy(dx: UI.Space.l, dy: UI.Space.m)
         if let img = poster.image, poster.imageScaling != .scaleNone, img.size.width > 0 {
             let s = min(r.width / img.size.width, r.height / img.size.height)
             let w = img.size.width * s, h = img.size.height * s
-            poster.frame = NSRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h)
+            poster.frame = snap(NSRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h))
         } else {
             poster.frame = r
         }
         playerView?.frame = poster.frame.width > 40 ? poster.frame : r
-        button.frame = NSRect(x: poster.frame.midX - 28, y: poster.frame.midY - 28, width: 56, height: 56)
+        button.frame = snap(NSRect(x: poster.frame.midX - 28, y: poster.frame.midY - 28, width: 56, height: 56))
     }
 }
 
@@ -374,7 +375,7 @@ final class PreviewView: NSView {
             sv.autohidesScrollers = true
             addSubview(sv)
         }
-        code.textContainerInset = NSSize(width: 6, height: 10)
+        code.textContainerInset = NSSize(width: UI.Space.s, height: UI.Space.s + 2)
         code.isHorizontallyResizable = true
         code.textContainer?.widthTracksTextView = false
         code.textContainer?.containerSize = maximum
@@ -382,14 +383,14 @@ final class PreviewView: NSView {
         codeScroll.drawsBackground = true
         codeScroll.backgroundColor = Syntax.codeBg(Theme.current)
         codeScroll.wantsLayer = true
-        codeScroll.layer?.cornerRadius = 10
+        codeScroll.layer?.cornerRadius = UI.Radius.tile
         codeScroll.layer?.cornerCurve = .continuous
         codeScroll.layer?.masksToBounds = true
         codeScroll.verticalRulerView = gutter
         codeScroll.hasVerticalRuler = true
         codeScroll.rulersVisible = true
         gutter.clientView = code
-        prose.textContainerInset = NSSize(width: 14, height: 12)
+        prose.textContainerInset = NSSize(width: UI.Space.l - 1, height: UI.Space.m)
         prose.autoresizingMask = [.width]
         prose.textContainer?.widthTracksTextView = true
         image.imageScaling = .scaleProportionallyUpOrDown
@@ -455,12 +456,14 @@ final class PreviewView: NSView {
         let custom = Core.option("files.preview.font") as? String ?? ""
         let font = custom.isEmpty && t.mono ? t.fontName : custom
         let size = max(10, t.fontSize - 3)
-        gutter.font = NSFont.monospacedDigitSystemFont(ofSize: max(9, size - 2), weight: .regular)
+        gutter.font = UI.digits(t.font(max(9, size - 2)))
         return (font, size)
     }
 
     /// Follows material, background and Reduce Transparency; called on every theme apply.
-    func restyle() { codeScroll.backgroundColor = Syntax.codeBg(Theme.current) }
+    func restyle() {
+        codeScroll.backgroundColor = Syntax.codeBg(Theme.current)
+    }
 
     func reloadOptions() {
         guard requested != nil || requestedFallback != nil else { return }
@@ -630,7 +633,7 @@ final class PreviewView: NSView {
             } else {
                 mode("quick")
                 stopQuick()
-                if let q = QLPreviewView(frame: bounds.width > 16 ? bounds.insetBy(dx: 8, dy: 8) : NSRect(x: 0, y: 0, width: 300, height: 300), style: .compact) {
+                if let q = QLPreviewView(frame: bounds.width > 16 ? bounds.insetBy(dx: UI.Space.s, dy: UI.Space.s) : NSRect(x: 0, y: 0, width: 300, height: 300), style: .compact) {
                     q.shouldCloseWithWindow = false
                     q.autostarts = false
                     addSubview(q, positioned: .below, relativeTo: header)
@@ -652,20 +655,19 @@ final class PreviewView: NSView {
         let hh = min(header.height, bounds.height * (body == "none" ? 1 : 0.55))
         header.frame = NSRect(x: 0, y: bounds.height - hh, width: bounds.width, height: hh)
         let rest = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - hh)
-        codeScroll.frame = rest.insetBy(dx: 10, dy: 8)
+        codeScroll.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
         proseScroll.frame = rest.insetBy(dx: 1, dy: 0)
-        grid.frame = rest.insetBy(dx: 10, dy: 6)
-        image.frame = rest.insetBy(dx: 20, dy: 16)
+        grid.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
+        image.frame = rest.insetBy(dx: UI.Space.l, dy: UI.Space.l)
         media.frame = rest
-        quick?.frame = rest.insetBy(dx: 8, dy: 6)
+        quick?.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
         if hh > 0 { header.needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         PreviewHeader.drawDivider(in: bounds, previewLeft: Theme.current.previewLeft)
         if header.height > 0, body != "none" {
-            Theme.current.line.setFill()
-            NSRect(x: 16, y: header.frame.minY, width: bounds.width - 32, height: 1).fill(using: .sourceOver)
+            UI.hairline(NSRect(x: UI.Space.l, y: header.frame.minY, width: bounds.width - UI.Space.l * 2, height: 0), in: self)
         }
     }
 }

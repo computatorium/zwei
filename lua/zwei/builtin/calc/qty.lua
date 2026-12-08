@@ -204,6 +204,37 @@ local function many(f)
 end
 local function sum(ns) local s = 0 for _, n in ipairs(ns) do s = s + n end return s end
 local function hyp(x) return math.sqrt(x * x + 1) end
+local function sorted(ns)
+  local t = table.move(ns, 1, #ns, 1, {})
+  table.sort(t)
+  return t
+end
+local function median(ns)
+  local t, m = sorted(ns), #ns // 2
+  return #t % 2 == 1 and t[m + 1] or (t[m] + t[m + 1]) / 2
+end
+local function mode(ns)
+  local count, best, n = {}, nil, 0
+  for _, x in ipairs(sorted(ns)) do
+    count[x] = (count[x] or 0) + 1
+    if count[x] > n then best, n = x, count[x] end
+  end
+  return best
+end
+local function stdev(sample)
+  return function(ns)
+    local m, s = sum(ns) / #ns, 0
+    for _, x in ipairs(ns) do s = s + (x - m) ^ 2 end
+    return math.sqrt(s / (#ns - (sample and 1 or 0)))
+  end
+end
+local function perm(a, b, choose)
+  local n, k = int(a, choose and "nCr" or "nPr"), int(b, choose and "nCr" or "nPr")
+  if k < 0 or k > n then return Q(0) end
+  local r = 1
+  for i = 1, k do r = choose and r * (n - k + i) / i or r * (n - k + i) end
+  return Q(math.floor(r + 0.5))
+end
 
 local FUNCS <const> = {
   sqrt = function(a) return root(a, 2) end, cbrt = function(a) return root(a, 3) end,
@@ -243,16 +274,41 @@ local FUNCS <const> = {
     return Q(x == 0 and 0 or math.abs(x // gcd(x, y) * y))
   end,
   fact = fact,
-  ncr = function(a, b)
-    local n, k = int(a, "nCr"), int(b, "nCr")
-    local r = 1
-    for i = 1, k do r = r * (n - k + i) / i end
-    return Q(math.floor(r + 0.5))
+  ncr = function(a, b) return perm(a, b, true) end,
+  npr = function(a, b) return perm(a, b, false) end,
+  median = many(median), mode = many(mode), stdev = many(stdev(true)), stdevp = many(stdev(false)),
+  range = many(function(ns) return math.max(table.unpack(ns)) - math.min(table.unpack(ns)) end),
+  count = function(...) return Q(select("#", ...)) end,
+  product = function(a, ...)
+    for _, b in ipairs({ ... }) do a = mul(a, b, 1) end
+    return a
   end,
+  clamp = function(a, lo, hi)
+    local l, h = a.u and to(lo, a.u, "compare") or plain(lo, "clamp"), a.u and to(hi, a.u, "compare") or plain(hi, "clamp")
+    return Q(math.min(math.max(a.n, l), h), a.u, a.pct)
+  end,
+  random = function(a, b)
+    if not a then return Q(math.random()) end
+    local lo, hi = b and plain(a, "random") or 0, plain(b or a, "random")
+    return Q(lo + (hi - lo) * math.random())
+  end,
+  randint = function(a, b)
+    local lo, hi = b and int(a, "randint") or 1, int(b or a, "randint")
+    if hi < lo then fail() end
+    return Q(math.random(lo, hi))
+  end,
+  ["not"] = function(a) return Q(~int(a, "not")) end,
 }
+FUNCS.var = function(...) return pow(FUNCS.stdev(...), Q(2)) end
+FUNCS.varp = function(...) return pow(FUNCS.stdevp(...), Q(2)) end
 FUNCS.factorial, FUNCS.arcsin, FUNCS.arccos, FUNCS.arctan, FUNCS.atan2 = fact, FUNCS.asin, FUNCS.acos, FUNCS.atan,
   FUNCS.atan
 FUNCS.mean, FUNCS.average, FUNCS.choose, FUNCS.lg = FUNCS.avg, FUNCS.avg, FUNCS.ncr, FUNCS.log10
+FUNCS.perm, FUNCS.comb, FUNCS.rand = FUNCS.npr, FUNCS.ncr, FUNCS.random
+-- Functions that need parentheses, so "mode 2" or "count 5" in a search stays a search.
+M.PAREN = { median = true, mode = true, stdev = true, stdevp = true, var = true, varp = true, range = true, count = true,
+            product = true, clamp = true, random = true, rand = true, randint = true, npr = true, ncr = true, perm = true,
+            comb = true }
 
 M.Q, M.dim, M.si, M.to, M.fail, M.FUNCS = Q, dim, si, to, fail, FUNCS
 M.merge, M.mul, M.add, M.pow, M.fact, M.int, M.mismatch = merge, mul, add, pow, fact, int, mismatch

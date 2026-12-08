@@ -20,6 +20,7 @@ pub mod packages;
 pub mod paths;
 mod power;
 pub mod runtime;
+mod shellpath;
 mod sqlite;
 mod state;
 mod worker;
@@ -74,33 +75,13 @@ impl Drop for Enter<'_> {
     }
 }
 
-fn extend_path() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(extend_path_now);
-}
-
-fn extend_path_now() {
-    let home = paths::expand("~").to_string_lossy().into_owned();
-    let mut path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
-    for dir in [
-        "/opt/homebrew/bin".into(),
-        "/usr/local/bin".into(),
-        format!("{home}/.local/bin"),
-        format!("{home}/.cargo/bin"),
-    ] {
-        if !path.split(':').any(|p| p == dir) && std::path::Path::new(&dir).is_dir() {
-            path = format!("{path}:{dir}");
-        }
-    }
-    // SAFETY: called once at startup before any other thread reads the environment.
-    unsafe { std::env::set_var("PATH", path) };
-}
-
 impl Core {
     pub fn new(host: Option<HostFn>) -> Rc<Core> {
-        extend_path();
         let paths = paths::Paths::discover();
         paths.ensure();
+        static PATH_ONCE: std::sync::Once = std::sync::Once::new();
+        PATH_ONCE.call_once(|| shellpath::init(&paths.state, host.is_some()));
+        apps::load(paths.state.join("apps.json"));
         apps::ready(Box::new(|_| {}));
         let (tx, rx) = mpsc::channel();
         let st = State::new(paths, host, Spawner { tx, host });
@@ -194,6 +175,7 @@ impl Core {
         st.flush();
         writer::sync();
         st.epoch.set(st.epoch.get() + 1);
+        st.timer_queue.epoch(st.epoch.get());
         engine::reset_views(&self.lua(), st);
         for (_, raw) in st.holds.borrow_mut().drain() {
             power::release(raw);

@@ -10,9 +10,16 @@ function Response:json() return N.json_decode(self.body) end
 function M.request(req, cb)
   local marker = "\nZwei HTTP response\n"
   local argv = { "curl", "-q", "-sS", "-L", "-w", "%{stderr}" .. marker .. "%{response_code}\n%{header_json}", "--globoff", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-time", tostring(req.timeout or 20), "-X", req.method or "GET" }
-  for k, v in pairs(req.headers or {}) do
-    argv[#argv + 1], argv[#argv + 2] = "-H", k .. ": " .. v
+  -- Headers can hold tokens, so they go through a private file rather than argv.
+  local lines = {}
+  for k, v in pairs(req.headers or {}) do lines[#lines + 1] = k .. ": " .. tostring(v):gsub("[\r\n]", " ") end
+  local hfile = #lines > 0 and os.tmpname() or nil
+  if hfile then
+    local f <close> = assert(io.open(hfile, "w"))
+    f:write(table.concat(lines, "\n"), "\n")
+    argv[#argv + 1], argv[#argv + 2] = "-H", "@" .. hfile
   end
+  local function clean() if hfile then os.remove(hfile) hfile = nil end end
   local body = req.body
   if type(body) == "table" then
     body = N.json_encode(body)
@@ -23,6 +30,7 @@ function M.request(req, cb)
   argv[#argv + 1], argv[#argv + 2] = "--", zwei.url.build(req.url, req.query)
   return task.call(function(done)
     local id = N.proc_run(argv, { stdin = body }, function(r)
+      clean()
       local diagnostics, code, raw_headers = r.stderr:match("^(.-)" .. marker .. "(%d%d%d)\n(.*)$")
       if not r.ok then
         return done(nil, ((diagnostics or r.stderr):gsub("^curl: %(%d+%) ", ""):gsub("%s+$", "")))
@@ -34,7 +42,10 @@ function M.request(req, cb)
       done(setmetatable({ ok = status >= 200 and status < 300, status = status, headers = headers, body = r.stdout },
                         Response))
     end)
-    return function() N.proc_kill(id) end
+    return function()
+      N.proc_kill(id)
+      clean()
+    end
   end, cb)
 end
 

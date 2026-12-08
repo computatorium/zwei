@@ -269,11 +269,13 @@ fn bind(s: *mut stmt, p: &Params) -> Result<(), String> {
                 } else {
                     CStr::from_ptr(name.add(1)).to_str().unwrap_or("")
                 };
-                let idx = digits.parse::<usize>().map(|d| d - 1).unwrap_or_else(|_| {
-                    pos += 1;
-                    pos - 1
-                });
-                p.list.get(idx)
+                match digits.parse::<usize>() {
+                    Ok(d) => d.checked_sub(1).and_then(|i| p.list.get(i)),
+                    Err(_) => {
+                        pos += 1;
+                        p.list.get(pos - 1)
+                    }
+                }
             } else {
                 let key = CStr::from_ptr(name.add(1)).to_string_lossy();
                 p.named.get(key.as_ref())
@@ -282,11 +284,15 @@ fn bind(s: *mut stmt, p: &Params) -> Result<(), String> {
                 Val::Null => sqlite3_bind_null(s, i),
                 Val::Int(x) => sqlite3_bind_int64(s, i, *x),
                 Val::Real(x) => sqlite3_bind_double(s, i, *x),
-                Val::Text(b) => {
-                    sqlite3_bind_text(s, i, b.as_ptr().cast(), b.len() as c_int, TRANSIENT)
-                }
-                Val::Blob(b) => {
-                    sqlite3_bind_blob(s, i, b.as_ptr().cast(), b.len() as c_int, TRANSIENT)
+                Val::Text(b) | Val::Blob(b) => {
+                    let Ok(len) = c_int::try_from(b.len()) else {
+                        return Err(format!("parameter {i} is too large"));
+                    };
+                    if matches!(v, Some(Val::Text(_))) {
+                        sqlite3_bind_text(s, i, b.as_ptr().cast(), len, TRANSIENT)
+                    } else {
+                        sqlite3_bind_blob(s, i, b.as_ptr().cast(), len, TRANSIENT)
+                    }
                 }
             };
             if rc != 0 {
@@ -432,7 +438,8 @@ fn params(v: Option<Table>) -> Params {
         .raw_get::<Option<usize>>("n")
         .ok()
         .flatten()
-        .unwrap_or_else(|| t.raw_len());
+        .unwrap_or_else(|| t.raw_len())
+        .min(t.raw_len().max(32_766));
     p.list = (1..=n)
         .map(|i| val(t.raw_get(i).unwrap_or(LV::Nil)))
         .collect();
@@ -551,6 +558,15 @@ pub fn install(lua: &Lua, n: &Table) -> mlua::Result<()> {
 
 /// `db_run_async`: runs on the connection's thread and calls back on the Lua thread.
 pub fn install_async(lua: &Lua, n: &Table, st: &Rc<State>) -> mlua::Result<()> {
+    // The main thread must not wait on a database; workers keep the blocking `db_run`.
+    n.raw_set(
+        "db_run",
+        lua.create_function(|_, _: mlua::MultiValue| -> mlua::Result<()> {
+            Err(mlua::Error::runtime(
+                "db_run blocks; use db_run_async here, or db_run in a worker",
+            ))
+        })?,
+    )?;
     let st = st.clone();
     n.raw_set(
         "db_run_async",

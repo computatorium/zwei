@@ -3,6 +3,8 @@
 set -eu
 
 repo='computatorium/zwei'
+# "vX.Y.Z <commit>" from the site's release feed; that tag must build exactly that commit.
+pin=''
 case "${HOME:-}" in /?*) [ -d "$HOME" ] ;; *) false ;; esac || { echo "Set HOME to your home folder, then run this again." >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || { echo "Run this without sudo. It asks for your password only if it needs it." >&2; exit 1; }
 bundle_id='net.computatorium.zwei'
@@ -303,6 +305,10 @@ get_source() {
         warn "The cached download looks damaged. Starting fresh."
         rm -rf "$src"
         run "Downloading Zwei ${tag#v}" fetch_source || { show_log_tail; fail "Could not download Zwei ${tag#v} from GitHub." "Check your connection."; }
+    fi
+    if [ -n "$pin" ] && [ "${pin%% *}" = "$tag" ] && [ "$(git -C "$src" rev-parse HEAD)" != "${pin#* }" ]; then
+        rm -rf "$src"
+        fail "Zwei $tag on GitHub isn't the commit this site published." "Don't install it. Report it at https://github.com/$repo/issues"
     fi
     version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$src/Cargo.toml" | head -1)
     [ "v$version" = "$tag" ] || fail "Cargo.toml version ($version) differs from the release tag ($tag)."

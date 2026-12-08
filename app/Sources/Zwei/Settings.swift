@@ -24,7 +24,7 @@ struct Opt: Identifiable {
     let line: Int
     let editable: Bool
     let swatches: [String: [String]]
-    var locked: Bool { origin == "code" && !editable }
+    var locked: Bool { !editable }
 
     init(_ d: [String: Any]) {
         tab = d.str("tab")

@@ -14,8 +14,8 @@ $nonce = base64_encode(random_bytes(18));
 header("Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'nonce-$nonce'; script-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
 $site = site_address();
 $command = $site !== null
-    ? 'curl -fsSL https://' . $site . (str_contains($site, '/') ? '/' : '') . ' | sh'
-    : "curl -fsSL https://raw.githubusercontent.com/{$config['repo']}/main/site/install.sh | sh";
+    ? "curl --proto '=https' -fsSL https://" . $site . (str_contains($site, '/') ? '/' : '') . ' | sh'
+    : "curl --proto '=https' -fsSL https://raw.githubusercontent.com/{$config['repo']}/main/site/install.sh | sh";
 $logo = file_get_contents(__DIR__ . '/logo.svg') ?: '';
 $e = static fn(string $s): string => htmlspecialchars($s, ENT_QUOTES);
 ?><!doctype html>

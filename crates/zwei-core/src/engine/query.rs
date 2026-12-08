@@ -691,12 +691,24 @@ pub fn query(
     if client == Client::Ui && st.view_gen.get() != seen_view {
         let _ = write!(out, ",\"view\":{}", view_info(st));
     }
+    if let Some(s) = (client == Client::Ui).then(|| spans(lua, raw)).flatten() {
+        let _ = write!(out, ",\"spans\":{s}");
+    }
     out.push('}');
     if client == Client::Ui {
         st.ui_dirty.set(false);
         st.view_dirty.set(false);
     }
     out
+}
+
+/// Highlights for the query text from Lua `zwei._spans`: a JSON array, or nothing.
+fn spans(lua: &Lua, raw: &str) -> Option<String> {
+    let zwei: Table = lua.globals().get("zwei").ok()?;
+    zwei.get::<LV>("spans").ok()?;
+    let f: mlua::Function = zwei.get("_spans").ok()?;
+    let s: String = f.call::<Option<String>>(raw).ok()??;
+    s.starts_with('[').then_some(s)
 }
 
 #[cfg(test)]

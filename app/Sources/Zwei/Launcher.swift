@@ -6,6 +6,8 @@ final class LauncherPanel: NSPanel {
     var keyable = true
     override var canBecomeKey: Bool { keyable }
     override var canBecomeMain: Bool { false }
+    /// Frames are placed on purpose, the top-edge layouts over the menu bar.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 enum Row {
@@ -92,6 +94,9 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     let stage = StageView()
     let divider = Hairline()
     let strip = BarStrip()
+    /// The right wing: the selected match, or the answer.
+    let answer = ItemCell()
+    let seam = Hairline()
 
     private(set) var items: [[String: Any]] = []
     private(set) var rows: [Row] = []
@@ -113,6 +118,11 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     let pill = SelectionPill()
     private lazy var frameTransition = FrameTransition(panel)
     private var glide = false
+    /// The launcher screen's top edge in the top-edge layouts.
+    private var edge: TopEdge?
+    /// Set while the shape grows out of or retracts into it.
+    private var seeding: NSRect?
+    private var headerFit = "?"
 
     var visible: Bool { panel.isVisible && !closing }
     var showsFooter: Bool { visible && !footer.isHidden && metrics.footer > 0 }
@@ -169,7 +179,9 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             self.select(self.selectableRows[i], scroll: false)
             self.activate()
         }
-        for v in [header, divider, scroll, strip, preview, stage, footer, empty] as [NSView] { backdrop.content.addSubview(v) }
+        answer.onPress = { [weak self] in self?.activate(); return self != nil }
+        answer.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(pickAnswer)))
+        for v in [header, divider, scroll, strip, answer, seam, preview, stage, footer, empty] as [NSView] { backdrop.content.addSubview(v) }
         backdrop.registerForDraggedTypes([.fileURL, .string, .URL])
         backdrop.onDrop = { Drag.accept($0) }
         previewDrag = Drag.Handle(preview) { [weak self] point in
@@ -188,6 +200,11 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         NotificationCenter.default.addObserver(forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main) { _ in
             AppDelegate.shared?.configChanged("appearance")
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.visible else { return }
+            if let s = self.screen, !NSScreen.screens.contains(s) { self.screen = Launcher.targetScreen() }
+            self.layout(animated: false)
         }
         applyTheme()
     }
@@ -208,6 +225,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         Trace.key(t0)
         defer { if Self.trace { Trace.log(String(format: "show %.2f ms", (CACurrentMediaTime() - t0) * 1000)) } }
         finish()
+        collect?.cancel()
         if actionNavigation != nil, query != nil || keep { _ = closeActions() }
         let fresh = !visible
         if fresh {
@@ -219,7 +237,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             if query == nil, keepFor > 0, Date().timeIntervalSince(hiddenAt) > keepFor { header.field.stringValue = "" }
             expanded = false
             shownAt = Date()
-            if !keep, Core.option("launcher.reset_on_show") as? Bool ?? true { resetViews() }
+            if !keep, Theme.current.resetOnShow { resetViews() }
             viewGen = -1
         }
         if keep {
@@ -231,6 +249,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         requery(animated: false, viewPrepared: true)
         if fresh, Self.trace { traceGeometry("before order") }
         restoreWindowLevel()
+        if fresh { grow() }
         panel.makeKeyAndOrderFront(nil)
         focus(selectAll: fresh && Theme.current.selectOnShow)
         shownAt = Date()
@@ -262,18 +281,22 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         preview.stop()
         hiddenAt = Date()
         closing = true
-        if Core.option("launcher.reset_on_show") as? Bool ?? true { resetViews() }
+        if Theme.current.resetOnShow { resetViews() }
         if animated {
             panel.keyable = false
             panel.orderOut(nil)
             panel.orderFrontRegardless()
             panel.ignoresMouseEvents = true
-            Motion.dismiss(panel, nil, anchor: .zero) { [weak self] in self?.finish() }
+            if !retract() { Motion.dismiss(panel, nil, anchor: .zero) { [weak self] in self?.finish() } }
         }
-        Core.call("event", ["name": "zwei.hide"])
+        DispatchQueue.main.async { Core.call("event", ["name": "zwei.hide"]) }
         finish(now: !animated)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !self.visible { Core.call("gc") } }
+        let gc = DispatchWorkItem { [weak self] in if self?.visible == false { Core.call("gc") } }
+        collect = gc
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: gc)
     }
+
+    private var collect: DispatchWorkItem?
 
     func hideForWindow() -> Bool {
         let usedLauncher = visible || closing
@@ -290,15 +313,60 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     }
 
     func restoreWindowLevel() {
-        if panel.level != .modalPanel { panel.level = .modalPanel }
+        let level = Theme.current.topMode.isEmpty ? NSWindow.Level.modalPanel : TopEdge.level
+        if panel.level != level { panel.level = level }
     }
+
+    private var seed: NSRect? { metrics.mode == "island" || metrics.mode == "wings" ? edge?.seed : nil }
+
+    /// The island and the wings grow out of the notch, or out of the top centre without one.
+    private func grow() {
+        guard let seed, Motion.on else { return }
+        guard Motion.moves else { Motion.present(panel, nil, anchor: .zero); return }
+        let target = panel.frame
+        let d = Motion.feel.show
+        seeding = seed
+        panel.setFrame(seed, display: false)
+        place()
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = 0
+        a.duration = d
+        a.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        backdrop.content.layer?.add(a, forKey: "grow")
+        frameTransition.onDone = { [weak self] in
+            self?.seeding = nil
+            self?.place()
+        }
+        frameTransition.animate(to: target, duration: d, in: backdrop)
+        if edge?.notch == nil { Motion.present(panel, nil, anchor: .zero) }
+    }
+
+    private func retract() -> Bool {
+        guard let seed, Motion.moves else { return false }
+        let d = Motion.feel.frame * 0.8
+        seeding = seed
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = d * 0.5
+            backdrop.content.animator().alphaValue = 0
+        }
+        frameTransition.onDone = { [weak self] in self?.finish() }
+        frameTransition.animate(to: seed, duration: d, in: backdrop)
+        if edge?.notch == nil { Fader.run(panel, to: 0, d, out: false) }
+        return true
+    }
+
+    @objc private func pickAnswer() { activate() }
 
     private var closing = false
 
     private func finish(now: Bool = true) {
         guard closing, now else { return }
         Fader.cancel(panel)
+        frameTransition.stop()
+        seeding = nil
         backdrop.layer?.removeAllAnimations()
+        backdrop.content.layer?.removeAnimation(forKey: "grow")
+        backdrop.content.alphaValue = 1
         panel.orderOut(nil)
         closing = false
         panel.keyable = true
@@ -306,7 +374,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         panel.alphaValue = 1
         stage.clear()
         preview.update(nil)
-        if Core.option("launcher.clear_on_hide") as? Bool ?? true { header.field.stringValue = "" }
+        if Theme.current.clearOnHide { header.field.stringValue = "" }
         items = []
         rows = []
         selectableRows = []
@@ -413,6 +481,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         let restored = restoringParent
         if oldViewGen != viewGen || header.field.stringValue != lastText { Icons.cancelQueued() }
         items = collapsed ? [] : reply.list("items")
+        header.field.setSpans(reply["spans"] as? [Any] ?? [], for: text)
         prefetchIcons()
         rebuildRows()
         strip.items = items
@@ -526,20 +595,21 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         pin(animated: animated)
         if animated, Theme.current.selection == "accent" {
             for r in [prev, table.selectedRow] where r >= 0 && r < rows.count {
-                Motion.fade(table.view(atColumn: 0, row: r, makeIfNecessary: false)?.layer, Motion.feel.glide)
+                Motion.crossfade(table.view(atColumn: 0, row: r, makeIfNecessary: false)?.layer, Motion.feel.glide)
             }
         }
         scheduleDetail()
     }
 
     private func pin(animated: Bool) {
+        syncAnswer()
         let r = table.selectedRow
         if metrics.bar {
             strip.selected = rows.indices.contains(r) ? selectableRows.firstIndex(of: r) ?? -1 : -1
             pill.move(to: nil, animated: false)
             return
         }
-        let width = scroll.frame.width - 16
+        let width = scroll.frame.width - LauncherLayout.pillInset * 2
         guard r >= 0, r < rows.count, width > 0 else { pill.move(to: nil, animated: false); return }
         let f = table.rect(ofRow: r)
         pill.move(to: LauncherLayout.selectionFrame(in: f, width: scroll.frame.width), animated: animated)
@@ -549,7 +619,8 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     private var detailWork: DispatchWorkItem?
     private var detailKey = ""
     private var previewMode = Theme.current.preview
-    private var barMode = Theme.current.singleLine
+    private var layoutMode = Theme.current.layout
+    private var wingsOpen: Bool { expanded || depth > 0 || actionNavigation != nil }
 
     private func scheduleDetail() {
         detailWork?.cancel()
@@ -582,7 +653,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         footer.update(detail: detail, item: selectedItem.map { items[$0] }, view: view)
         previewWork?.cancel()
         let t = Theme.current
-        let enabled = t.preview != "never" && !t.singleLine && !inApp
+        let enabled = t.preview != "never" && !t.singleLine && !inApp && !(t.topMode == "wings" && !wingsOpen)
         let value = enabled ? detail["preview"].flatMap { $0 is NSNull ? nil : $0 } : nil
         let fallback = value == nil && enabled && t.preview == "always" ? selectedItem.map { items[$0] } : nil
         guard value != nil || fallback != nil else {
@@ -601,12 +672,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             self.preview.update(value, fallback: fallback)
             if had != !self.preview.isHidden {
                 self.layout(animated: true)
-                if !had, Motion.on, let l = self.preview.layer {
-                    let a = CABasicAnimation(keyPath: "opacity")
-                    a.fromValue = 0
-                    a.duration = Motion.feel.xfade * 1.5
-                    l.add(a, forKey: "in")
-                }
+                if !had { Motion.fade(self.preview.layer, Motion.feel.xfade * 1.5, from: 0) }
             }
         }
         previewWork = w
@@ -631,6 +697,12 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         restoringParent = nil
         detailKey = ""
+        let q = header.field.stringValue
+        if depth == 0, !q.isEmpty {
+            history.removeAll { $0 == q }
+            history.append(q)
+            if history.count > 50 { history.removeFirst() }
+        }
         let reply = Core.dict("activate", ["index": i, "gen": gen, "key": key, "path": path])
         finishActivation(reply)
     }
@@ -683,6 +755,8 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     }
 
     private var repeating = false
+    /// Queries that ran something, newest last; Up in an empty field brings the last one back.
+    private var history: [String] = []
     private var showNumberHints = false
 
     private func updateNumberHints(_ flags: NSEvent.ModifierFlags) {
@@ -720,7 +794,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         let edits: [String: Selector] = ["cmd+a": #selector(NSText.selectAll(_:)), "cmd+c": #selector(NSText.copy(_:)),
                                          "cmd+x": #selector(NSText.cut(_:)), "cmd+v": #selector(NSText.paste(_:)),
-                                         "cmd+z": Selector(("undo:")), "cmd+shift+z": Selector(("redo:"))]
+                                         "cmd+z": Selector(("undo:")), "shift+cmd+z": Selector(("redo:"))]
         if let sel = edits[chord], panel.firstResponder is NSTextView {
             if chord == "cmd+c", let editor = header.field.currentEditor(), editor.selectedRange.length == 0, selectedItem != nil,
                hasAction(chord) {
@@ -728,6 +802,18 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
                 return true
             }
             NSApp.sendAction(sel, to: nil, from: panel)
+            return true
+        }
+        if Theme.current.topMode == "wings", !wingsOpen, ["down", "ctrl+n", "ctrl+j", "tab"].contains(chord) {
+            expanded = true
+            detailKey = ""
+            requery()
+            return true
+        }
+        if collapsed, chord == "up", let last = history.last {
+            header.field.stringValue = last
+            requery()
+            focus(selectAll: true)
             return true
         }
         if collapsed, ["down", "ctrl+n", "ctrl+j", "tab"].contains(chord) {
@@ -739,7 +825,15 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         case "down", "ctrl+n": move(1)
         case "up", "ctrl+p": move(-1)
         case "ctrl+j" where Theme.current.keyVim: move(1)
-        case "ctrl+k" where Theme.current.keyVim: move(-1)
+        case "ctrl+k" where Theme.current.keyVim:
+            // Kill-line has nothing to cut with the caret at the end, so Control-K moves only there.
+            guard caretAtEnd else { return false }
+            move(-1)
+        case "home": move(-(selectedItem ?? selectableRows.count), wraps: false)
+        case "end": move(selectableRows.count - 1 - (selectedItem ?? -1), wraps: false)
+        case "cmd+[":
+            guard depth > 0 || actionNavigation != nil else { return false }
+            pop()
         case "tab":
             if hasAction("tab") { activate(key: "tab") } else { move(1) }
         case "shift+tab": move(-1)
@@ -777,7 +871,12 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         case "delete":
             guard header.field.stringValue.isEmpty, depth > 0 else { return false }
             pop()
-        case "cmd+k": showActions()
+        case "cmd+k":
+            guard actionNavigation != nil else { showActions(); return true }
+            _ = closeActions()
+            detailKey = ""
+            requery(viewPrepared: true)
+            focus()
         case "cmd+y":
             if hasAction(chord) {
                 activate(key: chord)
@@ -813,7 +912,10 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
 
     /// dmenu: ←/→ step through matches while the caret sits at the end of the query, and edit text otherwise.
     private func atStripEdge(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+        event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty && caretAtEnd
+    }
+
+    private var caretAtEnd: Bool {
         guard let editor = header.field.currentEditor() as? NSTextView else { return true }
         return editor.selectedRange.length == 0 && editor.selectedRange.location == editor.string.utf16.count
     }
@@ -1009,14 +1111,16 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
 
     func applyTheme() {
         let t = Theme.current
-        if previewMode != t.preview || barMode != t.singleLine {
+        if previewMode != t.preview || layoutMode != t.layout {
             previewMode = t.preview
-            barMode = t.singleLine
+            layoutMode = t.layout
             detailKey = ""
             if t.preview != "never", !t.singleLine, visible { scheduleDetail() }
         }
         backdrop.apply(t)
         header.apply(t)
+        headerFit = "?"
+        if visible { restoreWindowLevel() }
         preview.restyle()
         panel.hasShadow = t.shadow
         panel.invalidateShadow()
@@ -1041,7 +1145,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         } else {
             table.reloadData()
         }
-        hideOnBlur = Core.option("launcher.hide_on_blur") as? Bool ?? true
+        hideOnBlur = t.hideOnBlur
         if visible { layout(animated: false) }
     }
 
@@ -1052,19 +1156,28 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     }
 
     func layout(animated: Bool) {
+        if closing, frameTransition.running { return }
         let t = Theme.current
         let app = inApp
-        let bar = t.singleLine && !app && actionNavigation == nil
-        let headerH = bar ? t.barHeight : t.headerHeight
+        edge = (t.topMode.isEmpty || (app && t.topMode != "island") ? nil : screen ?? NSScreen.main).map(TopEdge.init)
+        let mode = edge == nil ? "" : t.topMode
+        fitHeader(mode)
+        let wings = mode == "wings"
+        let line = wings && !wingsOpen
+        let band = edge?.bar ?? 0
+        let wing = edge.map { wingWidth($0, t) } ?? 0
+        let bar = mode == "menubar" || (mode.isEmpty && t.singleLine && !app && actionNavigation == nil)
+        let headerH = wings ? 0 : mode == "menubar" ? band : bar ? t.barHeight : t.headerHeight
         var width = LauncherLayout.panelWidth(t, split: false)
         var bodyH: CGFloat = 0
-        let showEmpty = !app && !bar && rows.isEmpty && (!header.field.stringValue.isEmpty || depth > 0)
-        let showPreview = !bar && !app && !rows.isEmpty && t.preview != "never" && !preview.isHidden
+        let showEmpty = !app && !bar && !line && rows.isEmpty && (!header.field.stringValue.isEmpty || depth > 0)
+        let showPreview = !bar && !line && !app && !rows.isEmpty && t.preview != "never" && !preview.isHidden
+            && (!wings || wing * 2 >= 600)
         let stageSize = app ? stage.preferredSize(view: view) : .zero
         if app {
             width = max(stageSize.width + 24, 360)
             bodyH = stageSize.height + 24
-        } else if !bar, let lastRow = selectableRows.prefix(t.maxRows).last {
+        } else if !bar, !line, let lastRow = selectableRows.prefix(t.maxRows).last {
             bodyH = rows.prefix(lastRow + 1).reduce(t.listInset * 2) { $0 + (isSection($1) ? t.sectionHeight : t.rowHeight) }
         } else if showEmpty {
             fillEmpty()
@@ -1074,8 +1187,9 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             width = LauncherLayout.panelWidth(t, split: true)
             bodyH = max(bodyH, LauncherLayout.minimumPreviewHeight)
         }
-        let footerH = !bar && !app && t.footer && (!rows.isEmpty || (showEmpty && t.problems && footer.problems > 0)) ? t.footerHeight : 0
-        let height = headerH + bodyH + footerH + (bodyH > 0 ? 1 : 0)
+        let footerH = !bar && !line && !app && t.footer && (!rows.isEmpty || (showEmpty && t.problems && footer.problems > 0)) ? t.footerHeight : 0
+        let lead = mode == "island" || wings ? band : 0
+        let height = lead + headerH + bodyH + footerH + (bodyH > 0 && !wings ? 1 : 0)
         let inset = bar ? 0 : t.listInset
         if scroll.contentInsets.top != inset {
             scroll.contentInsets = NSEdgeInsets(top: inset, left: 0, bottom: inset, right: 0)
@@ -1085,31 +1199,55 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         let hasScroller = !bar && t.scrollbar != "hidden"
         if scroll.hasVerticalScroller != hasScroller { scroll.hasVerticalScroller = hasScroller }
 
-        let area = (screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let docked = bar && t.docked
-        width = docked ? area.width : min(width, area.width - 40)
-        var midX = area.midX
-        var topY = area.maxY - area.height * t.top
-        if t.position == "center" {
-            let full = bar || app ? height : headerH + 1 + t.listInset * 2 + CGFloat(t.maxRows) * t.rowHeight + (t.footer ? t.footerHeight : 0)
-            topY = area.midY + max(height, full) / 2
+        var m = Metrics(header: headerH, footer: footerH, split: showPreview, app: app, body: bodyH > 0, depth: depth,
+                        stage: stageSize.width, bar: bar)
+        let frame: NSRect
+        if let e = edge {
+            let s = mode == "menubar" ? 0 : e.shoulder
+            let gap = e.notch?.width ?? 0
+            let inner = mode == "menubar" ? e.frame.width : wings ? 2 * wing + gap
+                : min(max(width, gap + 2 * e.housing + 120), e.frame.width - 2 * s - 24)
+            let w = e.px(inner + 2 * s)
+            let h = mode == "menubar" ? band : e.px(min(height, e.frame.height * 0.85))
+            let x = mode == "menubar" ? e.frame.minX
+                : e.notch.map { wings ? $0.minX - wing - s : e.px($0.midX - w / 2) } ?? e.px(e.frame.midX - w / 2)
+            frame = NSRect(x: x, y: e.frame.maxY - h, width: w, height: h)
+            m.mode = mode
+            m.band = band
+            m.shoulder = s
+            m.housing = mode == "menubar" ? 0 : e.housing
+            m.radius = mode == "menubar" ? 0 : line ? e.housing : max(e.housing, t.radius)
+            m.wing = wing
+            m.gap = gap
+            m.gapX = mode == "menubar" ? e.notch.map { $0.minX - x } ?? 0 : s + wing
+            m.width = w
+            m.scale = e.scale
+        } else {
+            let area = (screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let docked = bar && t.docked
+            width = docked ? area.width : min(width, area.width - 40)
+            var midX = area.midX
+            var topY = area.maxY - area.height * t.top
+            if t.position == "center" {
+                let full = bar || app ? height : headerH + 1 + t.listInset * 2 + CGFloat(t.maxRows) * t.rowHeight + (t.footer ? t.footerHeight : 0)
+                topY = area.midY + max(height, full) / 2
+            }
+            if t.position == "mouse", let p = anchor {
+                midX = max(area.minX + width / 2 + 20, min(area.maxX - width / 2 - 20, p.x))
+                topY = max(area.minY + headerH + 20, min(area.maxY - 20, p.y + headerH / 2))
+            }
+            let top = topY.rounded()
+            let h = min(height, max(headerH, top - area.minY - (docked ? 0 : 20))).rounded()
+            frame = NSRect(x: (midX - width / 2).rounded(), y: top - h, width: width.rounded(), height: h)
         }
-        if t.position == "mouse", let p = anchor {
-            midX = max(area.minX + width / 2 + 20, min(area.maxX - width / 2 - 20, p.x))
-            topY = max(area.minY + headerH + 20, min(area.maxY - 20, p.y + headerH / 2))
-        }
-        let top = topY.rounded()
-        let h = min(height, max(headerH, top - area.minY - (docked ? 0 : 20))).rounded()
-        let frame = NSRect(x: (midX - width / 2).rounded(), y: top - h, width: width.rounded(), height: h)
 
-        backdrop.corner(t.radius)
+        backdrop.corner(edge == nil ? t.radius : 0)
         divider.isHidden = bodyH == 0
-        scroll.isHidden = app || rows.isEmpty
+        scroll.isHidden = app || rows.isEmpty || line
         empty.isHidden = !showEmpty
         stage.isHidden = !app
-        metrics = Metrics(header: headerH, footer: footerH, split: showPreview, app: app, body: bodyH > 0, depth: depth,
-                          stage: stageSize.width, bar: bar)
-        if animated && Motion.on && !t.reduceMotion && visible && frame != panel.frame {
+        metrics = m
+        if animated && Motion.moves && visible && frame != panel.frame {
             let duration = Motion.feel.frame * (frame.width == panel.frame.width ? 0.48 : 0.62)
             frameTransition.animate(to: frame, duration: duration, in: backdrop)
         } else {
@@ -1132,7 +1270,12 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
     }
 
-    struct Metrics { var header: CGFloat = 58, footer: CGFloat = 0, split = false, app = false, body = false, depth = 0, stage: CGFloat = 0, bar = false }
+    struct Metrics {
+        var header: CGFloat = 58, footer: CGFloat = 0, split = false, app = false, body = false, depth = 0, stage: CGFloat = 0, bar = false
+        /// Top-edge layouts: the mode, the menu bar band, the shape, and where the notch gap sits.
+        var mode = "", band: CGFloat = 0, shoulder: CGFloat = 0, housing: CGFloat = 0, radius: CGFloat = 0
+        var wing: CGFloat = 0, gap: CGFloat = 0, gapX: CGFloat = 0, width: CGFloat = 0, scale: CGFloat = 1
+    }
     private(set) var metrics = Metrics()
 
     private func place() {
@@ -1140,9 +1283,12 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         let m = metrics
         let t = Theme.current
         strip.isHidden = !m.bar
+        seam.isHidden = m.mode != "wings" || m.gap > 0
+        outline(b, m)
         if m.bar {
             let hasResults = !items.isEmpty
-            let queryWidth = hasResults ? LauncherLayout.barQueryWidth(b.width) : b.width
+            let left = m.gap > 0 ? m.gapX - 8 : b.width
+            let queryWidth = hasResults ? min(LauncherLayout.barQueryWidth(left), left) : left
             header.problems = t.problems ? footer.problems : 0
             header.frame = NSRect(x: 0, y: 0, width: queryWidth, height: b.height)
             divider.frame = NSRect(x: queryWidth, y: 0, width: 1, height: b.height)
@@ -1152,29 +1298,77 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             scroll.frame = .zero
             scroll.isHidden = true
             strip.frame = hasResults ? NSRect(x: queryWidth, y: 0, width: b.width - queryWidth, height: b.height) : .zero
+            strip.notch = m.gap > 0 ? (m.gapX - queryWidth - 4)...(m.gapX + m.gap - queryWidth + 4) : nil
             pin(animated: false)
             return
         }
-        divider.isHidden = !m.body
-        header.problems = m.footer == 0 && t.problems ? footer.problems : 0
-        header.frame = NSRect(x: 0, y: b.height - m.header, width: b.width, height: m.header)
-        divider.frame = NSRect(x: 0, y: b.height - m.header - 1, width: b.width, height: 1)
-        let available = max(0, b.height - m.header - 1)
+        var a = b
+        if m.mode == "island" || m.mode == "wings" {
+            a = NSRect(x: m.shoulder, y: 0, width: max(0, b.width - 2 * m.shoulder), height: max(0, b.height - m.band))
+        }
+        let rule: CGFloat = m.mode == "wings" ? 0 : 1
+        if m.mode == "wings" {
+            let dx = ((b.width - m.width) / 2).rounded(), y = b.height - m.band
+            header.problems = t.problems ? footer.problems : 0
+            header.frame = NSRect(x: dx + m.shoulder, y: y, width: m.wing, height: m.band)
+            answer.frame = NSRect(x: dx + m.gapX + m.gap, y: y, width: m.wing, height: m.band)
+            let hair = 1 / m.scale, h = (m.band * 0.5).rounded()
+            seam.frame = NSRect(x: dx + m.gapX - hair / 2, y: y + ((m.band - h) / 2).rounded(), width: hair, height: h)
+        } else {
+            header.problems = m.footer == 0 && t.problems ? footer.problems : 0
+            header.frame = NSRect(x: a.minX, y: a.maxY - m.header, width: a.width, height: m.header)
+        }
+        syncAnswer()
+        divider.isHidden = !m.body || rule == 0
+        divider.frame = NSRect(x: a.minX, y: a.maxY - m.header - 1, width: a.width, height: 1)
+        let available = max(0, a.height - m.header - rule)
         footer.isHidden = m.footer == 0 || available <= m.footer
-        footer.frame = NSRect(x: 0, y: 0, width: b.width, height: m.footer)
-        let body = NSRect(x: 0, y: m.footer, width: b.width, height: max(0, available - m.footer))
+        footer.frame = NSRect(x: a.minX, y: a.minY, width: a.width, height: m.footer)
+        let body = NSRect(x: a.minX, y: a.minY + m.footer, width: a.width, height: max(0, available - m.footer))
         let list = LauncherLayout.listFrame(in: body, theme: t, split: m.split)
         scroll.frame = list
         preview.frame = NSRect(x: t.previewLeft ? body.minX : list.maxX, y: body.minY,
                                width: body.width - list.width, height: body.height)
         let sw = min(body.width - 24, m.stage)
-        stage.frame = m.app ? NSRect(x: ((body.width - sw) / 2).rounded(), y: body.minY + 12, width: sw, height: max(0, body.height - 24)) : body
+        stage.frame = m.app ? NSRect(x: body.minX + ((body.width - sw) / 2).rounded(), y: body.minY + 12, width: sw, height: max(0, body.height - 24)) : body
         empty.frame = NSRect(x: scroll.frame.minX, y: body.minY, width: scroll.frame.width, height: body.height)
-        if table.selectedRow >= 0, pill.alphaValue == 0 || pill.frame.width != list.width - 16 { pin(animated: false) }
+        if table.selectedRow >= 0, pill.alphaValue == 0 || pill.frame.width != list.width - LauncherLayout.pillInset * 2 { pin(animated: false) }
         if Self.trace, !tracedSelection, pill.alphaValue > 0 {
             tracedSelection = true
             traceGeometry("first selection")
         }
+    }
+
+    /// One shape for every state, from the seed to fully open: shoulders and corners follow the growth.
+    private func outline(_ b: NSRect, _ m: Metrics) {
+        guard !m.mode.isEmpty else { backdrop.outline(nil); return }
+        var p: CGFloat = 1
+        if let s = seeding, m.width > s.width { p = max(0, min(1, (b.width - s.width) / (m.width - s.width))) }
+        let r = m.housing + (m.radius - m.housing) * p
+        backdrop.outline(TopShape.path(b.size, shoulder: (m.shoulder * p).rounded(), radius: r.rounded()), band: m.band)
+    }
+
+    private func syncAnswer() {
+        let item = metrics.mode == "wings" ? selectedItem.map { items[$0] } ?? [:] : [:]
+        if (item["id"] as? String) != (answer.item["id"] as? String) || item.str("title") != answer.item.str("title") { answer.item = item }
+        answer.isHidden = item.isEmpty
+    }
+
+    private func fitHeader(_ mode: String) {
+        let band = edge?.bar ?? 0
+        let key = mode == "menubar" || mode == "wings" ? "\(mode)\(band)" : ""
+        guard key != headerFit else { return }
+        headerFit = key
+        let t = key.isEmpty ? Theme.current : Theme.current.fitted(to: band)
+        header.apply(t)
+        strip.previewTheme = key.isEmpty ? nil : t
+        answer.previewTheme = t
+    }
+
+    /// Each wing as wide as half the launcher, within the menu bar beside the notch.
+    private func wingWidth(_ e: TopEdge, _ t: Theme) -> CGFloat {
+        let room = e.notch.map { min($0.minX - e.frame.minX, e.frame.maxX - $0.maxX) } ?? e.frame.width / 2
+        return e.px(max(160, min(t.width / 2, room - e.shoulder - 8)))
     }
 
     private func traceGeometry(_ phase: String) {
@@ -1346,6 +1540,8 @@ final class ResultsTable: NSTableView {
 
 enum LauncherLayout {
     static let minimumPreviewHeight: CGFloat = 176
+    /// The selection's inset from the list's sides.
+    static let pillInset: CGFloat = 8
 
     static func panelWidth(_ theme: Theme, split: Bool) -> CGFloat {
         split ? max(theme.width, min(theme.width * 1.42, 1040)) : theme.width
@@ -1360,7 +1556,7 @@ enum LauncherLayout {
     static func barQueryWidth(_ width: CGFloat) -> CGFloat { floor(min(width * 0.42, max(240, width * 0.3))) }
 
     static func selectionFrame(in row: NSRect, width: CGFloat) -> NSRect {
-        NSRect(x: row.minX + 8, y: row.minY + 1, width: max(0, width - 16), height: max(0, row.height - 2))
+        NSRect(x: row.minX + pillInset, y: row.minY + 1, width: max(0, width - pillInset * 2), height: max(0, row.height - 2))
     }
 }
 
@@ -1370,6 +1566,8 @@ final class BarStrip: NSView {
     var items: [[String: Any]] = [] { didSet { first = 0; needsDisplay = true } }
     var selected = -1 { didSet { if selected != oldValue { needsDisplay = true } } }
     var onPick: ((Int) -> Void)?
+    /// A stretch the matches jump over, such as the notch.
+    var notch: ClosedRange<CGFloat>? { didSet { if notch != oldValue { needsDisplay = true } } }
     private var first = 0
     private var hits: [(Int, NSRect)] = []
     /// Items that fit at once, for page keys.
@@ -1409,7 +1607,7 @@ final class BarStrip: NSView {
         hits = []
         guard !items.isEmpty else { return }
         let widths = items.map { width($0, t) }
-        let room = bounds.width - arrow * 2
+        let room = bounds.width - arrow * 2 - (notch.map { $0.upperBound - $0.lowerBound } ?? 0)
         func span(_ a: Int, _ b: Int) -> CGFloat { widths[a...b].reduce(0, +) + gap * CGFloat(b - a) }
         if items.indices.contains(selected) {
             if selected < first { first = selected }
@@ -1421,6 +1619,7 @@ final class BarStrip: NSView {
         var x = arrow
         var more = false
         for i in first..<items.count {
+            if let g = notch, x < g.upperBound, x + widths[i] > g.lowerBound { x = max(x, g.upperBound) }
             let w = min(widths[i], bounds.maxX - arrow - x)
             if i > first, x + widths[i] > bounds.maxX - arrow { more = true; break }
             let r = NSRect(x: x, y: inset, width: w, height: bounds.height - inset * 2)
@@ -1456,9 +1655,18 @@ final class BarStrip: NSView {
 final class Hairline: NSView {
     var previewTheme: Theme? { didSet { needsDisplay = true } }
 
+    /// One device pixel along the long side, at the top or the leading edge.
     override func draw(_ dirtyRect: NSRect) {
         (previewTheme ?? Theme.current).hair.setFill()
-        bounds.fill(using: .sourceOver)
+        let px = 1 / (window?.backingScaleFactor ?? 2)
+        let r = bounds.width >= bounds.height ? NSRect(x: 0, y: bounds.maxY - px, width: bounds.width, height: px)
+            : NSRect(x: 0, y: 0, width: px, height: bounds.height)
+        r.fill(using: .sourceOver)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
     }
 }
 
@@ -1466,7 +1674,13 @@ final class RowView: NSTableRowView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override var isSelected: Bool {
-        didSet { if isSelected != oldValue, Theme.current.selection == "accent" { subviews.forEach { $0.needsDisplay = true } } }
+        didSet {
+            guard isSelected != oldValue else { return }
+            subviews.forEach {
+                $0.setAccessibilitySelected(isSelected)
+                if Theme.current.selection == "accent" { $0.needsDisplay = true }
+            }
+        }
     }
     override var isEmphasized: Bool { get { true } set {} }
 
@@ -1475,7 +1689,14 @@ final class RowView: NSTableRowView {
 
 final class SectionCell: NSView {
     var previewTheme: Theme? { didSet { needsDisplay = true } }
-    var title = "" { didSet { needsDisplay = true } }
+    var title = "" {
+        didSet {
+            needsDisplay = true
+            setAccessibilityElement(true)
+            setAccessibilityRole(.staticText)
+            setAccessibilityLabel(title)
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let t = previewTheme ?? Theme.current
@@ -1643,7 +1864,7 @@ final class ItemCell: NSView {
 }
 
 final class HeaderView: NSView {
-    let field = NSTextField()
+    let field = QueryField()
     /// Problems to show here when the footer is hidden.
     var problems = 0 { didSet { if problems != oldValue { refreshProblems() } } }
     var onProblems: (() -> Void)?
@@ -1692,6 +1913,7 @@ final class HeaderView: NSView {
         theme = t
         field.font = t.font(t.querySize)
         field.textColor = t.text
+        field.theme = t
         icon.contentTintColor = t.dim
         crumb.needsDisplay = true
         update(view: view)
@@ -1812,10 +2034,18 @@ final class FooterView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let t = previewTheme ?? Theme.current
         t.hair.setFill()
-        NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill(using: .sourceOver)
+        let px = 1 / (window?.backingScaleFactor ?? 2)
+        NSRect(x: 0, y: bounds.height - px, width: bounds.width, height: px).fill(using: .sourceOver)
         let mid = (bounds.height - 1) / 2
         var right = bounds.width - 16
+        var spoken: [String] = []
+        defer {
+            setAccessibilityElement(!spoken.isEmpty || !note.isEmpty)
+            setAccessibilityRole(.staticText)
+            setAccessibilityLabel(([note] + spoken.reversed()).filter { !$0.isEmpty }.joined(separator: ", "))
+        }
         func hint(_ label: String, _ key: String) {
+            spoken.append("\(label), \(Keys.display(key))")
             let k = NSAttributedString(string: Keys.display(key), attributes: [.font: t.font(11, .medium), .foregroundColor: t.dim])
             let kw = max(20, ceil(k.size().width) + 10)
             let cap = NSRect(x: right - kw, y: (mid - 9).rounded(), width: kw, height: 18)

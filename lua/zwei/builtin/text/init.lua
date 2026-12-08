@@ -39,8 +39,8 @@ local BASE64 <const> = {
 local INSPECT <const> = {
   { "Format JSON", "curlybraces", native("json") },
   { "SHA-256", "number", function(s)
-    local out = zwei.sh({ "shasum", "-a", "256" }, { stdin = s })
-    return out and out:match("^%x+")
+    local ok, h = pcall(zwei.str.hash, s)
+    return ok and h or nil
   end },
   { "Count", "number", native("count"), show = true },
 }
@@ -141,8 +141,8 @@ local function group(title, icon, items)
 end
 
 local function uuid()
-  local r = {}
-  for i = 1, 16 do r[i] = math.random(0, 255) end
+  local f <close> = assert(io.open("/dev/urandom", "rb"))
+  local r = { f:read(16):byte(1, 16) }
   r[7] = (r[7] & 0x0f) | 0x40
   r[9] = (r[9] & 0x3f) | 0x80
   return string.format("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", table.unpack(r))

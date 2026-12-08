@@ -8,7 +8,7 @@ Almost everything in Zwei is a package: apps search, files, the clipboard, windo
 
 ## See your packages
 
-- Open Settings › **Packages**. The list shows every package with a switch. Click ⋯ on a row for its options, its source, **Open in Editor**, **Reveal in Finder** and **Uninstall**.
+- Open Settings › **Packages**. Packages are grouped into families: Search, System, Time & Tasks, App Integrations, and Develop & Automate. Each has a switch. Click ⋯ on a row for its options, its source, **Open in Editor**, **Reveal in Finder** and **Uninstall**.
 - Or run **Packages** (alias `pkg`) in the launcher. Return turns the selected package on or off.
 - Or run `zwei pkg list` in Terminal.
 
@@ -126,7 +126,7 @@ needs = { any = { "app:Safari", "app:Google Chrome" } }
 | Kind | Example | Met when |
 | --- | --- | --- |
 | `app:` | `app:Music`, `app:com.apple.Music` | The app is installed |
-| `cli:` | `cli:jq` | The command is on your PATH |
+| `cli:` | `cli:jq` | The command is on your login shell's PATH |
 | `perm:` | `perm:accessibility`, `perm:screen`, `perm:automation`, `perm:disk` | Zwei has the permission |
 | `hw:` | `hw:battery`, `hw:lid` | The Mac has it |
 | `os:` | `os:26` | macOS is at least that version |

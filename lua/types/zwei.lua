@@ -159,7 +159,7 @@
 ---@field title string?
 ---@field icon zwei.Icon?
 ---@field summary string?
----@field group string?
+---@field group string? family in Settings › Packages: Search, System, Time & Tasks, App Integrations or Develop & Automate
 ---@field version string?
 ---@field author string?
 ---@field homepage string?
@@ -461,6 +461,9 @@ function zwei.sh(cmd, opts) end
 function zwei.proc.spawn(cmd, opts) end
 ---@return string?
 function zwei.proc.which(name) end
+---The search path for commands: the login shell's PATH (cached; re-read at launch when over an hour old) plus common tool dirs
+---@return string
+function zwei.proc.path() end
 ---@return {pid: integer, name: string, cpu: number, mem: integer}[]
 function zwei.proc.list() end
 
@@ -697,8 +700,13 @@ function zwei.calc.eval(expr, opts) end
 zwei.clip = {}
 ---@param kind "text"|"html"|"url"|"files"|"image"?
 function zwei.clip.get(kind) end
+---`transient` and `concealed` tell clipboard managers, Zwei's history included, to skip the copy.
+---`clear` empties the clipboard after that many seconds unless something else was copied since.
+---@param value string|{text: string?, image: string?, files: string[]?}
+---@param opts {transient: boolean?, concealed: boolean?, clear: number?}?
 function zwei.clip.set(value, opts) end
-function zwei.clip.paste(value) end
+---@param opts {transient: boolean?, concealed: boolean?, clear: number?}?
+function zwei.clip.paste(value, opts) end
 function zwei.clip.files() end
 function zwei.clip.image() end
 ---Pasteboard type identifiers on the clipboard now, such as `public.utf8-plain-text`.

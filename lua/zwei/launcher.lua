@@ -59,6 +59,7 @@ local function push_list(v)
     data = { icon = v.icon, empty = e },
   }
   blanks[id] = run
+  if v.spans then zwei.spans.view(id, v.spans) end
   return id
 end
 
@@ -141,7 +142,9 @@ function zwei.form(fields, opts, cb)
     specs[i] = f
     local v = f[2]
     if v == nil then v = f.default end
-    if v == nil then v = f.type == "bool" and false or (f.choices and f.choices[1]) or "" end
+    if v == nil then
+      if f.type == "bool" then v = false else v = (f.choices and f.choices[1]) or "" end
+    end
     values[key] = f.type ~= "bool" and not f.choices and tostring(v) or v
   end
   return task.call(function(done)

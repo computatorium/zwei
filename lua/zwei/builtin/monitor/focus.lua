@@ -3,9 +3,7 @@ local F = {}
 local function settings() zwei.open("x-apple.systempreferences:com.apple.Focus-Settings.extension") end
 
 return {
-  name = "focus", title = "Focus Indicator", icon = "symbol:moon.fill", order = 67,
-  needs = { "host" },
-  options = { { "always", false, title = "Show When No Focus Is On" } },
+  option = { "always", false, key = "focus.always", title = "Show When No Focus Is On", group = "Focus" },
   bar = {
     id = "focus", order = 80, default = false, on = { "focus.change" },
     state = function()

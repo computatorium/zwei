@@ -30,8 +30,7 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
             code.isEditable = editable
             code.setSource(source)
             code.setSelectedRange(NSRange(location: 0, length: 0))
-            scroll.documentView = code
-            scroll.hasVerticalScroller = true
+            code.install(in: scroll)
         }
 
         var data: Data { bom + Data(code.string.utf8) }

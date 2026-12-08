@@ -22,9 +22,12 @@ Zwei comes with these themes:
 | Glass and blur | `glass` (the default), `clear`, `tinted`, `frost`, `aqua`, `spotlight`, `mono`, `aurora` (violet clear glass), `popover` (a small menu at the pointer), `hud` (a dense dark blur), `zen` (text only, centered) |
 | Solid | `graphite`, `paper`, `ink`, `newsprint` (serif, inverted selection), `phosphor` (green terminal), `high_contrast` |
 | Editor palettes | `catppuccin_latte`, `catppuccin_frappe`, `catppuccin_macchiato`, `catppuccin_mocha`, `nord`, `dracula`, `solarized_light`, `solarized_dark`, `gruvbox_light`, `gruvbox_dark`, `tokyo_day`, `tokyo_night`, `rose_pine_dawn`, `rose_pine`, `one_light`, `one_dark`, `github_light`, `github_dark`, `everforest_light`, `everforest`, `kanagawa_lotus`, `kanagawa` |
+| Top edge | `island` (grows out of the notch), `wings` (beside the notch), `menu_bar` (in the menu bar) |
 | Classic | `rofi` (a centered list), `dmenu` (a bar across the top of the screen) |
 
 Glass themes follow the macOS appearance unless they set a scheme. Editor palettes are solid, so their colors look as they do in the editor.
+
+The theme applies to everything Zwei draws over the desktop: the launcher, the switcher, previews, toasts, Large Type and progress panels. They share its material, colors, fonts, row height, icon size and selection style.
 
 A setting you change yourself always wins over the theme. To go back to the theme's value, right-click the setting and choose **Reset to Default**.
 
@@ -51,7 +54,7 @@ In Settings › Appearance › **Window**:
 
 | Setting | Default | Values |
 | --- | --- | --- |
-| `appearance.layout` | `list` | `list`, or `bar` for one line with the results side by side |
+| `appearance.layout` | `list` | `list`; `bar` for one line with the results side by side; `menubar`, `island` or `wings` (see below) |
 | `appearance.width` | 640 | 420 to 1400 points |
 | `appearance.max_rows` | 8 | 3 to 30 |
 | `appearance.corner_radius` | 26 | 0 to 40 |
@@ -62,6 +65,18 @@ In Settings › Appearance › **Window**:
 | `appearance.screen` | `mouse` | `mouse`, `active`, `primary`, `second`, `third` |
 
 A bar shows results as soon as it opens. With `appearance.position` set to `top` and `appearance.top` to 0, it spans the whole width of the screen, as dmenu does.
+
+## At the top edge
+
+Three layouts use the menu bar and the notch. Each one reads the notch and the menu bar height from the display the launcher opens on, so a display without a notch, such as an external display, gets its own version.
+
+| Layout | With a notch | Without a notch |
+| --- | --- | --- |
+| `menubar` | Covers the menu bar. The query is left of the notch; results run to the right and continue past the notch. ←/→ move, Return runs. | One strip across the menu bar |
+| `island` | Grows out of the notch and retracts into it. Everything works here, previews included. | Hangs from the top centre |
+| `wings` | The query on the left of the notch, the top result or answer on the right. ↓ drops the list from under the notch. | One centred line |
+
+These layouts are black, so on OLED and mini-LED displays they join the notch without a seam. Below the menu bar a thin edge keeps them visible on other displays. They keep the theme's font, accent and selection; colors that would not read on black use the system colors. Views that need room, such as forms and games, open as a normal panel in `menubar` and `wings`. With **Reduce Motion** on, they fade in and out instead of growing.
 
 ## Results
 

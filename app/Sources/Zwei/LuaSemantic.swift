@@ -62,6 +62,11 @@ struct LuaSemantic {
     }
 
     func completion(range: NSRange, in source: NSString) -> [String] {
+        candidates(range: range, in: source).map(\.0)
+    }
+
+    /// Names visible at `range` that extend its text, with their symbols, sorted by name.
+    func candidates(range: NSRange, in source: NSString, limit: Int = 100) -> [(String, LuaSymbol)] {
         let end = NSMaxRange(range)
         guard !scopes.isEmpty, end <= length, end <= source.length,
               !ignored.contains(where: { $0.location < end && end <= NSMaxRange($0) }) else { return [] }
@@ -81,10 +86,11 @@ struct LuaSemantic {
                     visible[binding.name] = binding.symbol
                 }
             }
-            for word in LuaLexer.keywords { visible[word] = LuaSymbol() }
+            for word in LuaLexer.keywords { visible[word] = LuaSymbol(type: "keyword") }
             candidates = visible
         }
-        return Array(candidates.keys.filter { $0.hasPrefix(prefix) && $0 != prefix }.sorted().prefix(100))
+        return candidates.filter { $0.key.hasPrefix(prefix) && $0.key != prefix }
+            .sorted { $0.key < $1.key }.prefix(limit).map { ($0.key, $0.value) }
     }
 
     func symbol(at offset: Int) -> Reference? {

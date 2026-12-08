@@ -150,7 +150,7 @@ enum OSA {
                 if first { DispatchQueue.main.async { Host.reply(a, v) } }
             }
             l.q.async {
-                do { finish(["out": try run(src, js: js, args: args, lane: l)]) } catch { finish(["_err": (error as! Fail).msg]) }
+                do { finish(["out": try run(src, js: js, args: args, lane: l)]) } catch { finish(["_err": (error as? Fail)?.msg ?? error.localizedDescription]) }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { finish(["_err": "timed out after \(Int(timeout))s"]) }
             return nil
@@ -244,11 +244,12 @@ final class Speech: NSObject, AVSpeechSynthesizerDelegate {
 
 /// Notifications with reply fields and schedules.
 enum Notes {
-    private static var cats: Set<String> = []
-
     static func install() {
         Host.on("notify.post") { a in
-            let c = UNUserNotificationCenter.current()
+            guard let c = Notifier.center else {
+                Toast.show([a.str("title"), a.str("body")].filter { !$0.isEmpty }.joined(separator: " · "), icon: "symbol:bell", secs: 3)
+                return a.str("id")
+            }
             if !Notifier.authorized { Notifier.request() }
             let n = UNMutableNotificationContent()
             n.title = a.str("title")
@@ -260,18 +261,12 @@ enum Notes {
             let reply = a.str("reply")
             if !actions.isEmpty || !reply.isEmpty {
                 let id = "zwei.n." + (actions + [reply]).joined(separator: "\u{1f}")
-                if !cats.contains(id) {
-                    var acts: [UNNotificationAction] = actions.map { UNNotificationAction(identifier: $0, title: $0) }
-                    if !reply.isEmpty {
-                        acts.insert(UNTextInputNotificationAction(identifier: "reply", title: reply, options: [], textInputButtonTitle: reply,
-                                                                  textInputPlaceholder: a.str("placeholder")), at: 0)
-                    }
-                    cats.insert(id)
-                    c.getNotificationCategories { have in
-                        c.setNotificationCategories(have.filter { $0.identifier != id }
-                            .union([UNNotificationCategory(identifier: id, actions: acts, intentIdentifiers: [])]))
-                    }
+                var acts: [UNNotificationAction] = actions.map { UNNotificationAction(identifier: $0, title: $0) }
+                if !reply.isEmpty {
+                    acts.insert(UNTextInputNotificationAction(identifier: "reply", title: reply, options: [], textInputButtonTitle: reply,
+                                                              textInputPlaceholder: a.str("placeholder")), at: 0)
                 }
+                Notifier.register(UNNotificationCategory(identifier: id, actions: acts, intentIdentifiers: []))
                 n.categoryIdentifier = id
             }
             var trigger: UNNotificationTrigger?
@@ -286,7 +281,7 @@ enum Notes {
             return a.str("id")
         }
         Host.on("notify.cancel") { a in
-            let c = UNUserNotificationCenter.current()
+            guard let c = Notifier.center else { return nil }
             if let id = a["id"] as? String {
                 c.removePendingNotificationRequests(withIdentifiers: [id])
             } else {
@@ -295,7 +290,8 @@ enum Notes {
             return nil
         }
         Host.on("notify.pending") { a in
-            UNUserNotificationCenter.current().getPendingNotificationRequests { rs in
+            guard let c = Notifier.center else { return [] as [Any] }
+            c.getPendingNotificationRequests { rs in
                 let out = rs.map { r -> [String: Any] in
                     var d: [String: Any] = ["id": r.identifier, "title": r.content.title, "body": r.content.body]
                     if let t = r.trigger as? UNCalendarNotificationTrigger, let at = t.nextTriggerDate() { d["at"] = at.timeIntervalSince1970 }

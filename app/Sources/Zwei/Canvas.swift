@@ -294,6 +294,7 @@ struct DisplayList {
 
     nonisolated(unsafe) private static var symbols: [String: NSImage] = [:]
     nonisolated(unsafe) private static var files = NSCache<NSString, NSImage>()
+    nonisolated(unsafe) private static var missing: [String: CFTimeInterval] = [:]
 
     static func symbol(_ name: String, _ size: CGFloat, _ w: UInt8, _ color: NSColor) -> NSImage? {
         let key = "\(name)|\(size)|\(w)|\(color.description)"
@@ -316,7 +317,13 @@ struct DisplayList {
 
     static func file(_ src: String) -> NSImage? {
         if let hit = files.object(forKey: src as NSString) { return hit }
-        guard let img = NSImage(contentsOfFile: (src as NSString).expandingTildeInPath) else { return nil }
+        let now = CACurrentMediaTime()
+        if let at = missing[src], now - at < 2 { return nil }
+        guard let img = NSImage(contentsOfFile: (src as NSString).expandingTildeInPath) else {
+            if missing.count > 200 { missing.removeAll() }
+            missing[src] = now
+            return nil
+        }
         files.setObject(img, forKey: src as NSString)
         return img
     }
@@ -400,11 +407,15 @@ final class CanvasView: NSView {
     private var last = CACurrentMediaTime()
     private var tracking: NSTrackingArea?
 
+    private var bitmap: CGContext?
+    private var drawn = CGSize.zero
+
     init(target: String) {
         self.target = target
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        layerContentsPlacement = .topLeft
         registerForDraggedTypes([.fileURL, .string, .URL])
     }
 
@@ -413,12 +424,22 @@ final class CanvasView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var wantsUpdateLayer: Bool { true }
 
-    /// `.onSetNeedsDisplay` scales the old bitmap to a new size, so the panel's open animation stretched the first frame.
     override func setFrameSize(_ newSize: NSSize) {
-        let changed = newSize != frame.size
         super.setFrameSize(newSize)
-        if changed { needsDisplay = true }
+        if newSize != drawn { needsDisplay = true }
+    }
+
+    override func layout() {
+        super.layout()
+        if bounds.size != drawn { needsDisplay = true }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        bitmap = nil
+        needsDisplay = true
     }
 
     override func viewDidMoveToWindow() {
@@ -439,14 +460,39 @@ final class CanvasView: NSView {
 
     @objc private func tick() { needsDisplay = true }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    /// Every frame is drawn whole into one bitmap the size of the view. AppKit's `draw(_:)` path kept the
+    /// previous bitmap and redrew only the invalidated strip while the launcher grew, so two sizes showed at once.
+    override func updateLayer() {
+        guard let layer else { return }
+        let size = bounds.size
+        let scale = window?.backingScaleFactor ?? 2
+        let pw = Int((size.width * scale).rounded()), ph = Int((size.height * scale).rounded())
+        drawn = size
+        guard pw > 0, ph > 0 else { layer.contents = nil; return }
+        if bitmap?.width != pw || bitmap?.height != ph {
+            bitmap = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)
+        }
+        guard let ctx = bitmap else { return }
+        ctx.saveGState()
+        ctx.clear(CGRect(x: 0, y: 0, width: pw, height: ph))
+        ctx.translateBy(x: 0, y: CGFloat(ph))
+        ctx.scaleBy(x: scale, y: -scale)
         let now = CACurrentMediaTime()
         let dt = min(0.1, now - last)
         last = now
-        let (glass, more) = DisplayList.render(target, size: bounds.size, dt: dt, in: ctx)
-        plates?.place(glass)
-        if animates != more { DispatchQueue.main.async { self.animates = more } }
+        var result: (glass: [DisplayList.Glass], more: Bool) = ([], false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            result = DisplayList.render(target, size: size, dt: dt, in: ctx)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        ctx.restoreGState()
+        layer.contentsScale = scale
+        layer.contents = ctx.makeImage()
+        plates?.place(result.glass)
+        if animates != result.more { DispatchQueue.main.async { self.animates = result.more } }
     }
 
     private func send(_ type: String, _ e: NSEvent, _ extra: [String: Any] = [:]) {

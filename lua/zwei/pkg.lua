@@ -9,7 +9,20 @@ local FEATURES <const> = {
   clipmenu = { owner = "clipboard", title = "Clipboard Menu", needs = "host" },
   nowplaying = { owner = "media", title = "Now Playing", needs = "host" },
   chrome = { owner = "browsers", title = "Google Chrome", needs = "browser:chrome" },
+  battery = { owner = "monitor", title = "Battery", needs = "host" },
+  focus = { owner = "monitor", title = "Focus", needs = "host" },
 }
+-- Families for Settings and docs; packages may set their own `group`.
+local FAMILY <const> = {}
+for group, names in pairs {
+  Search = { "zwei", "help", "apps", "files", "web", "calc", "text", "nl", "clipboard" },
+  System = { "windows", "system", "media", "monitor", "caffeine" },
+  ["Time & Tasks"] = { "pomodoro", "countdown", "worldclock", "fantastical", "todoist", "games" },
+  ["App Integrations"] = { "kits", "browsers", "passwords", "finder", "preview", "discord" },
+  ["Develop & Automate"] = { "develop", "agents", "flows", "iterm", "textmate" },
+} do
+  for _, n in ipairs(names) do FAMILY[n] = group end
+end
 local builtin = {}
 local function feature(name)
   local f = FEATURES[name]
@@ -229,7 +242,8 @@ function M.add(spec)
   local name = pkg.name
   local owner = N.owner()
   N.owner(name)
-  N.opt_page { id = name, title = spec.title, icon = spec.icon, group = spec.group, order = spec.order }
+  pkg.group = spec.group or (builtin[name] and FAMILY[name]) or nil
+  N.opt_page { id = name, title = spec.title, icon = spec.icon, group = pkg.group, order = spec.order }
   for _, o in ipairs(spec.options or {}) do define(name, o) end
   for _, h in ipairs(spec.hotkeys or {}) do
     N.opt_define { key = h.key or (name .. ".hotkey." .. h[1]), default = h[2] or "", type = "hotkey",
@@ -253,6 +267,7 @@ function M.add(spec)
       zwei.nl.remove(name)
       for _, i in ipairs(spec.intents) do zwei._guarded(name .. " intent", zwei.nl.define, i, name) end
     end
+    if spec.spans then zwei.spans.add(name, spec.spans) end
     if not pkg.reason then
       for _, h in ipairs(spec.hotkeys or {}) do hotkey(pkg, h) end
       for app, adapter in pairs(spec.apps or {}) do
@@ -309,7 +324,7 @@ function M.list()
     local p = packages[name]
     out[#out + 1] = {
       name = name, title = p.spec.title or name, icon = p.spec.icon, summary = p.spec.summary,
-      group = p.spec.group, enabled = p.enabled, reason = p.reason, plugin = p.spec.plugin or false,
+      group = p.group, order = p.spec.order, enabled = p.enabled, reason = p.reason, plugin = p.spec.plugin or false,
       version = p.spec.version, author = p.spec.author, homepage = p.spec.homepage, commands = #p.commands,
       path = p.spec.path, install_name = p.spec.install_name, load_error = p.load_error,
       builtin = not p.spec.plugin and name ~= "user",
@@ -328,6 +343,7 @@ local RENAMED <const> = {
   ["chrome.chrome_copy_url"] = "browsers.copy_tab_url",
   ["chrome.chrome_copy_as_markdown_link"] = "browsers.copy_tab_as_markdown_link",
   ["chrome.chrome_open_current_tab_in_safari"] = "browsers.open_tab_in_another_browser",
+  ["kits.search_1password"] = "passwords.search_1password",
 }
 
 local function find(name)

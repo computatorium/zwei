@@ -82,7 +82,7 @@ final class Backdrop: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func corner(_ r: CGFloat) {
-        requestedRadius = r
+        requestedRadius = min(r, radiusCap)
         applyCorner()
     }
 
@@ -110,7 +110,7 @@ final class Backdrop: NSView {
             let f = NSRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height, Self.glassFloor))
             if g.frame != f { g.frame = f }
         }
-        let r = Theme.clampedRadius(requestedRadius, for: bounds.size)
+        let r = shape == nil ? Theme.clampedRadius(requestedRadius, for: bounds.size) : 0
         let glass = surface as? NSGlassEffectView
         let surfaceRadius = glass?.cornerRadius ?? surface?.layer?.cornerRadius
         let changesLayer = layer.map { $0.cornerRadius != r } ?? false
@@ -171,11 +171,54 @@ final class Backdrop: NSView {
                     s.layer?.backgroundColor = bg.cgColor
                     // The window shadow already draws an edge; a border on top of it doubles it.
                     s.layer?.borderColor = t.line.cgColor
-                    s.layer?.borderWidth = t.shadow ? 0 : 1
+                    s.layer?.borderWidth = t.shadow || shape != nil ? 0 : 1 / (window?.backingScaleFactor ?? 2)
                 }
             }
         }
         corner(min(t.radius, radiusCap))
+    }
+
+    private(set) var shape: CGPath?
+    private var edge: CAShapeLayer?
+
+    /// Clip to `path` in place of rounded corners. A hairline traces it only below the top `band`,
+    /// where the shape leaves the menu bar, so it reads on LCDs and stays seamless against the notch.
+    func outline(_ path: CGPath?, band: CGFloat = 0) {
+        guard let layer else { return }
+        let had = shape != nil
+        shape = path
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let path else {
+            layer.mask = nil
+            edge?.removeFromSuperlayer()
+            edge = nil
+            if had, let theme { apply(theme) }
+            return
+        }
+        let scale = window?.backingScaleFactor ?? 2
+        let mask = layer.mask as? CAShapeLayer ?? CAShapeLayer()
+        mask.frame = bounds
+        mask.contentsScale = scale
+        mask.path = path
+        layer.mask = mask
+        let e = edge ?? CAShapeLayer()
+        if edge == nil {
+            e.fillColor = nil
+            e.zPosition = 1
+            e.mask = CALayer()
+            e.mask?.backgroundColor = NSColor.black.cgColor
+            layer.addSublayer(e)
+            edge = e
+        }
+        e.frame = bounds
+        e.contentsScale = scale
+        e.path = path
+        e.lineWidth = 2 / scale
+        effectiveAppearance.performAsCurrentDrawingAppearance { e.strokeColor = Theme.hairline.cgColor }
+        e.mask?.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - band))
+        if !had, let theme { apply(theme) }
     }
 
     /// The largest corner radius this surface takes from the theme.

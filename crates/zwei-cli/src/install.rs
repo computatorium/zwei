@@ -455,8 +455,51 @@ fn link_cli_at(path: &Path, helper: &Path, admitted: &[PathBuf], create: bool) -
         && std::fs::rename(staged_link, path).is_ok()
 }
 
+/// Completion files where shells already look; rc files are never edited.
+fn completion_paths(home: &Path) -> Vec<(&'static str, PathBuf)> {
+    let first = |dirs: Vec<PathBuf>| dirs.into_iter().find(|d| d.is_dir());
+    let mut out = Vec::new();
+    if home.join(".config/fish").is_dir() {
+        out.push(("fish", home.join(".config/fish/completions/zwei.fish")));
+    }
+    let site = [
+        "/opt/homebrew/share/zsh/site-functions",
+        "/usr/local/share/zsh/site-functions",
+    ];
+    if let Some(d) = first(site.map(PathBuf::from).to_vec()) {
+        out.push(("zsh", d.join("_zwei")));
+    }
+    if let Some(d) = first(vec![
+        home.join(".local/share/bash-completion/completions"),
+        "/opt/homebrew/etc/bash_completion.d".into(),
+        "/usr/local/etc/bash_completion.d".into(),
+    ]) {
+        out.push(("bash", d.join("zwei")));
+    }
+    if let Some(d) = first(vec![
+        home.join("Library/Application Support/nushell"),
+        home.join(".config/nushell"),
+    ]) {
+        out.push(("nu", d.join("autoload/zwei.nu")));
+    }
+    out
+}
+
+fn install_completions(home: &Path) {
+    for (shell, path) in completion_paths(home) {
+        if let (Some(text), Some(dir)) = (crate::completion(shell), path.parent()) {
+            if std::fs::create_dir_all(dir).is_ok() {
+                let _ = std::fs::write(&path, text);
+            }
+        }
+    }
+}
+
 fn link_cli(app: &Path, local_only: bool) -> PathBuf {
     let home = home();
+    if let Some(h) = &home {
+        install_completions(h);
+    }
     let admitted = if local_only {
         vec![app.to_path_buf()]
     } else {
@@ -1161,6 +1204,11 @@ pub fn uninstall(paths: &Paths, purge: bool) -> Result<JV, String> {
     }
     // The installer keeps its backups, lock and log beside these; leave them to it.
     if let Some(home) = &home {
+        for (_, path) in completion_paths(home) {
+            if std::fs::remove_file(&path).is_ok() {
+                removed.push(path.to_string_lossy().into_owned());
+            }
+        }
         let cache = home.join("Library/Caches/Zwei/install");
         for leftover in ["source", "target", "probe", "release.json"] {
             let path = cache.join(leftover);

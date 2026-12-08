@@ -13,14 +13,25 @@ Type a prefix as the first character. Once a prefix matches, only that source is
 | Prefix | Example | What it does |
 | --- | --- | --- |
 | `'` | `'invoice` | Searches the file index |
-| `>` | `>brew update` | Runs a shell command in Terminal |
-| `=` | `=os.date()` | Evaluates Lua; Return copies the result |
+| `>` | `>brew update` | Runs a shell command; `>gi` lists tools such as `git` |
+| `=` | `=os.date()` | Previews simple Lua; Return runs it and shows the result |
 | `?` | `? snippets` | Searches this Help |
 | `/`, `~` | `~/Doc` | Lists a folder, filtered by the rest of the name |
 
 A one-character punctuation prefix needs no space. A longer prefix, such as one a package defines, needs a space after it.
 
-The `>` prefix runs commands in the app set by `system.terminal`: Terminal (the default), iTerm, Ghostty, or `background`, which runs the command quietly and shows its output, or its error, as a notice.
+## Run shell commands
+
+`>` runs what follows in the app set in Settings › System › **Shell Commands Run In**: Terminal (the default), iTerm, Ghostty, or `background`, which runs it in Zwei and shows the output.
+
+| Key | Action |
+| --- | --- |
+| Return | Run in the chosen app |
+| ⌘Return | Run and show the output in Zwei |
+| ⌘T | Run in the terminal |
+| ⌘C | Copy the command |
+
+While you type a single word, Zwei lists the command-line tools that start with it. Return completes the name; ⌘M opens its manual page. Zwei finds tools on the same PATH your login shell uses (zsh, bash, fish or nushell), plus Homebrew, MacPorts, Nix, mise, asdf, Cargo, Go, Bun, pnpm and pipx folders. It reads your shell's PATH once at launch, in the background, and keeps it in `~/.local/share/zwei/state/path`.
 
 ## Quick answers
 

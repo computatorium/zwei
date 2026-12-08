@@ -11,37 +11,42 @@ enum Toast {
             Launcher.shared.footer.flash(text)
             return
         }
-        let p = panel ?? .overlay(level: .statusBar, radius: 23)
+        let font = t.font(t.toastSize, .medium)
+        let h = max(44, (UI.lineHeight(font) + UI.Space.l * 1.5).rounded())
+        let p = panel ?? .overlay(level: .statusBar, radius: UI.Radius.hud)
         panel = p
         p.ignoresMouseEvents = true
         p.restyle()
         let stack = NSStackView()
         stack.orientation = .horizontal
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 18, bottom: 0, right: 20)
+        stack.spacing = UI.Space.s + 2
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: (h * 0.4).rounded(), bottom: 0, right: (h * 0.45).rounded())
         let symbol = icon.isEmpty ? (kind == "error" ? "symbol:exclamationmark.circle.fill" : kind == "warn" ? "symbol:exclamationmark.triangle.fill" : "symbol:checkmark.circle.fill") : icon
-        if let img = Icons.image(symbol, size: 20) {
+        if let img = Icons.image(symbol, size: (t.toastSize * 1.43).rounded()) {
             let v = NSImageView(image: img)
-            v.contentTintColor = kind == "error" ? .systemRed : kind == "warn" ? .systemOrange : t.dim
+            v.contentTintColor = kind == "error" || kind == "warn" ? t.color(kind) : t.dim
+            v.setAccessibilityElement(false)
             stack.addArrangedSubview(v)
         }
         let label = NSTextField(labelWithString: text)
-        label.font = t.font(t.toastSize, .medium)
+        label.font = font
         label.textColor = t.text
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
         stack.addArrangedSubview(label)
-        let w = min(560, stack.fittingSize.width + 4)
         let area = Theme.mouseScreen?.visibleFrame ?? .zero
-        let y = t.toastPosition == "top" ? area.maxY - area.height * 0.12 - 46 : t.toastPosition == "center" ? area.midY - 23 : area.minY + area.height * 0.12
-        p.setFrame(NSRect(x: area.midX - w / 2, y: y, width: w, height: 46), display: false)
+        let w = ceil(min(min(560, area.width - UI.Space.xl * 2), stack.fittingSize.width + 4))
+        let y = t.toastPosition == "top" ? area.maxY - area.height * 0.12 - h : t.toastPosition == "center" ? area.midY - h / 2 : area.minY + area.height * 0.12
+        p.setFrame(NSRect(x: area.midX - w / 2, y: y, width: w, height: h).integral, display: false)
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         p.show(stack)
         seq += 1
         let n = seq
         let fresh = !p.isVisible || p.alphaValue < 1
         if fresh { p.alphaValue = 0 }
         p.orderFrontRegardless()
-        let mid = CGPoint(x: w / 2, y: 23)
+        let mid = CGPoint(x: (w / 2).rounded(), y: (h / 2).rounded())
         let layer = p.surface?.layer
         if fresh { Motion.present(p, layer, anchor: mid) } else { Motion.fade(layer) }
         hideWork?.cancel()
@@ -73,8 +78,8 @@ enum LargeType {
             size -= 8
         } while size > 24 && attr.boundingRect(with: CGSize(width: maxW, height: 10_000), options: [.usesLineFragmentOrigin]).height > area.height * 0.7
         let bounds = attr.boundingRect(with: CGSize(width: maxW, height: 10_000), options: [.usesLineFragmentOrigin])
-        let w = min(maxW, ceil(bounds.width)) + 80, h = ceil(bounds.height) + 64
-        let p = panel ?? .overlay(level: .screenSaver, radius: 36)
+        let w = min(maxW, ceil(bounds.width)) + UI.Space.xl * 2 + UI.Space.l * 2, h = ceil(bounds.height) + UI.Space.xl * 2 + UI.Space.l
+        let p = panel ?? .overlay(level: .screenSaver, radius: UI.Radius.hud + UI.Space.m)
         panel = p
         p.restyle()
         let label = NSTextField(wrappingLabelWithString: "")
@@ -83,7 +88,7 @@ enum LargeType {
         let holder = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
         label.frame = NSRect(x: 40, y: 32, width: w - 80, height: h - 64)
         holder.addSubview(label)
-        p.setFrame(NSRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h), display: false)
+        p.setFrame(NSRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h).integral, display: false)
         p.show(holder)
         let fresh = !p.isVisible
         if fresh { p.alphaValue = Motion.on ? 0 : 1 }

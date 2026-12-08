@@ -10,7 +10,7 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::ffi::{c_char, CStr, CString};
 use std::fs::File;
 use std::io::Write;
-use std::process::{Child, ChildStdin, ExitStatus};
+use std::process::{Child, ExitStatus};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -57,7 +57,14 @@ pub enum Timer {
     Flush,
 }
 
-pub struct TimerQueue(Sender<(Instant, u64, u64)>);
+enum TimerMsg {
+    At(Instant, u64, u64),
+    Cancel(u64),
+    /// Forget timers from epochs before this one.
+    Epoch(u64),
+}
+
+pub struct TimerQueue(Sender<TimerMsg>);
 
 impl TimerQueue {
     pub fn start(spawner: Spawner) -> TimerQueue {
@@ -67,7 +74,7 @@ impl TimerQueue {
             .spawn(move || {
                 let mut heap = BinaryHeap::<Reverse<(Instant, u64, u64)>>::new();
                 loop {
-                    let next = if let Some(&Reverse((due, id, epoch))) = heap.peek() {
+                    let msg = if let Some(&Reverse((due, id, epoch))) = heap.peek() {
                         let delay = due.saturating_duration_since(Instant::now());
                         if delay.is_zero() {
                             heap.pop();
@@ -83,7 +90,11 @@ impl TimerQueue {
                         let Ok(next) = rx.recv() else { break };
                         next
                     };
-                    heap.push(Reverse(next));
+                    match msg {
+                        TimerMsg::At(due, id, epoch) => heap.push(Reverse((due, id, epoch))),
+                        TimerMsg::Cancel(id) => heap.retain(|r| r.0 .1 != id),
+                        TimerMsg::Epoch(e) => heap.retain(|r| r.0 .2 >= e),
+                    }
                 }
             })
             .expect("timer thread");
@@ -91,7 +102,15 @@ impl TimerQueue {
     }
 
     pub fn at(&self, id: u64, epoch: u64, due: Instant) {
-        let _ = self.0.send((due, id, epoch));
+        let _ = self.0.send(TimerMsg::At(due, id, epoch));
+    }
+
+    pub fn cancel(&self, id: u64) {
+        let _ = self.0.send(TimerMsg::Cancel(id));
+    }
+
+    pub fn epoch(&self, epoch: u64) {
+        let _ = self.0.send(TimerMsg::Epoch(epoch));
     }
 }
 
@@ -143,7 +162,7 @@ impl ChildPid {
 
 pub struct Proc {
     pub pid: ChildPid,
-    pub stdin: Option<Arc<Mutex<Option<ChildStdin>>>>,
+    pub stdin: Option<mpsc::Sender<Vec<u8>>>,
 }
 
 pub struct Trampolines {

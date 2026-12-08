@@ -69,7 +69,11 @@ local function packages()
           { "Settings", key = "cmd+,", icon = "symbol:gearshape", disabled = p.load_error and p.reason,
             keep_open = true, run = function() zwei.settings.open(p.name) end },
           { "Uninstall", icon = "symbol:trash", disabled = not p.plugin and "Builtin package",
-            run = function() zwei._rpc["pkg.remove"] { name = name } end },
+            run = function()
+              if zwei.confirm("Uninstall " .. p.title .. "?", { ok = "Uninstall", danger = true }) then
+                zwei._rpc["pkg.remove"] { name = name }
+              end
+            end },
         },
       }
     end
@@ -77,16 +81,42 @@ local function packages()
   return out
 end
 
+-- Typed Lua runs on Return. While typing, only side-effect-free code previews, with a step limit.
+local PURE <const> = { math = math, string = string, table = table, utf8 = utf8, tostring = tostring,
+                       tonumber = tonumber, type = type, pairs = pairs, ipairs = ipairs, select = select,
+                       os = { date = os.date, time = os.time, clock = os.clock } }
+
+local function compile(text, env)
+  return load("return " .. text, "=console", "t", env) or load(text, "=console", "t", env)
+end
+
+local function shown(ok, v)
+  local s = ok and zwei.inspect(v, 3) or tostring(v)
+  return s, zwei.str.truncate(s:gsub("%s+", " "), 160)
+end
+
 local function console(text)
   if text == "" then return {} end
-  local f = load("return " .. text, "=console", "t") or load(text, "=console", "t")
-  if not f then return { { title = "Incomplete expression", icon = "symbol:ellipsis", subtitle = text } } end
-  local ok, v = pcall(f)
-  local shown = ok and zwei.inspect(v, 3) or tostring(v)
-  return { { title = zwei.str.truncate(shown:gsub("%s+", " "), 160), subtitle = ok and type(v) or "error",
-             icon = ok and "symbol:chevron.left.forwardslash.chevron.right" or "symbol:exclamationmark.triangle",
-             text = shown, preview = { text = shown, mono = true }, action = "Copy",
-             run = function() zwei.clip.set(shown) end } }
+  if not compile(text) then return { { title = "Incomplete expression", icon = "symbol:ellipsis", subtitle = text } } end
+  local pure, ok, v = compile(text, setmetatable({}, { __index = PURE })), false, nil
+  if pure then
+    debug.sethook(function() error("too many steps", 0) end, "", 1e5)
+    ok, v = pcall(pure)
+    debug.sethook()
+  end
+  local preview = ok and select(2, shown(ok, v)) or nil
+  return { { title = preview or ("Run “" .. zwei.str.truncate(text, 120) .. "”"),
+             subtitle = preview and (type(v) .. " · Return runs it") or "Return runs it",
+             icon = "symbol:chevron.left.forwardslash.chevron.right", action = "Run", keep_open = true,
+             run = function()
+               local rok, rv = pcall(compile(text))
+               local full, line = shown(rok, rv)
+               zwei.push { title = "Lua", items = { {
+                 title = line, subtitle = rok and type(rv) or "error", text = full,
+                 icon = rok and "symbol:checkmark.circle" or "symbol:exclamationmark.triangle",
+                 preview = { text = full, mono = true }, action = "Copy", run = function() zwei.clip.set(full) end } } }
+               return false
+             end } }
 end
 
 local function themes()
@@ -218,6 +248,21 @@ return {
       run = function() check(true) end },
     { "Update Zwei", icon = "symbol:arrow.triangle.2.circlepath", keywords = { "upgrade" },
       run = function() check(true, true) end },
+    { "Menu Bar Items", icon = "symbol:menubar.rectangle", keywords = { "status", "show", "hide", "battery", "cpu" },
+      needs = "host", view = function()
+        return { title = "Menu Bar Items", placeholder = "Search status items", items = function()
+          local out = {}
+          for _, b in ipairs(zwei.bar.list()) do
+            if b.key then
+              local on = zwei.option.get(b.key) ~= false
+              out[#out + 1] = { title = b.name, icon = "symbol:menubar.rectangle", mark = on and "on" or nil,
+                                action = on and "Hide" or "Show", keep_open = true,
+                                run = function() zwei.option.set(b.key, not on) zwei.refresh() return false end }
+            end
+          end
+          return out
+        end }
+      end },
     { "Quit Zwei", icon = "symbol:power", run = function() N.host("app.terminate", {}) end },
   },
   options = {

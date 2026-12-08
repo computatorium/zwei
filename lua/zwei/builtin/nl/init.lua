@@ -482,6 +482,7 @@ return {
     { "location", "", title = "Location for Sunrise and Sunset", group = "Schedule", type = "string" },
   },
   intents = intents,
+  spans = function(text) return opt("enabled", true) and nl.spans(text) or nil end,
   sources = {
     { name = "nl", title = "Natural Language", icon = "symbol:text.bubble", min_query = 2, query = query, frecency = false },
   },

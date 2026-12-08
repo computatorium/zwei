@@ -17,7 +17,11 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
+
+/// Longest line passed on from a child's output.
+const MAX_LINE: u64 = 1 << 20;
 
 fn rt<E: std::fmt::Display>(e: E) -> mlua::Error {
     mlua::Error::runtime(e.to_string())
@@ -52,9 +56,7 @@ fn command(cmd: &LV, opts: Option<&Table>) -> mlua::Result<(Command, Option<Vec<
         }
         _ => return Err(rt("a command is a string or a list of arguments")),
     };
-    if !terminal() {
-        c.process_group(0);
-    }
+    c.env("PATH", crate::shellpath::get());
     let (mut stdin, mut timeout) = (None, 0.0);
     if let Some(o) = opts {
         let cwd = str_field(o, "cwd");
@@ -71,6 +73,10 @@ fn command(cmd: &LV, opts: Option<&Table>) -> mlua::Result<(Command, Option<Vec<
         }
         timeout = num_field(o, "timeout").unwrap_or(0.0);
     }
+    // A timeout must stop everything the command started, so it needs its own group.
+    if !terminal() || timeout > 0.0 {
+        c.process_group(0);
+    }
     Ok((c, stdin, timeout))
 }
 
@@ -81,12 +87,58 @@ fn terminal() -> bool {
     *TTY.get_or_init(|| std::fs::File::open("/dev/tty").is_ok())
 }
 
-fn read_pipe(pipe: Option<impl Read>) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    if let Some(mut r) = pipe {
-        r.read_to_end(&mut bytes)?;
+/// A pipe read on its own thread, so a grandchild that keeps it open can't hold up the caller.
+struct Drain {
+    buf: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<std::io::Result<()>>,
+}
+
+fn drain(pipe: Option<impl Read + Send + 'static>) -> Drain {
+    let (buf, (tx, done)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel());
+    let Some(mut r) = pipe else {
+        let _ = tx.send(Ok(()));
+        return Drain { buf, done };
+    };
+    let out = buf.clone();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 16 << 10];
+        let res = loop {
+            match r.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(n) => lock(&out).extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = tx.send(res);
+    });
+    Drain { buf, done }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Drain {
+    /// After the child exits: wait for EOF while output still flows, at most two seconds.
+    fn take(self) -> std::io::Result<Vec<u8>> {
+        let end = Instant::now() + Duration::from_secs(2);
+        let mut seen = usize::MAX;
+        loop {
+            match self.done.recv_timeout(Duration::from_millis(100)) {
+                Ok(Err(e)) => return Err(e),
+                Ok(Ok(())) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let len = lock(&self.buf).len();
+                    if len == seen || Instant::now() >= end {
+                        break;
+                    }
+                    seen = len;
+                }
+            }
+        }
+        Ok(std::mem::take(&mut *lock(&self.buf)))
     }
-    Ok(bytes)
 }
 
 /// Drain both pipes while the child is running, then retire its PID and reap it.
@@ -110,12 +162,9 @@ fn collect(
                 && pid.signal(libc::SIGKILL)
         })
     });
-    let stderr = child
-        .stderr
-        .take()
-        .map(|r| std::thread::spawn(|| read_pipe(Some(r))));
+    let stderr = drain(child.stderr.take());
     let mut capped = false;
-    let stdout = match (records, child.stdout.take()) {
+    let (stdout, rest) = match (records, child.stdout.take()) {
         (Some(limit), Some(pipe)) => {
             let mut reader = BufReader::new(pipe);
             let mut bytes = Vec::new();
@@ -131,14 +180,15 @@ fn collect(
                 }
             }
             bytes.truncate(valid);
-            Ok(bytes)
+            (Some(Ok(bytes)), None)
         }
-        (_, pipe) => read_pipe(pipe),
+        (_, pipe) => (None, Some(drain(pipe))),
     };
     let status = pid.wait(&mut child);
     drop(done);
     let timed_out = deadline.is_some_and(|t| t.join().unwrap_or(false));
-    let stderr = stderr.map_or(Ok(Vec::new()), |t| t.join().unwrap());
+    let stdout = stdout.unwrap_or_else(|| rest.map_or(Ok(Vec::new()), Drain::take));
+    let stderr = stderr.take();
     match (status, stdout, stderr) {
         (Ok(status), Ok(stdout), Ok(stderr)) => {
             let stderr = if timed_out {
@@ -482,9 +532,13 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     });
     native!(
         "proc_run_sync",
-        |lua, _st, (cmd, opts): (LV, Option<Table>)| {
+        |lua, st, (cmd, opts): (LV, Option<Table>)| {
             let (mut c, stdin, timeout) = command(&cmd, opts.as_ref())?;
             piped(&mut c, stdin.is_some());
+            let (t0, prog) = (
+                Instant::now(),
+                c.get_program().to_string_lossy().into_owned(),
+            );
             let res = match c.spawn() {
                 Ok(child) => {
                     let pid = ChildPid::new(&child);
@@ -498,6 +552,16 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
                 }
                 Err(e) => spawn_failed(e),
             };
+            let took = t0.elapsed();
+            if !st.headless() && took > Duration::from_millis(250) {
+                st.log(
+                    "warn",
+                    &format!(
+                        "{prog} blocked the app for {} ms; run it with zwei.proc.run",
+                        took.as_millis()
+                    ),
+                );
+            }
             from_json(lua, &res)
         }
     );
@@ -528,12 +592,23 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             .borrow_mut()
             .insert(id, lua.create_registry_value(cb)?);
         if !detach {
-            let stdin = Arc::new(Mutex::new(child.stdin.take()));
+            // Writes go through a thread so a child that stops reading can't block the caller.
+            let stdin = child.stdin.take().map(|mut pipe| {
+                let (tx, rx) = mpsc::channel::<Vec<u8>>();
+                std::thread::spawn(move || {
+                    for bytes in rx {
+                        if pipe.write_all(&bytes).is_err() {
+                            break;
+                        }
+                    }
+                });
+                tx
+            });
             st.procs.borrow_mut().insert(
                 id,
                 Proc {
                     pid: pid.clone(),
-                    stdin: Some(stdin),
+                    stdin,
                 },
             );
         }
@@ -546,7 +621,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
                     let mut buf = Vec::new();
                     loop {
                         buf.clear();
-                        match reader.read_until(b'\n', &mut buf) {
+                        match reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf) {
                             Ok(0) | Err(_) => break,
                             Ok(_) => {
                                 let line = String::from_utf8_lossy(&buf)
@@ -582,8 +657,12 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
                 .ok()
                 .and_then(|s| s.code())
                 .unwrap_or(-1);
-            for t in [out, err].into_iter().flatten() {
-                let _ = t.join();
+            // A grandchild may keep the pipes open; don't wait for it.
+            let end = Instant::now() + Duration::from_secs(2);
+            while [&out, &err].into_iter().flatten().any(|t| !t.is_finished())
+                && Instant::now() < end
+            {
+                std::thread::sleep(Duration::from_millis(20));
             }
             sp.post(Box::new(move |core| {
                 core.st.procs.borrow_mut().remove(&id);
@@ -595,14 +674,17 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     native!(
         "proc_write",
         |_l, st, (id, data): (u64, mlua::LuaString)| {
-            let pipe = st.procs.borrow().get(&id).and_then(|p| p.stdin.clone());
-            let Some(pipe) = pipe else { return Ok(false) };
-            let mut guard = pipe.lock().unwrap();
+            let mut procs = st.procs.borrow_mut();
+            let Some(p) = procs.get_mut(&id) else {
+                return Ok(false);
+            };
             let bytes = data.as_bytes();
             if bytes.is_empty() {
-                return Ok(guard.take().is_some());
+                return Ok(p.stdin.take().is_some());
             }
-            Ok(guard.as_mut().is_some_and(|p| p.write_all(&bytes).is_ok()))
+            Ok(p.stdin
+                .as_ref()
+                .is_some_and(|tx| tx.send(bytes.to_vec()).is_ok()))
         }
     );
     native!("proc_kill", |_l, st, (id, sig): (u64, Option<i32>)| {
@@ -611,35 +693,35 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             None => Ok(false),
         }
     });
+    native!("path", |_l, _st, _a: ()| Ok(crate::shellpath::get()));
     native!("which", |_l, _st, name: String| {
         Ok(crate::paths::which(&name).map(|p| p.to_string_lossy().into_owned()))
     });
     native!(
         "worker",
         |lua, st, (module, args, cb): (String, LV, Function)| {
-            let id = st.next_id();
-            st.callbacks
-                .borrow_mut()
-                .insert(id, lua.create_registry_value(cb)?);
+            let (id, key) = (st.next_id(), lua.create_registry_value(cb)?);
             let cancel = Arc::new(AtomicBool::new(false));
-            st.workers.borrow_mut().insert(id, cancel.clone());
-            let (sp, epoch, paths, args) = (
+            let (sp, epoch, paths, args, flag) = (
                 st.spawner.clone(),
                 st.epoch.get(),
                 st.paths.clone(),
                 to_json(&args),
+                cancel.clone(),
             );
             std::thread::Builder::new()
                 .name("zwei-worker".into())
                 .stack_size(8 << 20)
                 .spawn(move || {
-                    let res = worker::run(&paths, &module, &args, cancel);
+                    let res = worker::run(&paths, &module, &args, flag);
                     sp.post(Box::new(move |core| {
                         core.st.workers.borrow_mut().remove(&id);
                         core.finish(id, epoch, vec![res], true);
                     }));
                 })
                 .map_err(rt)?;
+            st.callbacks.borrow_mut().insert(id, key);
+            st.workers.borrow_mut().insert(id, cancel);
             Ok(id)
         }
     );
@@ -660,7 +742,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
                 3.0e9
             };
             let every = repeat.then_some(delay.max(0.005));
-            let due = std::time::Instant::now() + crate::state::secs(delay);
+            let due = Instant::now() + crate::state::secs(delay);
             let id = st.next_id();
             st.timers.borrow_mut().insert(
                 id,
@@ -677,6 +759,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     native!("timer_cancel", |lua, st, id: u64| {
         if let Some(Timer::Lua { cb, .. }) = st.timers.borrow_mut().remove(&id) {
             let _ = lua.remove_registry_value(cb);
+            st.timer_queue.cancel(id);
         }
         Ok(())
     });

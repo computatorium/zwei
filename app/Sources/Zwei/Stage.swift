@@ -198,6 +198,7 @@ final class StageView: NSView {
         case "picker": return PickerNode()
         case "field": return FieldNode()
         case "editor": return EditorNode()
+        case "pad": return PadNode()
         case "progress": return ProgressNode()
         case "divider": return DividerNode()
         case "spacer": return SpacerNode()
@@ -438,28 +439,9 @@ final class TextNode: NSTextField, Node {
 
     func apply(_ n: [String: Any], _ stage: StageView) {
         let t = Theme.current
-        let size = n.num("size")
-        let weights: [String: NSFont.Weight] = ["light": .light, "medium": .medium, "semibold": .semibold, "bold": .bold]
-        var f: NSFont
-        var c = t.text
-        switch n.str("style") {
-        case "title": f = t.font(20, .semibold)
-        case "headline": f = t.font(14, .semibold)
-        case "caption": f = t.font(11); c = t.dim
-        case "label": f = t.font(11, .semibold); c = t.dim
-        case "mono": f = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        case "digits": f = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        default: f = t.font(13)
-        }
-        if size > 0 || !n.str("weight").isEmpty {
-            let s = size > 0 ? CGFloat(size) : f.pointSize
-            let w = weights[n.str("weight")] ?? .regular
-            f = n.str("style") == "mono" || n.str("style") == "digits"
-                ? .monospacedDigitSystemFont(ofSize: s, weight: w) : t.font(s, w)
-        }
-        font = f
-        if !n.str("color").isEmpty { c = t.color(n.str("color")) }
-        textColor = c
+        let style = UI.textStyle(n.str("style"), size: CGFloat(n.num("size")), weight: n.str("weight"), design: n.str("design"), theme: t)
+        font = style.font
+        textColor = n.str("color").isEmpty ? style.color : t.color(n.str("color"))
         stringValue = n.str("text")
         isSelectable = n.bool("selectable")
         let lines = n.int("lines", 1)
@@ -647,7 +629,7 @@ final class FieldNode: NSTextField, Node, NSTextFieldDelegate {
         if currentEditor() == nil { stringValue = n.str("value") }
         placeholderString = n.str("placeholder")
         controlSize = n.str("size") == "regular" ? .regular : .small
-        font = n.bool("mono") ? .monospacedSystemFont(ofSize: 12, weight: .regular) : Theme.current.font(NSFont.smallSystemFontSize + 1)
+        font = UI.textStyle(n.bool("mono") ? "mono" : "").font
         bezelStyle = .roundedBezel
         isEnabled = n["enabled"] as? Bool != false
         setContentHuggingPriority(.init(200), for: .horizontal)
@@ -668,7 +650,7 @@ final class EditorNode: NSScrollView, Node, NSTextViewDelegate {
     init() {
         super.init(frame: .zero)
         text.isRichText = false
-        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        text.font = UI.textStyle("mono").font
         text.drawsBackground = false
         text.isAutomaticQuoteSubstitutionEnabled = false
         text.isAutomaticDashSubstitutionEnabled = false
@@ -713,9 +695,19 @@ final class ProgressNode: NSProgressIndicator, Node {
     }
 }
 
+/// A rule in the theme's hairline colour, as the launcher draws its dividers.
 final class DividerNode: NSBox, Node {
     let kind = "divider"
-    func apply(_ n: [String: Any], _ stage: StageView) { boxType = .separator }
+    func apply(_ n: [String: Any], _ stage: StageView) {
+        boxType = .custom
+        borderWidth = 0
+        fillColor = Theme.current.hair
+    }
+
+    override var intrinsicContentSize: NSSize {
+        (superview as? NSStackView)?.orientation == .horizontal
+            ? NSSize(width: 1, height: NSView.noIntrinsicMetric) : NSSize(width: NSView.noIntrinsicMetric, height: 1)
+    }
 }
 
 final class SpacerNode: NSView, Node {
@@ -936,6 +928,8 @@ final class KeyNode: NSButton, Node {
         guard let window else { return }
         recording = true
         refresh()
+        Hotkeys.suspended = true
+        Switcher.shared.suspendCapture(true)
         resign = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
             self?.stop()
         }
@@ -957,6 +951,10 @@ final class KeyNode: NSButton, Node {
     }
 
     private func stop() {
+        if recording {
+            Hotkeys.suspended = false
+            Switcher.shared.suspendCapture(false)
+        }
         recording = false
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil

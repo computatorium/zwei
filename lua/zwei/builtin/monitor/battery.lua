@@ -16,11 +16,8 @@ local function remaining(b)
 end
 
 return {
-  name = "battery", title = "Battery", icon = "symbol:battery.75percent", order = 62,
-  needs = { "host" },
-  options = {
-    { "title", "time", choices = { "time", "percent", "none" }, title = "Show" },
-  },
+  option = { "title", "time", key = "battery.title", choices = { "time", "percent", "none" }, title = "Show",
+             group = "Battery" },
   bar = {
     id = "battery", order = 30, default = false, on = { "power.change" }, every = 60,
     state = function()

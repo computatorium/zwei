@@ -1,51 +1,53 @@
-# Zwei
+<div align="center">
+  <img src=".github/images/logo.svg" alt="Zwei logo" width="96">
+  <h1>Zwei</h1>
+  <p>A keyboard launcher for macOS.</p>
 
-Zwei is a keyboard launcher for macOS 26. It replaces Spotlight and the Command-Tab app switcher.
+  [![CI](https://github.com/computatorium/zwei/actions/workflows/ci.yml/badge.svg)](https://github.com/computatorium/zwei/actions/workflows/ci.yml)
+  ![Rust 1.88+](https://img.shields.io/badge/Rust-1.88%2B-dea584?logo=rust&logoColor=white)
+  ![Swift 6.2](https://img.shields.io/badge/Swift-6.2-f05138?logo=swift&logoColor=white)
+  ![macOS 26](https://img.shields.io/badge/macOS-26-000000?logo=apple&logoColor=white)
+  [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+</div>
 
-## Install
+## Usage
 
-The installer builds Zwei from source code on your Mac. You must have macOS 26 or later. The installer checks for the Apple developer tools and Rust. If a tool is missing, the installer tells you how to install it.
+Go to [zwei.cesa.casa](https://zwei.cesa.casa) and run the install command shown there:
 
 ```sh
-curl --proto '=https' -fsSL https://raw.githubusercontent.com/computatorium/zwei/main/site/install.sh | sh
+curl -fsSL https://zwei.cesa.casa | sh
 ```
 
-The installer installs Zwei in your Applications folder and starts Zwei. The installer also adds the `zwei` command to `~/.local/bin`. If the `zwei` command is not available in your shell, add `~/.local/bin` to your PATH.
+### From source
 
-To update or repair Zwei, run the install command again. You can also run `zwei update`. Zwei checks for new releases automatically. When a new release is available, Zwei shows a notification. Click the notification to install the update.
+You need macOS 26, Xcode 26 (or its Command Line Tools) and Rust 1.88 or later with the `rust-docs` component.
 
-To remove Zwei, run `zwei uninstall`. If you cannot run the `zwei` command, add `-s uninstall` after `sh` in the install command. To move your settings and data to the Trash, add `--purge` to the uninstall command.
+```sh
+git clone https://github.com/computatorium/zwei
+cd zwei
+scripts/dev bundle --install
+```
 
-## Launcher
+Update with `zwei update`. Remove with `zwei uninstall` (add `--purge` to also move your settings and data to the Trash).
 
-<img src=".github/images/launcher.png" alt="The launcher shows System Information, System Settings, and Safari as the first results for s." width="900">
+## Screenshots
 
-Press **Command-Space** to open the launcher. Type the name of an app or a command. Press **Return** to do the main action of the selected result. Press **Command-K** to see more actions.
+<table>
+  <tr>
+    <td width="50%"><img src=".github/images/launcher.png" alt="Launcher with System Information, System Settings and Safari as the top results for s" width="100%"><br><b>Launcher</b><br>Press Command-Space, type an app or command, and press Return.</td>
+    <td width="50%"><img src=".github/images/switcher.png" alt="App switcher with blurred previews of TextEdit, Activity Monitor and Finder" width="100%"><br><b>Switcher</b><br>Command-Tab between apps, with optional window previews.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src=".github/images/folder.png" alt="Launcher listing the contents of a folder: an image, a text file and a subfolder" width="100%"><br><b>Files</b><br>Browse folders from the launcher with the arrow keys.</td>
+    <td width="50%"><img src=".github/images/workflow.png" alt="Workflow graph that opens Safari on the left and Notes on the right when a hotkey is pressed" width="100%"><br><b>Workflows</b><br>Connect blocks in a graph, or edit the workflow as Lua.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src=".github/images/designer.png" alt="Form designer showing a Project Intake form, with column properties in the inspector" width="100%"><br><b>Form designer</b><br>Design a form for a workflow.</td>
+  </tr>
+</table>
 
-If Spotlight uses Command-Space, Zwei tries to use **Option-Space**. To open the Zwei menu, click the Zwei icon in the menu bar. The **Open Zwei** item in the Zwei menu shows the active shortcut.
+For help, type `?` in the launcher.
 
-For help, click **Zwei Help** in the Zwei menu. You can also type `?` and a topic in the launcher, for example `? snippets`.
+## License
 
-## Switcher
-
-<img src=".github/images/switcher.png" alt="The switcher shows blurred previews of TextEdit, Activity Monitor, and Finder." width="900">
-
-Accessibility access is necessary for the switcher. If Zwei does not have this access, click **Allow Accessibility…** in the Zwei menu. To open the switcher, hold **Command** and press **Tab**. Press **Tab** again to go to the next app. Release **Command** to switch to the selected app.
-
-For the view in the image, open the **Switcher** page in Settings. Set **Layout** to **Previews**. Set **Window Preview Style** to **Blurred**. Screen Recording access is also necessary for window previews.
-
-## Files
-
-<img src=".github/images/folder.png" alt="The launcher shows the contents of the Review Catalog folder: an image, a text file, and a folder." width="900">
-
-Type `Browse Folders` in the launcher. Press **Return**. Select a folder. Press **Right Arrow** to see the contents of the folder.
-
-## Workflows
-
-<img src=".github/images/workflow.png" alt="When you press a hotkey, this workflow opens Safari on the left and Notes on the right." width="900">
-
-Click **Workflows** in the Zwei menu. In the toolbar, click **Graph** to connect blocks. Click **Lua** to edit the Lua code of the workflow.
-
-<img src=".github/images/designer.png" alt="The designer shows the Project Intake form. The inspector on the right shows the properties of a column." width="900">
-
-In the toolbar, click **Design** to edit a form for the workflow.
+[MIT](LICENSE)

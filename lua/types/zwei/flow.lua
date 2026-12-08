@@ -833,7 +833,7 @@ local M = {}
 function M.new(meta) end
 ---Defines a block kind for flows and the editor
 ---@param name string
----@param spec {title: string, icon: string, group: string, keywords: string?, summary: string?, fields: table[]?, ports: string[]?, labels: table<string, string>?, run: (fun(input: any, cfg: table, ctx: zwei.FlowCtx): any, (string|false)?)?, start: fun(cfg: table, emit: fun(value: any)): fun()?}
+---@param spec {title: string, icon: string, group: string, keywords: string?, summary: string?, help: string?, fields: table[]?, ports: string[]?, labels: table<string, string>?, run: (fun(input: any, cfg: table, ctx: zwei.FlowCtx): any, (string|false)?)?, start: fun(cfg: table, emit: fun(value: any)): fun()?}
 function M.kind(name, spec) end
 ---@param f zwei.Flow
 ---@return string[] problems

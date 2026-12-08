@@ -77,8 +77,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
-    std::env::var_os("PATH")?
-        .to_string_lossy()
+    crate::shellpath::get()
         .split(':')
         .filter(|d| !d.is_empty())
         .map(|d| std::path::Path::new(d).join(name))

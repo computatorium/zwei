@@ -17,11 +17,20 @@ function M.set(value, o)
   end
   local a = type(value) == "table" and zwei.tbl.copy(value) or { text = tostring(value) }
   a.transient = o and o.transient or false
-  return N.host("clip.set", a)
+  a.concealed = o and o.concealed or false
+  local r = N.host("clip.set", a)
+  local secs = o and tonumber(o.clear) or 0
+  if secs > 0 then
+    local n = M.count()
+    zwei.timer.after(secs, function()
+      if M.count() == n then N.host("clip.set", { text = "", transient = true }) end
+    end)
+  end
+  return r
 end
 
-function M.paste(value)
-  if value ~= nil then M.set(value) end
+function M.paste(value, o)
+  if value ~= nil then M.set(value, o) end
   return N.host("clip.paste", {})
 end
 

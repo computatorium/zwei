@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         Trace.log("didFinishLaunching")
         Trace.observe()
         AppDelegate.shared = self
+        Keys.loadLayout()
         Trace.span("Host.install") { Host.install() }
         switch Trace.span("zwei_init", { zwei_init(Host.callback) }) {
         case 1:

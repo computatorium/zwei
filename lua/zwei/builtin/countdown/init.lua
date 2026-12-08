@@ -47,8 +47,16 @@ local function validate(v, max)
   return secs
 end
 
+-- Wall-clock seconds with monotonic precision: re-anchored when the Mac slept, so timers keep running.
+local off = os.time() - time.now()
+local function clock()
+  local m, wall = time.now(), os.time()
+  if math.abs(m + off - wall) > 1.5 then off = wall - m end
+  return m + off
+end
+
 local function persist()
-  local now, unix = time.now(), os.time()
+  local now, unix = clock(), os.time()
   if S.mode ~= "timer" and S.mode ~= "watch" then
     saved.state = nil
     return
@@ -68,8 +76,8 @@ end
 
 local function left(at) return S.running and math.max(0, S.ends - at) or S.left end
 local function elapsed(at) return S.acc + (S.running and (at - S.t0) or 0) end
-local function timer_label() return time.fmt(math.ceil(left(time.now())), "clock") end
-local function watch_label() return time.fmt(math.floor(elapsed(time.now())), "clock") end
+local function timer_label() return time.fmt(math.ceil(left(clock())), "clock") end
+local function watch_label() return time.fmt(math.floor(elapsed(clock())), "clock") end
 
 local function replace(state)
   if alarm then alarm:stop() end
@@ -87,13 +95,13 @@ end
 
 local function arm()
   if alarm then alarm:stop() end
-  alarm = S.running and zwei.timer.after(left(time.now()), finish) or nil
+  alarm = S.running and zwei.timer.after(left(clock()), finish) or nil
 end
 
 local function restore()
   local s = saved.state
   if type(s) ~= "table" then return end
-  local now, unix = time.now(), os.time()
+  local now, unix = clock(), os.time()
   local n = function(v) return type(v) == "number" and v or nil end
   if s.mode == "timer" and n(s.total) and (s.running and n(s.ends) or n(s.left)) then
     S = { mode = "timer", total = s.total, running = s.running == true }
@@ -110,18 +118,18 @@ local function restore()
 end
 
 local function timer(secs)
-  replace { mode = "timer", total = secs, ends = time.now() + secs, running = true }
+  replace { mode = "timer", total = secs, ends = clock() + secs, running = true }
   arm()
 end
 
 local function stopwatch()
-  replace { mode = "watch", t0 = time.now(), acc = 0, running = true, laps = {} }
+  replace { mode = "watch", t0 = clock(), acc = 0, running = true, laps = {} }
 end
 
 local function reset() replace {} end
 
 local function pause()
-  local at = time.now()
+  local at = clock()
   if S.mode == "timer" then
     if S.running then
       local remaining = left(at)
@@ -232,7 +240,7 @@ local function controls(mode)
   end, status(mode))
   if mode == "timer" then
     local function limit()
-      if S == state and left(time.now()) > 0 then return MAX - S.total end
+      if S == state and left(clock()) > 0 then return MAX - S.total end
     end
     control("Add 1 Minute", "symbol:plus", function()
       local max = limit()
@@ -345,5 +353,9 @@ return {
     { "Cancel Timer", icon = "symbol:xmark", when = function() return S.mode ~= nil end, run = reset },
   },
   setup = restore,
+  events = { ["sys.wake"] = function()
+    if S.mode ~= "timer" or not S.running then return end
+    if left(clock()) <= 0 then finish() else arm() update() end
+  end },
   teardown = function() if alarm then alarm:stop() end end,
 }

@@ -136,7 +136,7 @@ local function flush()
   queued = false
   local d = dirty
   dirty = {}
-  for it in pairs(d) do apply(it) end
+  for it in pairs(d) do zwei._guarded("bar", apply, it) end
 end
 
 local function mark(it)
@@ -193,6 +193,7 @@ end
 
 function Item:remove()
   if items[self.id] ~= self then return end
+  if self.ttl then self.ttl:stop() end
   for _, off in ipairs(self.offs) do off() end
   rebucket(self, {}, false)
   unmount(self)

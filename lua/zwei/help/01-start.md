@@ -6,6 +6,23 @@ summary: Open the launcher, search, run actions, and move around with the keyboa
 
 Zwei is a keyboard launcher. Press a hotkey, type a few letters, and press Return to open an app, run a command, find a file or do a calculation. Everything you see in the launcher comes from packages written in Lua, so you can change or add to all of it.
 
+## What can I type?
+
+| Type | You get |
+| --- | --- |
+| `saf` | Safari, or any app by a few letters of its name |
+| `sysset` | System Settings; matching is fuzzy |
+| `'invoice` | Files named like "invoice" |
+| `~/Doc` | The folders under your home folder, as you type |
+| `>git status` | Runs the command in Terminal; `>gi` also lists matching command-line tools |
+| `=os.date()` | Evaluates Lua and shows the result |
+| `cb` | Clipboard History |
+| `lh`, `max` | Left Half or Maximize the front window |
+| `g lua patterns` | A Google search; `wiki`, `gh`, `yt` and others work the same way |
+| `tdm` | Toggle Dark Mode |
+| `? alias` | Help about aliases |
+| `quit pro` | **Quit Process**, to quit anything that's running |
+
 ## Open the launcher
 
 Press **⌘Space** (Command-Space). If Spotlight owns it, Zwei tries **⌥Space** (Option-Space). Settings › General › Show Zwei and the Open Zwei menu item show the active shortcut. To give Zwei ⌘Space, change Show Spotlight search under System Settings › Keyboard › Keyboard Shortcuts › Spotlight, then click Try Again in Zwei. Press it again, or press Escape, to put the launcher away. You can also click the Zwei icon in the menu bar and choose **Open Zwei**.

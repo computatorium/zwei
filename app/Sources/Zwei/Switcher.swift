@@ -455,9 +455,9 @@ final class Switcher: NSObject, ObservableObject {
         cfgLoaded = true
         var t = TapCfg()
         let (mods, key) = Keys.split(cfg.trigger.lowercased())
-        t.code = Set(mods).count == mods.count && mods.allSatisfy { ["cmd", "alt", "ctrl", "shift"].contains($0) } ? Keys.codes[key] ?? -1 : -1
+        t.code = Set(mods).count == mods.count && mods.allSatisfy { ["cmd", "alt", "ctrl", "shift"].contains($0) } ? Keys.code(key) ?? -1 : -1
         t.mods = Host.flags(mods)
-        t.search = cfg.search == "key" ? (Keys.codes[cfg.searchKey.lowercased()] ?? -1) : -1
+        t.search = cfg.search == "key" ? (Keys.code(cfg.searchKey.lowercased()) ?? -1) : -1
         t.type = cfg.search == "type"
         t.sticky = cfg.sticky
         t.pass = Set(cfg.passthrough.map { $0.lowercased() })
@@ -523,6 +523,8 @@ final class Switcher: NSObject, ObservableObject {
                    let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
                     self?.mru.removeAll { $0 == app.processIdentifier }
                     self?.tabs[app.processIdentifier] = nil
+                    self?.tabsAt[app.processIdentifier] = nil
+                    self?.tabsLoading.remove(app.processIdentifier)
                 }
                 if name == NSWorkspace.didLaunchApplicationNotification,
                    let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
@@ -676,6 +678,7 @@ final class Switcher: NSObject, ObservableObject {
             let pid = pids[i]
             var mine: [WinRec] = []
             for w in (AX.attr(axApp(pid), kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+                AXUIElementSetMessagingTimeout(w, 0.15)
                 guard (AX.attr(w, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole as String, let id = AX.id(w) else { continue }
                 let c = info[id]
                 mine.append(WinRec(pid: pid, wid: id, title: AX.attr(w, kAXTitleAttribute) as? String ?? "", ax: w,
@@ -778,7 +781,7 @@ final class Switcher: NSObject, ObservableObject {
             for t in ts {
                 guard let w = ids[t.0] else { continue }
                 tabN[w, default: 0] += 1
-                if t.2 { memo[w] = "\(pid)\t\(t.4)" }
+                if t.2 { memo[w] = Thumbs.tabKey(pid, w, t.1, t.4) }
             }
         }
 
@@ -846,7 +849,7 @@ final class Switcher: NSObject, ObservableObject {
             it.tab = (t.0, t.1)
             it.depth = depth
             it.hidden = a.isHidden
-            it.memo = "\(a.processIdentifier)\t\(t.4)"
+            it.memo = Thumbs.tabKey(a.processIdentifier, wid, t.1, t.4)
             if t.2 { it.previewWindow = wid }
             return it
         }
@@ -903,14 +906,16 @@ final class Switcher: NSObject, ObservableObject {
     }
 
     static func appName(_ path: String) -> String {
-        FileManager.default.displayName(atPath: path).replacingOccurrences(of: ".app", with: "")
+        let name = FileManager.default.displayName(atPath: path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
     }
 
-    private static var resolved: [String: URL?] = [:]
+    private static var resolved: [String: URL] = [:]
+    /// Pinned apps by path or id; misses aren't cached, so an app installed later resolves. Main thread.
     static func resolve(_ s: String) -> URL? {
         if let r = resolved[s] { return r }
         let u = Host.appURL(s).flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
-        resolved[s] = u
+        if let u { resolved[s] = u }
         return u
     }
 
@@ -953,7 +958,7 @@ final class Switcher: NSObject, ObservableObject {
 
     private static func startsSearch(_ code: Int, _ flags: CGEventFlags, _ chars: String, _ cfg: TapCfg) -> Bool {
         if cfg.search >= 0 && code == cfg.search { return true }
-        let key = Keys.names[code] ?? ""
+        let key = Keys.name(code)
         return cfg.type && (cfg.code < 0 || code != cfg.code) && !["`", "\\"].contains(key) && printable(chars)
             && !flags.contains(.maskAlternate) && !(flags.contains(.maskShift) && actionKeys.contains(key))
     }
@@ -1128,7 +1133,8 @@ final class Switcher: NSObject, ObservableObject {
     }
 
     private func capture(_ ids: Set<CGWindowID>) {
-        Thumbs.capture(ids, width: cfg.previewStyle.captureWidth(thumbWidth * 2), style: cfg.previewStyle) { [weak self] ids in
+        let scale = (presentationScreen ?? targetScreen())?.backingScaleFactor ?? 2
+        Thumbs.capture(ids, width: cfg.previewStyle.captureWidth(thumbWidth * scale), style: cfg.previewStyle) { [weak self] ids in
             guard let self, self.active else { return }
             for it in self.items where !it.memo.isEmpty && ids.contains(it.previewID) { Thumbs.remember(it.memo, it.previewID) }
             if self.shown { self.view.previewArrived(ids) }
@@ -1233,7 +1239,7 @@ final class Switcher: NSObject, ObservableObject {
 
     private func key(_ code: Int, _ f: CGEventFlags, _ chars: String) {
         guard active else { return }
-        let k = Keys.names[code] ?? ""
+        let k = Keys.name(code)
         let shift = f.contains(.maskShift), alt = f.contains(.maskAlternate)
         if !searching && Self.startsSearch(code, f, chars, tcfg) {
             startSearch()
@@ -1241,6 +1247,12 @@ final class Switcher: NSObject, ObservableObject {
         }
         if code >= 0 && code == tcfg.code && !(searching && k.count == 1) {
             step(shift && !tcfg.mods.contains(.maskShift) ? -1 : 1)
+            return
+        }
+        if f.contains(.maskControl), k == "n" || k == "p" { step(k == "n" ? 1 : -1); return }
+        if f.contains(.maskCommand), k == "v", let s = NSPasteboard.general.string(forType: .string) {
+            let line = s.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            if !line.isEmpty { setQuery(query + line) }
             return
         }
         switch k {
@@ -1259,10 +1271,18 @@ final class Switcher: NSObject, ObservableObject {
             }
         case "pageup": step(-5)
         case "pagedown": step(5)
+        case "home": select(0)
+        case "end": select(items.count - 1)
         case "`" where !searching: sameApp(shift ? -1 : 1)
         case "\\" where !searching: deeper()
         case "delete":
-            if !query.isEmpty { setQuery(String(query.dropLast())) }
+            guard !query.isEmpty else { break }
+            if alt || f.contains(.maskCommand) {
+                var q = alt ? query : ""
+                while q.last == " " { q.removeLast() }
+                while let c = q.last, c != " " { q.removeLast() }
+                setQuery(q)
+            } else { setQuery(String(query.dropLast())) }
         default:
             let text = Self.printable(chars)
             if searching {
@@ -1281,7 +1301,7 @@ final class Switcher: NSObject, ObservableObject {
 
     func send(_ chord: String) -> Bool {
         let (mods, k) = Keys.split(chord)
-        let code = Keys.codes[k] ?? -1
+        let code = Keys.code(k) ?? -1
         let chars = k.count == 1 ? (mods.contains("shift") ? k.uppercased() : k) : k == "space" ? " " : ""
         key(code, Host.flags(mods), chars)
         return active
@@ -1319,25 +1339,28 @@ final class Switcher: NSObject, ObservableObject {
         let it = items[index]
         switch it.kind {
         case .app where it.count > 1: push(Level(pid: it.pid, crumb: it.name, from: it.key), direction)
-        case .app where it.count == 1, .window: tabsOf(it, app)
+        case .app where it.count == 1, .window: return tabsOf(it, app)
         default: return false
         }
         return true
     }
 
-    private func tabsOf(_ it: SwitchItem, _ app: NSRunningApplication) {
+    /// False when the window has nothing to open, so the key keeps its plain meaning.
+    private func tabsOf(_ it: SwitchItem, _ app: NSRunningApplication) -> Bool {
         let wid = it.kind == .window ? it.wid : it.previewWindow
-        guard wid != 0 else { return }
+        guard wid != 0 else { return false }
         let w = snap.first { $0.wid == wid }
         let title = w?.title ?? it.title
         let name = title.range(of: " - " + it.name).map { String(title[..<$0.lowerBound]) } ?? title
         let crumb = (drill?.crumb ?? it.name) + " › " + (name.isEmpty ? "Window" : name)
         guard Tabs.kind(it.bundle) != nil else {
-            nativeTabs(it, app, wid, ax: it.kind == .window ? it.ax : w?.ax, crumb)
-            return
+            guard let ax = it.kind == .window ? it.ax : w?.ax, AXIsProcessTrusted() else { return false }
+            nativeTabs(it, app, wid, ax: ax, crumb)
+            return true
         }
         if Date().timeIntervalSince(tabsAt[it.pid] ?? .distantPast) > 1.5 { fetchTabs(ask: true, only: app) }
         push(Level(pid: it.pid, wid: wid, tabs: true, crumb: crumb, from: it.key))
+        return true
     }
 
     private func push(_ level: Level, _ direction: Int = 1) {
@@ -1399,7 +1422,7 @@ final class Switcher: NSObject, ObservableObject {
                     row.tab = (Int(wid), i + 1)
                     row.nativeTab = group
                     row.hidden = it.hidden
-                    row.memo = "\(it.pid)\t\(wid)\t\(tab.title)"
+                    row.memo = Thumbs.tabKey(it.pid, wid, i + 1, tab.title)
                     if tab.selected { row.previewWindow = wid }
                     return row
                 }
@@ -1599,12 +1622,12 @@ final class Switcher: NSObject, ObservableObject {
         watchClicks()
         var choices = [("Switch To", "", "arrowshape.turn.up.forward")]
         if selected.kind == .app || selected.kind == .window {
-            choices.append((selected.hidden ? "Show App" : "Hide App", "h", "eye"))
+            choices.append(selected.hidden ? ("Show App", "h", "eye") : ("Hide App", "h", "eye.slash"))
             if selected.kind == .window {
-                choices.append((selected.minimized ? "Restore Window" : "Minimize Window", "m", "minus.square"))
-                choices.append(("Close Window", "w", "xmark.square"))
+                choices.append(selected.minimized ? ("Restore", "m", "macwindow") : ("Minimize", "m", "minus"))
+                choices.append(("Close Window", "w", "xmark"))
             }
-            choices.append(("Quit App", "q", "power"))
+            choices.append(("Quit App", "q", "xmark.circle"))
         }
         let key = selected.key
         let menuItems = choices.map { ["name": $0.0, "icon": "symbol:" + $0.2] }
@@ -1725,7 +1748,7 @@ final class Switcher: NSObject, ObservableObject {
                         self.touchWin(wid)
                         Host.emit("switcher.pick", it.dict)
                     } else {
-                        Toast.show("Couldn’t switch to that window")
+                        Toast.show("Couldn’t switch to that window", kind: "error")
                     }
                 }
             }
@@ -1743,7 +1766,7 @@ final class Switcher: NSObject, ObservableObject {
                 }
                 DispatchQueue.main.async {
                     if selected { self.touch(it.pid); Host.emit("switcher.pick", it.dict) }
-                    else { Toast.show("Couldn’t switch to that tab") }
+                    else { Toast.show("Couldn’t switch to that tab", kind: "error") }
                 }
             }
             return
@@ -1757,10 +1780,11 @@ final class Switcher: NSObject, ObservableObject {
     func describe(fresh: Bool, mode m: String?) -> [[String: Any]] {
         if active { return items.map(\.dict) }
         if !cfgLoaded { reload() }
-        if fresh || snap.isEmpty {
+        if fresh && Date().timeIntervalSince(snapshotAt) > 0.5 || snap.isEmpty {
             let pids = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map(\.processIdentifier)
             snap = Switcher.windows(pids)
             zorderSnapshot = Self.zorder()
+            snapshotAt = Date()
         }
         let saved = override
         override = (m, nil)
@@ -1947,7 +1971,7 @@ enum SwitchIcons {
         guard go else { return }
         queue.async {
             let src = NSWorkspace.shared.icon(forFile: path)
-            let px = 192
+            let px = 256
             var img = src
             if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                           isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
@@ -2009,6 +2033,9 @@ enum Thumbs {
 
     private static var idle = 0
 
+    /// A background tab's last capture, by app, window, position and title, so same-titled tabs don't share one.
+    static func tabKey(_ pid: pid_t, _ wid: CGWindowID, _ index: Int, _ title: String) -> String { "\(pid)\t\(wid)\t\(index)\t\(title)" }
+
     static func get(_ id: CGWindowID, memo: String, style: PreviewStyle) -> NSImage? {
         guard self.style == style else { return nil }
         return cache[id] ?? (memo.isEmpty ? nil : memos[memo])
@@ -2046,16 +2073,18 @@ enum Thumbs {
             return
         }
         busy = true
+        batch += 1
+        let run = batch
         idle += 1
         requested.formUnion(missing)
         let current = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if busy, generation == current { finish() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if generation == current { finish(run) } }
         let known = missing.compactMap { windows[$0] }
-        if known.count == missing.count { shoot(known, current, arrived) }
+        if known.count == missing.count { shoot(known, current, run, arrived) }
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { content, _ in
             DispatchQueue.main.async {
                 guard let content else {
-                    if known.count != missing.count { finish() }
+                    if known.count != missing.count { finish(run) }
                     return
                 }
                 windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { a, _ in a })
@@ -2066,16 +2095,16 @@ enum Thumbs {
                     requested.subtract(resized)
                     let next = pending
                     pending = { next?(); capture(resized, width: width, style: style, arrived: arrived) }
-                    if !busy { finish() }
+                    if !busy { drain() }
                     return
                 }
-                guard generation == current else { finish(); return }
-                shoot(missing.compactMap { windows[$0] }, current, arrived)
+                guard generation == current else { finish(run); return }
+                shoot(missing.compactMap { windows[$0] }, current, run, arrived)
             }
         }
     }
 
-    private static func shoot(_ wins: [SCWindow], _ current: Int, _ arrived: @escaping (Set<CGWindowID>) -> Void) {
+    private static func shoot(_ wins: [SCWindow], _ current: Int, _ run: Int, _ arrived: @escaping (Set<CGWindowID>) -> Void) {
         let (width, style) = (self.width, self.style)
         var ready = Set<CGWindowID>()
         var held = true
@@ -2116,7 +2145,7 @@ enum Thumbs {
         group.notify(queue: .main) {
             held = false
             flush()
-            finish()
+            finish(run)
         }
     }
 
@@ -2128,8 +2157,16 @@ enum Thumbs {
         return context.createCGImage(blurred, from: small.extent.integral)
     }
 
-    private static func finish() {
+    private static var batch = 0
+
+    /// Ends capture batch `run`; a late watchdog or callback for an older batch does nothing.
+    private static func finish(_ run: Int) {
+        guard busy, run == batch else { return }
         busy = false
+        drain()
+    }
+
+    private static func drain() {
         let next = pending
         pending = nil
         next?()
@@ -2263,13 +2300,16 @@ final class SwitcherView: NSView {
     private var armed = false
     private var lastMouse = NSPoint.zero
 
-    private let pad: CGFloat = 12
-    private var head: CGFloat { searching ? 50 : crumb.isEmpty ? 0 : 30 }
-    private var foot: CGFloat { hint == nil ? 0 : 34 }
+    /// Gap around the body: the launcher's list inset for rows, a grid gutter for tiles.
+    private var pad: CGFloat { kind == "list" ? Theme.current.listInset : UI.Space.m }
+    private static let crumbHeight: CGFloat = 36
+    private var head: CGFloat { searching ? HeaderMetrics(Theme.current).height : crumb.isEmpty ? 0 : Self.crumbHeight }
+    private var foot: CGFloat { hint == nil ? 0 : Theme.current.footerHeight }
     private var bodyRect: NSRect { NSRect(x: 0, y: head, width: bounds.width, height: bounds.height - head - foot) }
-    private var rowH: CGFloat { max(36, Theme.current.rowHeight + 8) }
+    private var rowH: CGFloat { Theme.current.rowHeight }
+    private var thumbH: CGFloat { (thumbW * 0.625).rounded() }
     private var cell: NSSize {
-        let height = kind == "previews" ? thumbW * 0.625 + 20 + (titles ? 22 : 0) : size + 22 + (titles ? 18 : 0)
+        let height = kind == "previews" ? thumbH + UI.Space.m * 2 + (titles ? 20 : 0) : size + UI.Space.m * 2 + (titles ? 18 : 0)
         return NSSize(width: cellWidth(layout: kind, size: size, thumb: thumbW), height: height)
     }
 
@@ -2277,9 +2317,24 @@ final class SwitcherView: NSView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityLabel() -> String? { crumb.isEmpty ? "App switcher" : crumb }
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
+    }
+
     override func accessibilityChildren() -> [Any]? {
         let clip = bodyRect
-        return items.indices.compactMap { i -> SwitchAXItem? in
+        var back: [SwitchAXItem] = []
+        if !searching, !crumb.isEmpty {
+            let e = SwitchAXItem()
+            e.setAccessibilityRole(.button)
+            e.setAccessibilityLabel("Back from " + crumb)
+            if let window { e.setAccessibilityFrame(window.convertToScreen(convert(crumbRect, to: nil))) }
+            e.setAccessibilityParent(self)
+            e.pick = { [weak self] in self?.onBack?(); return self != nil }
+            back.append(e)
+        }
+        return back + items.indices.compactMap { i -> SwitchAXItem? in
             guard rects.indices.contains(i) else { return nil }
             let rect = frame(i).intersection(clip)
             guard !rect.isEmpty else { return nil }
@@ -2317,11 +2372,11 @@ final class SwitcherView: NSView {
     }
 
     func fitsSingleRow(_ count: Int, layout: String, size: CGFloat, thumb: CGFloat, width: CGFloat) -> Bool {
-        CGFloat(count) * cellWidth(layout: layout, size: size, thumb: thumb) + pad * 2 <= width
+        CGFloat(count) * cellWidth(layout: layout, size: size, thumb: thumb) + UI.Space.m * 2 <= width
     }
 
     private func cellWidth(layout: String, size: CGFloat, thumb: CGFloat) -> CGFloat {
-        layout == "previews" ? thumb + 20 : size + 22
+        (layout == "previews" ? thumb : size) + UI.Space.m * 2
     }
 
     func measure() -> NSSize {
@@ -2329,9 +2384,9 @@ final class SwitcherView: NSView {
         let n = items.count
         var w: CGFloat, body: CGFloat
         if kind == "list" {
-            w = min(560, limit.width)
-            let rows = max(1, min(n, Int((limit.height - head - foot - pad * 2) / rowH), 12))
-            for i in 0..<n { rects.append(NSRect(x: pad, y: CGFloat(i) * rowH, width: w - pad * 2, height: rowH)) }
+            w = min(Theme.current.width, limit.width)
+            let rows = max(1, min(n, Int((limit.height - head - foot - pad * 2) / rowH), max(Theme.current.maxRows, 12)))
+            for i in 0..<n { rects.append(NSRect(x: 0, y: CGFloat(i) * rowH, width: w, height: rowH)) }
             body = CGFloat(rows) * rowH
             columns = 1
         } else {
@@ -2345,11 +2400,14 @@ final class SwitcherView: NSView {
             }
             body = CGFloat(vis) * c.height
         }
-        if n == 0 { body = 44 }
+        if n == 0 { body = max(44, rowH) }
         if searching || hint != nil || !crumb.isEmpty {
-            let path = (crumb as NSString).size(withAttributes: [.font: Theme.current.font(12, .semibold)]).width + 50
-            let want = max(w, min(searching ? 560 : hint != nil ? max(420, path) : path, 560, limit.width))
-            if kind != "list" { rects = rects.map { $0.offsetBy(dx: (want - w) / 2, dy: 0) } }
+            let t = Theme.current
+            let path = (crumb as NSString).size(withAttributes: [.font: t.font(UI.Size.footnote, .medium)]).width + t.padding * 2 + 40
+            let cap = min(t.width, limit.width)
+            let want = max(w, min(searching ? cap : hint != nil ? max(420, path) : path, cap))
+            if kind != "list" { rects = rects.map { $0.offsetBy(dx: ((want - w) / 2).rounded(), dy: 0) } }
+            if kind == "list" { rects = rects.map { NSRect(x: 0, y: $0.minY, width: ceil(want), height: $0.height) } }
             w = want
         }
         viewport = body
@@ -2410,72 +2468,82 @@ final class SwitcherView: NSView {
     private var accentSel: Bool { Theme.current.selection == "accent" }
 
     private func text(_ s: String, _ r: NSRect, _ font: NSFont, _ color: NSColor, center: Bool = false) {
-        let para = NSMutableParagraphStyle()
-        para.alignment = center ? .center : .left
-        para.lineBreakMode = .byTruncatingTail
-        NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para])
-            .draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        UI.text(s, in: r, font: font, color: color, align: center ? .center : .left)
     }
 
-    private func badge(_ s: String, at p: NSPoint, right: Bool = false) {
-        guard !s.isEmpty else { return }
-        let font = Theme.current.font(11, .semibold)
-        let w = max(18, (s as NSString).size(withAttributes: [.font: font]).width + 10)
-        let r = NSRect(x: right ? p.x - w : p.x - w / 2, y: p.y, width: w, height: 18)
-        NSColor.systemRed.setFill()
-        NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9).fill()
-        text(s, r.insetBy(dx: 0, dy: 2), font, .white, center: true)
+    /// The Dock's badge, red as macOS draws it.
+    @discardableResult
+    private func badge(_ s: String, at p: NSPoint, right: Bool = false) -> NSRect {
+        guard !s.isEmpty else { return NSRect(origin: p, size: .zero) }
+        let t = Theme.current, fill = t.color("error")
+        return UI.chip(s, at: p, height: 18, font: t.font(UI.Size.caption, .semibold), fill: fill, ink: Theme.accentPair(fill).1,
+                       anchor: right ? .right : .center)
     }
 
     /// A quiet count on items that drill: an app's windows, a window's tabs.
     private func chip(_ it: SwitchItem, at p: NSPoint, right: Bool) {
         guard it.count > 1, it.kind == .app || it.kind == .window else { return }
-        let t = Theme.current, font = t.font(10, .semibold), s = "\(it.count)"
-        let w = max(16, (s as NSString).size(withAttributes: [.font: font]).width + 8)
-        let r = NSRect(x: right ? p.x - w : p.x, y: p.y, width: w, height: 16)
-        t.color("bg").withAlphaComponent(0.9).setFill()
-        NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
-        text(s, r.insetBy(dx: 0, dy: 1.5), font, t.dim, center: true)
+        let t = Theme.current
+        UI.chip("\(it.count)", at: p, height: 16, font: t.font(10, .semibold), fill: t.color("bg").withAlphaComponent(0.9), ink: t.dim,
+                stroke: t.hair, anchor: right ? .right : .left)
     }
 
     private func highlight(_ r: NSRect) {
-        Theme.current.paintSelection(r, dark: effectiveAppearance.isDark)
+        Theme.current.paintSelection(snap(r), dark: effectiveAppearance.isDark)
+    }
+
+    /// Title ink: the accent's ink on an accent selection, dimmed for hidden and minimised items.
+    private func ink(_ it: SwitchItem, _ sel: Bool) -> (NSColor, NSColor) {
+        let t = Theme.current, (primary, secondary) = UI.ink(t, selected: sel)
+        return (it.dim && !(sel && accentSel) ? t.dim : primary, secondary)
+    }
+
+    private func drawSearch(_ t: Theme) {
+        let m = HeaderMetrics(t)
+        var x = m.pad
+        if !t.searchIcon.isEmpty, let g = Icons.cached(t.searchIcon, size: m.icon) {
+            Icons.draw(g, in: NSRect(x: x, y: ((head - m.icon) / 2).rounded(), width: m.icon, height: m.icon), tint: g.isTemplate ? t.dim : nil, alpha: 1)
+            x += m.icon + m.gap
+        }
+        let lh = UI.lineHeight(m.query)
+        let tr = NSRect(x: x, y: ((head - lh) / 2).rounded(), width: max(0, bounds.width - x - m.pad), height: lh)
+        text(query.isEmpty ? "Search Windows and Apps" : query, tr, m.query, query.isEmpty ? t.dim : t.text)
+        let w = query.isEmpty ? 0 : ceil((query as NSString).size(withAttributes: [.font: m.query]).width)
+        t.accent.setFill()
+        snap(NSRect(x: min(tr.maxX - 2, tr.minX + w + 1), y: tr.minY + 2, width: 2, height: lh - 4)).fill()
+        UI.hairline(NSRect(x: 0, y: head - 1, width: bounds.width, height: 0), in: self)
+    }
+
+    /// The level's path in a capsule, as the launcher shows a view's crumb; clicking it goes back.
+    private var crumbRect: NSRect {
+        let t = Theme.current, h: CGFloat = 24
+        let w = ceil((crumb as NSString).size(withAttributes: [.font: t.font(UI.Size.footnote, .medium)]).width) + 40
+        return NSRect(x: t.padding, y: ((head - h) / 2).rounded(), width: min(w, bounds.width - t.padding * 2), height: h)
+    }
+
+    private func drawCrumb(_ t: Theme) {
+        let r = crumbRect
+        t.color("fill").setFill()
+        NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2).fill()
+        if let g = UI.symbol("chevron.left", "Back", size: 10, weight: .semibold) {
+            Icons.draw(g, in: NSRect(x: r.minX + 8, y: r.minY, width: 12, height: r.height), tint: t.dim, alpha: 1)
+        }
+        UI.text(crumb, centeredIn: NSRect(x: r.minX + 24, y: r.minY, width: r.width - 35, height: r.height),
+                font: t.font(UI.Size.footnote, .medium), color: t.dim)
     }
 
     override func draw(_ dirty: NSRect) {
         let t = Theme.current
-        if searching, dirty.minY <= head {
-            let r = NSRect(x: pad + 6, y: 12, width: bounds.width - pad * 2 - 12, height: 24)
-            if let g = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 14, weight: .medium)) {
-                Icons.draw(g, in: NSRect(x: r.minX, y: r.minY + 3, width: 17, height: 17), tint: t.dim, alpha: 1)
-            }
-            let font = t.font(16, .regular)
-            let tr = NSRect(x: r.minX + 26, y: r.minY + 2, width: r.width - 26, height: 22)
-            if query.isEmpty {
-                text("Search windows and apps", tr, font, t.faint)
-            } else {
-                text(query, tr, font, t.text)
-            }
-            let w = query.isEmpty ? 0 : (query as NSString).size(withAttributes: [.font: font]).width
-            t.accent.setFill()
-            NSRect(x: min(tr.maxX, tr.minX + w + 1), y: tr.minY + 1, width: 2, height: 19).fill()
-            t.line.setFill()
-            NSRect(x: pad, y: head - 1, width: bounds.width - 2 * pad, height: 1).fill(using: .sourceOver)
-        } else if !searching, !crumb.isEmpty, dirty.minY <= head {
-            if let g = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold)) {
-                Icons.draw(g, in: NSRect(x: pad + 6, y: 13, width: 10, height: 12), tint: t.faint, alpha: 1)
-            }
-            text(crumb, NSRect(x: pad + 22, y: 11, width: bounds.width - pad * 2 - 28, height: 16), t.font(12, .semibold), t.dim)
+        if dirty.minY <= head {
+            if searching { drawSearch(t) } else if !crumb.isEmpty { drawCrumb(t) }
         }
         let clip = bodyRect.intersection(dirty)
         if !clip.isEmpty {
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(rect: clip).addClip()
             if items.isEmpty {
-                text(searching ? "No matches" : empty, NSRect(x: pad, y: head + pad + 12, width: bounds.width - pad * 2, height: 20),
-                     t.font(13, .medium), t.dim, center: true)
+                UI.text(searching ? "No Matches" : empty, centeredIn: NSRect(x: pad, y: head + pad, width: bounds.width - pad * 2, height: viewport),
+                        font: t.font(UI.Size.body, .medium), color: t.dim, align: .center)
             }
             for i in items.indices {
                 let r = frame(i)
@@ -2489,126 +2557,123 @@ final class SwitcherView: NSView {
             NSGraphicsContext.restoreGraphicsState()
         }
         if let hint, dirty.maxY >= bounds.height - foot {
-            let y = bounds.height - foot
-            t.line.setFill()
-            NSRect(x: 0, y: y, width: bounds.width, height: 1).fill(using: .sourceOver)
-            let font = t.font(12, .regular)
-            text(hint, NSRect(x: pad + 6, y: y + 9, width: bounds.width - 150, height: 16), font, t.dim)
-            text("Allow…", NSRect(x: bounds.width - pad - 90, y: y + 9, width: 84, height: 16), t.font(12, .semibold), t.accent)
+            let f = NSRect(x: t.padding, y: bounds.height - foot, width: bounds.width - t.padding * 2, height: foot)
+            UI.hairline(NSRect(x: 0, y: f.minY, width: bounds.width, height: 0), in: self)
+            UI.text(hint, centeredIn: NSRect(x: f.minX, y: f.minY, width: f.width - 80, height: foot), font: t.font(UI.Size.footnote), color: t.dim)
+            UI.text("Allow…", centeredIn: f, font: t.font(UI.Size.footnote, .semibold), color: t.accent, align: .right)
         }
     }
 
     private func drawIcon(_ it: SwitchItem, _ r: NSRect) {
-        let img = icon?(it, r.width) ?? NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)
-        img?.draw(in: r, from: .zero, operation: .sourceOver, fraction: it.dim ? 0.5 : 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+        let r = snap(r)
+        if let img = icon?(it, r.width) {
+            img.draw(in: r, from: .zero, operation: .sourceOver, fraction: it.dim ? 0.5 : 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+        } else if let g = UI.symbol("app.dashed", nil, size: (r.width * 0.7).rounded(), weight: .light) {
+            Icons.draw(g, in: r, tint: Theme.current.dim, alpha: it.dim ? 0.5 : 1)
+        }
     }
 
     private func drawCell(_ i: Int, _ r: NSRect) {
-        let it = items[i]
+        let it = items[i], t = Theme.current
         let sel = i == selected
-        if sel { highlight(r.insetBy(dx: 3, dy: 3)) }
-        let ir = NSRect(x: r.midX - size / 2, y: r.minY + 11, width: size, height: size)
+        if sel { highlight(r.insetBy(dx: UI.Space.xs, dy: UI.Space.xs)) }
+        let ir = snap(NSRect(x: r.midX - size / 2, y: r.minY + UI.Space.m, width: size, height: size))
         drawIcon(it, ir)
-        if it.kind == .window || it.kind == .tab, let g = NSImage(systemSymbolName: it.kind == .tab ? "square.on.square" : "macwindow", accessibilityDescription: nil) {
-            let s: CGFloat = max(16, size * 0.26)
+        if it.kind == .window || it.kind == .tab,
+           let g = UI.symbol(it.kind == .tab ? "square.on.square" : "macwindow", nil, size: (max(16, size * 0.26) * 0.55).rounded(), weight: .semibold) {
+            let s = max(16, (size * 0.26).rounded())
             let br = NSRect(x: ir.maxX - s + 2, y: ir.maxY - s + 2, width: s, height: s)
-            Theme.current.color("bg").withAlphaComponent(0.9).setFill()
-            NSBezierPath(roundedRect: br, xRadius: s * 0.28, yRadius: s * 0.28).fill()
-            Icons.draw(g, in: br.insetBy(dx: s * 0.18, dy: s * 0.18), tint: Theme.current.dim, alpha: 1)
+            t.color("bg").withAlphaComponent(0.9).setFill()
+            NSBezierPath(roundedRect: br, xRadius: (s * 0.28).rounded(), yRadius: (s * 0.28).rounded()).fill()
+            Icons.draw(g, in: br, tint: t.dim, alpha: 1)
         }
         chip(it, at: NSPoint(x: it.kind == .app ? ir.maxX + 2 : ir.minX - 2, y: ir.maxY - 14), right: it.kind == .app)
         badge(it.badge, at: NSPoint(x: ir.maxX - 4, y: ir.minY - 4))
         if it.pinned { pinDot(NSPoint(x: ir.minX + 4, y: ir.minY + 2), selected: sel) }
         if titles {
-            let color: NSColor = sel && accentSel ? Theme.current.onAccent : (it.dim ? Theme.current.dim : Theme.current.text)
-            text(it.title(for: previewStyle), NSRect(x: r.minX + 6, y: ir.maxY + 6, width: r.width - 12, height: 16), Theme.current.font(11, sel ? .semibold : .medium), color, center: true)
+            text(it.title(for: previewStyle), NSRect(x: r.minX + UI.Space.xs, y: ir.maxY + 6, width: r.width - UI.Space.s, height: 16),
+                 t.font(UI.Size.caption, sel ? .semibold : .medium), ink(it, sel).0, center: true)
         }
     }
 
     private func pinDot(_ p: NSPoint, selected: Bool) {
         let t = Theme.current
         (selected && accentSel ? t.onAccent : t.accent).setFill()
-        NSBezierPath(ovalIn: NSRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)).fill()
+        NSBezierPath(ovalIn: snap(NSRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6))).fill()
     }
 
     private func drawPreview(_ i: Int, _ r: NSRect) {
-        let it = items[i]
+        let it = items[i], t = Theme.current
         let sel = i == selected
-        if sel { highlight(r.insetBy(dx: 3, dy: 3)) }
-        let box = NSRect(x: r.minX + 10, y: r.minY + 10, width: thumbW, height: thumbW * 0.625)
+        if sel { highlight(r.insetBy(dx: UI.Space.xs, dy: UI.Space.xs)) }
+        let box = snap(NSRect(x: r.minX + UI.Space.m, y: r.minY + UI.Space.m, width: thumbW, height: thumbH))
         let img = previewStyle == .glass ? nil : thumb?(it, previewStyle)
         let glass = img == nil || previewStyle == .blurred
-        let tile = NSBezierPath(roundedRect: box, xRadius: 10, yRadius: 10)
+        let tile = NSBezierPath(roundedRect: box.insetBy(dx: px / 2, dy: px / 2), xRadius: UI.Radius.tile, yRadius: UI.Radius.tile)
         if glass {
-            let bg: NSColor = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? .controlBackgroundColor : Theme.current.text.withAlphaComponent(0.06)
-            bg.setFill()
+            t.color("surface").setFill()
             tile.fill()
         }
         if let img {
             let iw = img.size.width, ih = img.size.height
             let s = min(box.width / iw, box.height / ih)
-            let tr = NSRect(x: box.midX - iw * s / 2, y: box.midY - ih * s / 2, width: iw * s, height: ih * s)
+            let tr = snap(NSRect(x: box.midX - iw * s / 2, y: box.midY - ih * s / 2, width: iw * s, height: ih * s))
             NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(roundedRect: tr, xRadius: 8, yRadius: 8).addClip()
+            NSBezierPath(roundedRect: tr, xRadius: UI.Radius.control, yRadius: UI.Radius.control).addClip()
             img.draw(in: tr, from: .zero, operation: .sourceOver, fraction: glass ? (it.dim ? 0.25 : 0.5) : (it.dim ? 0.55 : 1),
                      respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
             NSGraphicsContext.restoreGraphicsState()
             if !glass {
-                let s: CGFloat = 30
+                let s: CGFloat = 32
                 drawIcon(it, NSRect(x: tr.minX + 6, y: tr.maxY - s - 6, width: s, height: s))
             }
         }
         if glass {
-            Theme.current.line.setStroke()
+            t.line.setStroke()
+            tile.lineWidth = px
             tile.stroke()
-            let s = min(box.height * 0.6, size)
+            let s = min((box.height * 0.6).rounded(), size)
             drawIcon(it, NSRect(x: box.midX - s / 2, y: box.midY - s / 2, width: s, height: s))
         }
         chip(it, at: NSPoint(x: box.maxX - 6, y: box.maxY - 22), right: true)
         badge(it.badge, at: NSPoint(x: box.maxX - 2, y: box.minY - 4), right: true)
         if it.pinned { pinDot(NSPoint(x: box.minX + 6, y: box.minY + 6), selected: sel) }
         if titles {
-            let color: NSColor = sel && accentSel ? Theme.current.onAccent : (it.dim ? Theme.current.dim : Theme.current.text)
-            text(it.title(for: previewStyle), NSRect(x: r.minX + 10, y: box.maxY + 6, width: thumbW, height: 16), Theme.current.font(12, sel ? .semibold : .medium), color, center: true)
+            text(it.title(for: previewStyle), NSRect(x: box.minX, y: box.maxY + UI.Space.xs, width: thumbW, height: 16),
+                 t.font(UI.Size.footnote, sel ? .semibold : .medium), ink(it, sel).0, center: true)
         }
     }
 
+    /// The launcher's row: icon, title with the subtitle inline, number and badge at the trailing edge.
     private func drawRow(_ i: Int, _ r: NSRect) {
-        let it = items[i]
+        let it = items[i], t = Theme.current, m = RowMetrics(t)
         let sel = i == selected
-        if sel { highlight(r.insetBy(dx: 0, dy: 2)) }
-        let x = r.minX + 10 + CGFloat(it.depth) * 22
-        let s: CGFloat = it.depth > 0 ? 22 : 28
+        if sel { highlight(LauncherLayout.selectionFrame(in: r, width: r.width)) }
+        let (fg, secondary) = ink(it, sel)
+        let icon = t.iconSize
+        let x = r.minX + m.pad + CGFloat(it.depth) * (icon + m.gap)
+        let s = it.depth > 0 ? (icon * 0.8).rounded() : icon
         drawIcon(it, NSRect(x: x, y: r.midY - s / 2, width: s, height: s))
-        let ink = Theme.current.onAccent
-        let t = Theme.current
-        let fg: NSColor = sel && accentSel ? ink : (it.dim ? t.dim : t.text)
-        let dimc: NSColor = sel && accentSel ? ink.withAlphaComponent(ink.alphaComponent * 0.75) : t.dim
-        var right = r.maxX - 10
+        if it.pinned { pinDot(NSPoint(x: x - 7, y: r.midY), selected: sel) }
+        var right = r.maxX - m.pad
         if !it.badge.isEmpty {
-            badge(it.badge, at: NSPoint(x: right, y: r.midY - 9), right: true)
-            right -= 44
+            right = badge(it.badge, at: NSPoint(x: right, y: (r.midY - 9).rounded()), right: true).minX - m.gap
         }
         if i < 9 && !searching {
-            text("\(i + 1)", NSRect(x: right - 18, y: r.midY - 8, width: 18, height: 16), Theme.current.font(11, .medium),
-                 sel && accentSel ? dimc : t.faint, center: true)
-            right -= 24
+            let n = "\(i + 1)", w = ceil((n as NSString).size(withAttributes: [.font: m.hint]).width)
+            UI.text(n, centeredIn: NSRect(x: right - w, y: r.minY, width: w, height: r.height), font: m.hint, color: secondary)
+            right -= w + m.gap
         }
-        let tx = x + s + 10
-        let title = it.title(for: previewStyle)
-        let sub = it.subtitle(for: previewStyle)
-        let tw = right - tx
-        let titleFont = t.font(max(11, t.fontSize - 2), .medium), subFont = t.font(max(9, t.subtitleSize - 2))
-        let th = ceil(titleFont.ascender - titleFont.descender + titleFont.leading) + 1
-        let sh = ceil(subFont.ascender - subFont.descender + subFont.leading) + 1
-        if sub.isEmpty || !titles {
-            text(title, NSRect(x: tx, y: (r.midY - th / 2).rounded(), width: tw, height: th), titleFont, fg)
-        } else {
-            let top = (r.midY - (th + sh) / 2).rounded()
-            text(title, NSRect(x: tx, y: top, width: tw, height: th), titleFont, fg)
-            text(sub, NSRect(x: tx, y: top + th, width: tw, height: sh), subFont, dimc)
-        }
-        if it.pinned { pinDot(NSPoint(x: r.minX + 5, y: r.midY), selected: sel) }
+        let tx = x + s + m.gap
+        let line = NSMutableAttributedString(string: it.title(for: previewStyle), attributes: [.font: m.title, .foregroundColor: fg])
+        let sub = titles ? it.subtitle(for: previewStyle) : ""
+        if !sub.isEmpty { line.append(NSAttributedString(string: "  " + sub, attributes: [.font: m.subtitle, .foregroundColor: secondary])) }
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        line.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: line.length))
+        let th = ceil(line.size().height)
+        line.draw(with: NSRect(x: tx, y: (r.midY - th / 2).rounded(), width: max(0, right - tx), height: th),
+                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
     private func hit(_ e: NSEvent) -> Int? {

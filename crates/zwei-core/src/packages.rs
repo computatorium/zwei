@@ -5,18 +5,35 @@ use serde_json::{json, Map, Value as JV};
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const GIT_DEADLINE: Duration = Duration::from_secs(300);
 
 fn lock_path(p: &Paths) -> PathBuf {
     p.data.join("packages.lock.json")
 }
 
-fn read_lock(p: &Paths) -> Map<String, JV> {
-    fs::read(lock_path(p))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<JV>(&b).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+/// The lock file. A damaged one is copied aside and refused, never rewritten.
+fn read_lock(p: &Paths) -> Result<Map<String, JV>, String> {
+    let path = lock_path(p);
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    match serde_json::from_slice::<JV>(&bytes) {
+        Ok(JV::Object(m)) => Ok(m),
+        _ => {
+            let bad = path.with_extension("json.bad");
+            let _ = fs::copy(&path, &bad);
+            Err(format!(
+                "{} is damaged (copy saved as {}). Fix or delete it, then try again.",
+                path.display(),
+                bad.display()
+            ))
+        }
+    }
 }
 
 fn write_lock(p: &Paths, lock: &Map<String, JV>) -> Result<(), String> {
@@ -26,15 +43,25 @@ fn write_lock(p: &Paths, lock: &Map<String, JV>) -> Result<(), String> {
 }
 
 fn lock_packages(p: &Paths) -> Result<File, String> {
+    lock_dir(p, true)
+}
+
+/// `wait: false` fails at once instead of blocking behind an install.
+fn lock_dir(p: &Paths, wait: bool) -> Result<File, String> {
     fs::create_dir_all(&p.plugins).map_err(|e| format!("{}: {e}", p.plugins.display()))?;
     let dir = File::open(&p.plugins).map_err(|e| format!("{}: {e}", p.plugins.display()))?;
+    let op = if wait {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_EX | libc::LOCK_NB
+    };
     // SAFETY: dir owns the descriptor and holds the lock until it drops.
-    if unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(format!(
-            "Cannot lock {}: {}",
-            p.plugins.display(),
-            std::io::Error::last_os_error()
-        ));
+    if unsafe { libc::flock(dir.as_raw_fd(), op) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::WouldBlock {
+            return Err("Packages are being installed or updated. Try again in a moment.".into());
+        }
+        return Err(format!("Cannot lock {}: {}", p.plugins.display(), e));
     }
     Ok(dir)
 }
@@ -59,11 +86,26 @@ fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }
-    let out = c
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        c.env(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=15",
+        );
+    }
+    let child = c
+        .args([
+            "-c",
+            "http.lowSpeedLimit=1000",
+            "-c",
+            "http.lowSpeedTime=30",
+        ])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ALLOW_PROTOCOL", "https:ssh:git:file")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 install.into()
@@ -71,6 +113,19 @@ fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
                 format!("could not run git: {e}")
             }
         })?;
+    let pid = child.id() as libc::pid_t;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let out = match rx.recv_timeout(GIT_DEADLINE) {
+        Ok(out) => out.map_err(|e| format!("could not run git: {e}"))?,
+        Err(_) => {
+            // SAFETY: signals the git child we spawned; the waiting thread still reaps it.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            return Err("git took longer than 5 minutes and was stopped".into());
+        }
+    };
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
     }
@@ -175,14 +230,14 @@ pub fn remember_disabled(p: &Paths, name: &str, spec: &JV) -> Result<(), String>
     let Some(spec) = spec.as_object() else {
         return Ok(());
     };
-    let _guard = lock_packages(p)?;
+    let _guard = lock_dir(p, false)?;
     let path = metadata_path(p, name);
     let data = serde_json::to_vec(&metadata(spec)).map_err(|e| e.to_string())?;
     crate::writer::atomic(&path, &data).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn list(p: &Paths) -> JV {
-    let lock = read_lock(p);
+    let lock = read_lock(p).unwrap_or_default();
     let mut dirs: Vec<PathBuf> = fs::read_dir(&p.plugins)
         .map(|rd| rd.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
@@ -226,8 +281,7 @@ pub fn install(p: &Paths, source: &str) -> Result<JV, String> {
     }
     p.ensure();
     let local = crate::paths::expand(source);
-    let explicit_local = source.starts_with(['/', '.', '~']);
-    let is_local = explicit_local || local.join("init.lua").is_file();
+    let is_local = source.starts_with(['/', '.', '~']);
     let abs = if is_local {
         local
             .canonicalize()
@@ -242,6 +296,7 @@ pub fn install(p: &Paths, source: &str) -> Result<JV, String> {
     });
     installable(&name)?;
     let _guard = lock_packages(p)?;
+    let mut lock = read_lock(p)?;
     let dest = p.plugins.join(&name);
     if fs::symlink_metadata(&dest).is_ok() {
         return Err(format!("`{name}` is already installed"));
@@ -278,7 +333,6 @@ pub fn install(p: &Paths, source: &str) -> Result<JV, String> {
             json!(git(Some(&dest), &["rev-parse", "--short", "HEAD"]).unwrap_or_default()),
         );
     }
-    let mut lock = read_lock(p);
     lock.insert(name.clone(), JV::Object(entry.clone()));
     if let Err(e) = write_lock(p, &lock) {
         discard(&dest, is_local)?;
@@ -305,7 +359,7 @@ pub fn remove(p: &Paths, name: &str) -> Result<JV, String> {
     if !linked && !meta.is_dir() {
         return Err(format!("`{name}` is not an installed package"));
     }
-    let mut lock = read_lock(p);
+    let mut lock = read_lock(p)?;
     if let Some(entry) = lock.remove(name) {
         write_lock(p, &lock)?;
         if let Err(e) = discard(&dest, linked) {
@@ -321,7 +375,7 @@ pub fn remove(p: &Paths, name: &str) -> Result<JV, String> {
 
 pub fn update(p: &Paths, only: Option<&str>) -> Result<JV, String> {
     let _guard = lock_packages(p)?;
-    let mut lock = read_lock(p);
+    let mut lock = read_lock(p)?;
     let names: Vec<String> = match only {
         Some(n) => {
             valid(n)?;

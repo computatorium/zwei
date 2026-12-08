@@ -71,18 +71,7 @@ extension Host {
             return nil
         }
         on("text.measure") { a in
-            var font: NSFont
-            switch a.str("style") {
-            case "title": font = .systemFont(ofSize: 20, weight: .semibold)
-            case "headline": font = .systemFont(ofSize: 14, weight: .semibold)
-            case "caption": font = .systemFont(ofSize: 11)
-            case "mono": font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-            default:
-                let w: [String: NSFont.Weight] = ["medium": .medium, "semibold": .semibold, "bold": .bold, "light": .light, "heavy": .heavy]
-                font = .systemFont(ofSize: CGFloat(a.num("size", 13)), weight: w[a.str("weight")] ?? .regular)
-                if a.str("design") == "rounded", let d = font.fontDescriptor.withDesign(.rounded) { font = NSFont(descriptor: d, size: font.pointSize) ?? font }
-                if a.str("design") == "mono" { font = .monospacedSystemFont(ofSize: font.pointSize, weight: w[a.str("weight")] ?? .regular) }
-            }
+            let font = UI.textStyle(a.str("style"), size: CGFloat(a.num("size", 0)), weight: a.str("weight"), design: a.str("design")).font
             let s = NSAttributedString(string: a.str("text"), attributes: [.font: font])
             let w = a.num("w", 0)
             let r = s.boundingRect(with: CGSize(width: w > 0 ? w : 10_000, height: 10_000), options: [.usesLineFragmentOrigin, .usesFontLeading])
@@ -358,7 +347,7 @@ extension Host {
 
     static func tap(_ chord: String) -> Bool {
         let (mods, key) = Keys.split(chord)
-        guard let code = Keys.codes[key] else { return false }
+        guard let code = Keys.code(key) else { return false }
         post(code, flags(mods))
         return true
     }
@@ -431,7 +420,7 @@ extension Host {
         on("clip.count") { _ in NSPasteboard.general.changeCount }
         on("clip.paste") { a in
             if a["text"] != nil || a["files"] != nil { _ = setClip(a) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { post(Keys.codes["v"]!, .maskCommand) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { post(Keys.code("v") ?? 9, .maskCommand) }
             return true
         }
         on("notify") { a in
@@ -440,7 +429,7 @@ extension Host {
             return a.str("id")
         }
         on("notify.clear") { a in
-            let c = UNUserNotificationCenter.current()
+            guard let c = Notifier.center else { return nil }
             if let id = a["id"] as? String { c.removeDeliveredNotifications(withIdentifiers: [id]) } else { c.removeAllDeliveredNotifications() }
             return nil
         }
@@ -490,7 +479,8 @@ extension Host {
                 AppPermissions.requestAccessibility()
                 return nil
             } else if name == "screen" {
-                AppPermissions.openScreenRecordingSettings()
+                if CGPreflightScreenCaptureAccess() { return nil }
+                AppPermissions.requestScreenRecording()
                 return nil
             } else if name == "notifications" {
                 Notifier.request()
@@ -603,8 +593,11 @@ enum AX {
         return (v as! AXValue)
     }
 
-    static func windows(of pid: pid_t) -> [AXUIElement] {
-        (attr(app(pid), kAXWindowsAttribute) as? [AXUIElement]) ?? []
+    /// An app's windows, each bounded by the app's timeout so a hung app can't stall the caller.
+    static func windows(of pid: pid_t, timeout: Float = 0.3) -> [AXUIElement] {
+        let ws = (attr(app(pid, timeout: timeout), kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        ws.forEach { AXUIElementSetMessagingTimeout($0, timeout) }
+        return ws
     }
 
     static func describe(_ w: AXUIElement, _ app: NSRunningApplication) -> [String: Any] {
@@ -646,6 +639,7 @@ enum AX {
     static func frontWindow() -> [String: Any]? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let w = element(attr(self.app(app.processIdentifier), kAXFocusedWindowAttribute)) else { return nil }
+        AXUIElementSetMessagingTimeout(w, 0.3)
         return describe(w, app)
     }
 
@@ -817,6 +811,7 @@ enum MenuCache {
                     os_unfair_lock_lock(&lock)
                     entries[app.processIdentifier] = nil
                     os_unfair_lock_unlock(&lock)
+                    if n == NSWorkspace.didActivateApplicationNotification, app.processIdentifier != getpid() { warm(app.processIdentifier) }
                 })
             }
         }
@@ -826,21 +821,7 @@ enum MenuCache {
             return e.items
         }
         let stale = entries[pid]?.items
-        let sem: DispatchSemaphore
-        if let s = pending[pid] {
-            sem = s
-        } else {
-            sem = DispatchSemaphore(value: 0)
-            pending[pid] = sem
-            queue.async {
-                let items = AX.menuItems(pid: pid)
-                os_unfair_lock_lock(&lock)
-                entries[pid] = (Date(), items)
-                pending[pid] = nil
-                os_unfair_lock_unlock(&lock)
-                sem.signal()
-            }
-        }
+        let sem = start(pid)
         os_unfair_lock_unlock(&lock)
         if let stale { return stale }
         if sem.wait(timeout: .now() + 1.5) == .success { sem.signal() }
@@ -848,22 +829,56 @@ enum MenuCache {
         defer { os_unfair_lock_unlock(&lock) }
         return entries[pid]?.items ?? []
     }
+
+    /// Walks an app's menus ahead of use when it becomes active, so the launcher rarely waits.
+    private static func warm(_ pid: pid_t) {
+        os_unfair_lock_lock(&lock)
+        _ = start(pid)
+        os_unfair_lock_unlock(&lock)
+    }
+
+    /// Call with `lock` held.
+    private static func start(_ pid: pid_t) -> DispatchSemaphore {
+        if let s = pending[pid] { return s }
+        let sem = DispatchSemaphore(value: 0)
+        pending[pid] = sem
+        queue.async {
+            let items = AX.menuItems(pid: pid)
+            os_unfair_lock_lock(&lock)
+            entries[pid] = (Date(), items)
+            pending[pid] = nil
+            os_unfair_lock_unlock(&lock)
+            sem.signal()
+        }
+        return sem
+    }
 }
 
 enum Notifier {
     nonisolated(unsafe) static var authorized = false
     private static var delegate = NotificationDelegate()
 
+    /// The notification center; nil in an unbundled dev run, where asking for it throws.
+    static var center: UNUserNotificationCenter? { Bundle.main.bundleIdentifier == nil ? nil : .current() }
+
     static func request() {
-        let c = UNUserNotificationCenter.current()
+        guard let c = center else { return }
         c.delegate = delegate
         c.requestAuthorization(options: [.alert, .sound]) { ok, _ in authorized = ok }
     }
 
-    private static var categories: [String: UNNotificationCategory] = [:]
+    private static var registered: Set<String> = []
+
+    /// Adds a category, keeping every other one registered.
+    static func register(_ cat: UNNotificationCategory) {
+        guard let c = center, registered.insert(cat.identifier).inserted else { return }
+        c.getNotificationCategories { have in
+            c.setNotificationCategories(have.filter { $0.identifier != cat.identifier }.union([cat]))
+        }
+    }
 
     static func post(id: String, title: String, subtitle: String, body: String, sound: String, actions: [String] = []) {
-        guard Bundle.main.bundleIdentifier != nil else {
+        guard center != nil else {
             Toast.show([title, body].filter { !$0.isEmpty }.joined(separator: " · "), icon: "symbol:bell", kind: "", secs: 3)
             return
         }
@@ -875,11 +890,8 @@ enum Notifier {
         if !sound.isEmpty { content.sound = .default }
         if !actions.isEmpty {
             let cat = "zwei.actions." + actions.joined(separator: "\u{1f}")
-            if categories[cat] == nil {
-                categories[cat] = UNNotificationCategory(identifier: cat, actions: actions.map { UNNotificationAction(identifier: $0, title: $0) },
-                                                         intentIdentifiers: [])
-                UNUserNotificationCenter.current().setNotificationCategories(Set(categories.values))
-            }
+            register(UNNotificationCategory(identifier: cat, actions: actions.map { UNNotificationAction(identifier: $0, title: $0) },
+                                            intentIdentifiers: []))
             content.categoryIdentifier = cat
         }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))

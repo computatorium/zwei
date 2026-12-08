@@ -94,6 +94,8 @@ struct FNode {
     var args: [[String: Any]]
     var comment: String
     var pos: CGPoint
+    /// No position in the file's layout comment yet.
+    var unplaced = false
 }
 
 struct FWire: Equatable {
@@ -124,7 +126,7 @@ struct Graph {
         nodes = d.list("nodes").enumerated().map { i, n in
             let p = n["pos"] as? [NSNumber]
             let pos = p.map { CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) } ?? CGPoint(x: 80 + Double(i % 4) * 260, y: 100 + Double(i / 4) * 140)
-            return FNode(id: n.str("id"), kind: n.str("kind"), args: n.list("args"), comment: n.str("comment"), pos: pos)
+            return FNode(id: n.str("id"), kind: n.str("kind"), args: n.list("args"), comment: n.str("comment"), pos: pos, unplaced: p == nil)
         }
         wires = d.list("wires").map { w in
             FWire(from: w.str("from"), port: w.str("port"), to: w.str("to"), tension: CGFloat(w.num("tension", 1)),
@@ -139,55 +141,6 @@ struct Graph {
     }
 
     func node(_ id: String) -> FNode? { nodes.first { $0.id == id } }
-}
-
-final class CodeView: LuaSemanticTextView {
-    convenience init() {
-        self.init(frame: .zero)
-        isRichText = false
-        font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        isAutomaticQuoteSubstitutionEnabled = false
-        isAutomaticDashSubstitutionEnabled = false
-        isAutomaticTextReplacementEnabled = false
-        isAutomaticSpellingCorrectionEnabled = false
-        allowsUndo = true
-        textContainerInset = NSSize(width: 14, height: 14)
-        isVerticallyResizable = true
-        autoresizingMask = [.width]
-        drawsBackground = false
-    }
-
-    func setSource(_ s: String) {
-        guard !s.utf16.elementsEqual(string.utf16) else { return }
-        let sel = selectedRanges
-        string = s
-        let len = (s as NSString).length
-        let kept: [NSValue] = sel.compactMap {
-            let r = $0.rangeValue
-            guard r.location <= len else { return nil }
-            return NSValue(range: NSRange(location: r.location, length: min(r.length, len - r.location)))
-        }
-        selectedRanges = kept.isEmpty ? [NSValue(range: NSRange(location: len, length: 0))] : kept
-        highlight()
-        updateLuaAnalysis()
-    }
-
-    func highlight() {
-        guard let ts = textStorage else { return }
-        let n = (string as NSString).length
-        guard n <= LuaSemantic.maxSourceLength else { return }
-        let regular = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), heavy = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
-        ts.beginEditing()
-        ts.setAttributes([.font: regular, .foregroundColor: NSColor.labelColor], range: NSRange(location: 0, length: n))
-        for t in Syntax.tokens(string, lang: "lua") {
-            let a = Int(t.a), b = min(Int(t.b), n)
-            guard b > a else { continue }
-            let r = NSRange(location: a, length: b - a)
-            ts.addAttribute(.foregroundColor, value: Syntax.colors[t.t] ?? NSColor.labelColor, range: r)
-            if Syntax.bold.contains(t.t) { ts.addAttribute(.font, value: heavy, range: r) }
-        }
-        ts.endEditing()
-    }
 }
 
 final class InspectorModel: ObservableObject {

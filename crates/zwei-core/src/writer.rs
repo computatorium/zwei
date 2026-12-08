@@ -61,6 +61,7 @@ pub fn atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     let result = fs::metadata(path)
         .map_or(Ok(()), |m| file.set_permissions(m.permissions()))
         .and_then(|_| file.write_all(data))
+        .and_then(|_| file.sync_all())
         .and_then(|_| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(tmp);

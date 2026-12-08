@@ -5,7 +5,7 @@ use crate::options::{lua_string, lua_value};
 use serde_json::{json, Map, Value as JV};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Tk {
+pub(crate) enum Tk {
     Name,
     Num,
     Str,
@@ -14,10 +14,10 @@ enum Tk {
 }
 
 #[derive(Clone, Debug)]
-struct Tok {
-    kind: Tk,
-    start: usize,
-    end: usize,
+pub(crate) struct Tok {
+    pub(crate) kind: Tk,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
     line_start: bool,
 }
 
@@ -49,7 +49,7 @@ fn long_end(b: &[u8], from: usize, level: usize) -> usize {
     b.len()
 }
 
-fn lex(src: &str) -> Vec<Tok> {
+pub(crate) fn lex(src: &str) -> Vec<Tok> {
     let b = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -81,6 +81,11 @@ fn lex(src: &str) -> Vec<Tok> {
             while i < b.len() && b[i] != c && b[i] != b'\n' {
                 if b[i] == b'\\' {
                     i += 1;
+                    if b.get(i) == Some(&b'z') {
+                        while b.get(i + 1).is_some_and(u8::is_ascii_whitespace) {
+                            i += 1;
+                        }
+                    }
                 }
                 i += 1;
             }
@@ -145,39 +150,50 @@ const CONTINUES: &[&str] = &[
     "~=", "<", ">", "<=", ">=", "local", "return",
 ];
 
+/// Tokens that cannot begin a statement, so a line starting with one continues the last.
+const TAILS: &[&str] = &[
+    ".", ":", "..", "=", ",", "+", "-", "*", "/", "//", "%", "^", "==", "~=", "<", ">", "<=", ">=",
+    "&", "|", "~", "<<", ">>", ")", "}", "]", "{", "and", "or",
+];
+
 /// Split into top-level statements; each keeps its leading comments.
 fn statements(src: &str, toks: &[Tok]) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     let mut depth: i32 = 0;
     let mut stmt_start: Option<usize> = None;
     let mut lead: Option<usize> = None;
+    let mut cut: Option<usize> = None;
     let mut prev: Option<&str> = None;
     for (k, t) in toks.iter().enumerate() {
+        let open = |prev: Option<&str>| !prev.is_some_and(|p| CONTINUES.contains(&p));
         if t.kind == Tk::Comment {
             if depth == 0 && t.line_start {
-                if let Some(start) =
-                    stmt_start.filter(|_| !prev.is_some_and(|p| CONTINUES.contains(&p)))
-                {
-                    out.push((lead.unwrap_or(start), start, k));
-                    stmt_start = None;
-                    lead = None;
-                }
-                if stmt_start.is_none() && lead.is_none() {
+                if stmt_start.is_some() && open(prev) {
+                    cut = cut.or(Some(k));
+                } else if stmt_start.is_none() && lead.is_none() {
                     lead = Some(k);
                 }
             }
             continue;
         }
         let s = text(src, t);
-        let boundary = depth == 0
-            && t.line_start
-            && stmt_start.is_some()
-            && !prev.is_some_and(|p| CONTINUES.contains(&p));
+        let head = stmt_start.map_or("", |i| text(src, &toks[i]));
+        let tail = t.kind != Tk::Name && t.kind != Tk::Sym
+            || TAILS.contains(&s)
+            || depth == 0
+                && match s {
+                    "then" => head == "if",
+                    "do" | "in" => head == "for" || head == "while" && s == "do",
+                    _ => false,
+                };
+        let boundary = depth == 0 && t.line_start && stmt_start.is_some() && open(prev) && !tail;
         if boundary {
-            out.push((lead.unwrap_or(stmt_start.unwrap()), stmt_start.unwrap(), k));
+            let start = stmt_start.unwrap();
+            out.push((lead.unwrap_or(start), start, cut.unwrap_or(k)));
             stmt_start = None;
-            lead = None;
+            lead = cut;
         }
+        cut = None;
         if stmt_start.is_none() {
             stmt_start = Some(k);
         }
@@ -201,7 +217,7 @@ fn statements(src: &str, toks: &[Tok]) -> Vec<(usize, usize, usize)> {
     out
 }
 
-fn decode_string(raw: &str) -> Option<String> {
+pub(crate) fn decode_string(raw: &str) -> Option<String> {
     let b = raw.as_bytes();
     if let Some(level) = long_level(b, 0) {
         let bracket = level + 2;
@@ -236,7 +252,7 @@ fn decode_string(raw: &str) -> Option<String> {
             }
             'x' => {
                 let h: String = [it.next()?, it.next()?].iter().collect();
-                out.push(u8::from_str_radix(&h, 16).ok()? as char);
+                out.push(char::from(u8::from_str_radix(&h, 16).ok().filter(u8::is_ascii)?));
             }
             'u' => {
                 it.next();
@@ -260,7 +276,7 @@ fn decode_string(raw: &str) -> Option<String> {
                         None => break,
                     }
                 }
-                out.push(char::from_u32(n)?);
+                out.push(char::from(u8::try_from(n).ok().filter(u8::is_ascii)?));
             }
             other => out.push(other),
         }
@@ -283,15 +299,13 @@ fn literal(src: &str, toks: &[Tok]) -> Option<JV> {
             (Tk::Name, "false") => Some(JV::Bool(false)),
             _ => None,
         },
-        [m, t] if text(src, m) == "-" && t.kind == Tk::Num => literal(src, &[(*t).clone()])
-            .and_then(|v| v.as_f64())
-            .map(|f| {
-                if f.fract() == 0.0 {
-                    JV::from(-(f as i64))
-                } else {
-                    json!(-f)
-                }
-            }),
+        [m, t] if text(src, m) == "-" && t.kind == Tk::Num => {
+            match literal(src, &[(*t).clone()])? {
+                JV::Number(n) if n.is_i64() => n.as_i64().and_then(i64::checked_neg).map(JV::from),
+                JV::Number(n) => n.as_f64().map(|f| json!(-f)),
+                _ => None,
+            }
+        }
         [open, .., close] if text(src, open) == "{" && text(src, close) == "}" => {
             let owned: Vec<Tok> = toks.iter().map(|t| (*t).clone()).collect();
             let fields = fields(src, &owned[1..owned.len() - 1]);
@@ -607,75 +621,167 @@ fn layout_comment<'a>(src: &str, toks: &'a [Tok]) -> Option<&'a Tok> {
         })
 }
 
-pub fn parse(src: &str) -> JV {
+type Span = std::ops::Range<usize>;
+type Edge = (String, String, String);
+
+enum Part {
+    Require,
+    Ctor,
+    Node(usize),
+    Wire(Vec<Edge>),
+    Return,
+    Code(usize),
+}
+
+/// A top-level statement: its leading comments start at `lead`, its code spans `start..end`.
+struct Stmt {
+    part: Part,
+    lead: usize,
+    start: usize,
+    end: usize,
+}
+
+/// Where a node's name, argument table and argument values sit in the source.
+struct NodeAt {
+    id: Span,
+    table: Span,
+    args: Vec<Span>,
+}
+
+/// A parsed file: the graph plus the source spans that let edits patch it in place.
+struct Doc {
+    graph: JV,
+    stmts: Vec<Stmt>,
+    nodes: Vec<NodeAt>,
+    meta: Vec<(String, Span)>,
+    meta_table: Option<Span>,
+    layout: Option<Span>,
+}
+
+/// The `{…}` (or `()`) of a call's single table argument, and the tokens inside it.
+fn call_args<'a>(src: &str, toks: &'a [Tok]) -> Option<(Span, &'a [Tok])> {
+    let inner = call_table(src, toks)?;
+    let base = toks.as_ptr() as usize;
+    let at = (inner.as_ptr() as usize - base) / std::mem::size_of::<Tok>();
+    let open = toks.get(at.checked_sub(1)?)?;
+    let close = toks.get(at + inner.len())?;
+    Some((open.start..close.end, inner))
+}
+
+fn scan(src: &str) -> Doc {
     let toks = lex(src);
+    let mut d = Doc {
+        graph: JV::Null,
+        stmts: Vec::new(),
+        nodes: Vec::new(),
+        meta: Vec::new(),
+        meta_table: None,
+        layout: layout_comment(src, &toks).map(|t| t.start..t.end),
+    };
     let mut nodes = Vec::new();
     let mut wires = Vec::new();
     let mut code: Vec<JV> = Vec::new();
     let mut meta = JV::Object(Map::new());
     let mut computed_meta = false;
     let mut has_constructor = false;
-    let mut layout = String::new();
     let mut flow_var = "f".to_string();
     let mut module_var = "flow".to_string();
     let mut pending: Vec<usize> = Vec::new();
-    if let Some(t) = layout_comment(src, &toks) {
-        layout = text(src, t)
-            .trim_start_matches("--[[ zwei:layout")
-            .trim_end_matches("]]")
-            .trim()
-            .to_string();
-    }
     for (lead, s, e) in statements(src, &toks) {
         let body = &toks[s..e];
-        let sig: Vec<&Tok> = body.iter().filter(|t| t.kind != Tk::Comment).collect();
+        let mut sig: Vec<&Tok> = body.iter().filter(|t| t.kind != Tk::Comment).collect();
+        if sig.len() > 1 && sig.last().is_some_and(|t| text(src, t) == ";") {
+            sig.pop();
+        }
         let words: Vec<&str> = sig.iter().map(|t| text(src, t)).collect();
         let leading: Vec<String> = toks[lead..s]
             .iter()
             .map(|t| text(src, t).to_string())
             .collect();
         let raw = src[toks[lead].start..toks[e - 1].end].to_string();
+        let mut stmt = |part| {
+            d.stmts.push(Stmt {
+                part,
+                lead: toks[lead].start,
+                start: toks[s].start,
+                end: toks[e - 1].end,
+            })
+        };
         let w = |i: usize| words.get(i).copied().unwrap_or("");
+        let at = |i: usize| {
+            sig.get(i)
+                .and_then(|t| body.iter().position(|b| std::ptr::eq(b, *t)))
+        };
+        let upto = |i: usize| at(i).map_or(body, |k| &body[..=k]);
+        let last = sig.len().saturating_sub(1);
         if w(0) == "local"
             && w(2) == "="
             && w(3) == "require"
             && words.iter().any(|t| t.contains("zwei.flow"))
         {
             module_var = w(1).to_string();
+            stmt(Part::Require);
             continue;
         }
         if w(0) == "local" && w(2) == "=" && w(3) == module_var && w(4) == "." && w(5) == "new" {
             computed_meta |= has_constructor;
             has_constructor = true;
             flow_var = w(1).to_string();
-            let at = body
-                .iter()
-                .position(|t| std::ptr::eq(t, sig[6.min(sig.len() - 1)]))
-                .unwrap_or(0);
-            if let Some(inner) = call_table(src, &body[at..]) {
+            let args = at(6).and_then(|k| call_args(src, &upto(last)[k..]));
+            if let Some((span, inner)) = args {
                 let mut m = Map::new();
+                d.meta.clear();
                 for f in fields(src, inner) {
                     computed_meta |= f.key.is_none() || f.value.is_none();
-                    if let (Some(k), Some(v)) = (f.key, f.value) {
+                    if let (Some(k), Some(v), Some(sp)) = (f.key, f.value, f.span) {
+                        d.meta.push((k.clone(), sp));
                         m.insert(k, v);
                     }
                 }
+                d.meta_table = Some(span);
                 meta = JV::Object(m);
             } else {
                 computed_meta = true;
             }
+            stmt(Part::Ctor);
             continue;
         }
         if w(0) == "return" && w(1) == flow_var && words.len() == 2 {
+            stmt(Part::Return);
             continue;
         }
-        if w(0) == "local" && w(2) == "=" && w(3) == flow_var && w(4) == ":" && sig.len() > 6 {
-            let at = body.iter().position(|t| std::ptr::eq(t, sig[6])).unwrap();
-            if let Some(inner) = call_table(src, &body[at..]) {
-                let args: Vec<JV> = fields(src, inner).iter().map(field_json).collect();
+        if w(0) == "local"
+            && w(2) == "="
+            && w(3) == flow_var
+            && w(4) == ":"
+            && ident(w(1))
+            && ident(w(5))
+            && sig.len() > 6
+        {
+            let found = if sig.len() == 7 && sig[6].kind == Tk::Str {
+                decode_string(w(6)).map(|v| {
+                    let sp = sig[6].start..sig[6].end;
+                    (json!([{ "value": v }]), sp.clone(), vec![sp])
+                })
+            } else {
+                at(6)
+                    .and_then(|k| call_args(src, &upto(last)[k..]))
+                    .map(|(span, inner)| {
+                        let fs = fields(src, inner);
+                        let spans = fs.iter().filter_map(|f| f.span.clone()).collect();
+                        (JV::Array(fs.iter().map(field_json).collect()), span, spans)
+                    })
+            };
+            if let Some((args, table, spans)) = found {
                 for i in pending.drain(..) {
                     code[i]["before"] = json!(w(1));
                 }
+                d.nodes.push(NodeAt {
+                    id: sig[1].start..sig[1].end,
+                    table,
+                    args: spans,
+                });
+                stmt(Part::Node(nodes.len()));
                 nodes.push(json!({ "id": w(1), "kind": w(5), "args": args, "comment": leading.join("\n") }));
                 continue;
             }
@@ -705,9 +811,12 @@ pub fn parse(src: &str) -> JV {
                 }
             }
             if ok && chain.len() >= 2 {
+                let mut edges = Vec::new();
                 for pair in chain.windows(2) {
                     wires.push(json!({ "from": pair[0].0, "port": pair[0].1, "to": pair[1].0 }));
+                    edges.push((pair[0].0.clone(), pair[0].1.clone(), pair[1].0.clone()));
                 }
+                stmt(Part::Wire(edges));
                 continue;
             }
         }
@@ -717,10 +826,16 @@ pub fn parse(src: &str) -> JV {
         {
             pending.push(code.len());
         }
+        stmt(Part::Code(code.len()));
         code.push(json!({ "code": raw }));
     }
     let mut positions = Map::new();
     let mut shapes = Vec::new();
+    let layout = d.layout.clone().map_or("", |sp| {
+        src[sp]
+            .trim_start_matches("--[[ zwei:layout")
+            .trim_end_matches("]]")
+    });
     for line in layout.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         match parts.as_slice() {
@@ -755,7 +870,12 @@ pub fn parse(src: &str) -> JV {
     for i in pending {
         code[i]["before"] = json!("");
     }
-    json!({ "meta": meta, "computedMeta": computed_meta || !has_constructor, "module": module_var, "var": flow_var, "nodes": nodes, "wires": wires, "code": code })
+    d.graph = json!({ "meta": meta, "computedMeta": computed_meta || !has_constructor, "module": module_var, "var": flow_var, "nodes": nodes, "wires": wires, "code": code });
+    d
+}
+
+pub fn parse(src: &str) -> JV {
+    scan(src).graph
 }
 
 const KEYWORDS: &[&str] = &[
@@ -770,9 +890,24 @@ pub fn ident(s: &str) -> bool {
         && !KEYWORDS.contains(&s)
 }
 
+fn key(k: &str) -> String {
+    if ident(k) {
+        k.to_string()
+    } else {
+        format!("[{}]", lua_string(k))
+    }
+}
+
+fn long_ok(s: &str) -> bool {
+    s.trim().contains('\n')
+        && !s.contains("]]")
+        && !s.ends_with(']')
+        && !s.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
 fn value(out: &mut String, v: &JV, depth: usize) {
     match v {
-        JV::String(s) if s.trim().contains('\n') && !s.contains("]]") && !s.ends_with(']') => {
+        JV::String(s) if long_ok(s) => {
             out.push_str("[[\n");
             out.push_str(s);
             out.push_str("]]");
@@ -788,11 +923,7 @@ fn value(out: &mut String, v: &JV, depth: usize) {
                 if i > 0 {
                     inline.push_str(", ");
                 }
-                inline.push_str(&if ident(k) {
-                    k.to_string()
-                } else {
-                    format!("[{}]", lua_string(k))
-                });
+                inline.push_str(&key(k));
                 inline.push_str(" = ");
                 value(&mut inline, &o[*k], depth);
             }
@@ -807,19 +938,89 @@ fn value(out: &mut String, v: &JV, depth: usize) {
     }
 }
 
-fn arg(out: &mut String, a: &JV, depth: usize) {
-    if let Some(k) = a["key"].as_str() {
-        if ident(k) {
-            out.push_str(k);
-        } else {
-            out.push_str(&format!("[{}]", lua_string(k)));
-        }
-        out.push_str(" = ");
-    }
+fn arg_value(out: &mut String, a: &JV, depth: usize) {
     match a.get("code").and_then(|c| c.as_str()) {
         Some(code) => out.push_str(code),
         None => value(out, a.get("value").unwrap_or(&JV::Null), depth),
     }
+}
+
+fn arg(out: &mut String, a: &JV, depth: usize) {
+    if let Some(k) = a["key"].as_str() {
+        out.push_str(&key(k));
+        out.push_str(" = ");
+    }
+    arg_value(out, a, depth);
+}
+
+/// A node's argument table: inline when it fits in 100 columns after `head`, else one per line.
+fn table(args: &[JV], head: usize) -> String {
+    let mut inline = String::new();
+    for (i, a) in args.iter().enumerate() {
+        if i > 0 {
+            inline.push_str(", ");
+        }
+        arg(&mut inline, a, 1);
+    }
+    if args.is_empty() {
+        "{}".into()
+    } else if !inline.contains('\n') && head + inline.len() + 4 <= 100 {
+        format!("{{ {inline} }}")
+    } else {
+        let mut out = String::from("{\n");
+        for a in args {
+            out.push_str("  ");
+            arg(&mut out, a, 1);
+            out.push_str(",\n");
+        }
+        out.push('}');
+        out
+    }
+}
+
+fn node_line(var: &str, n: &JV) -> Option<String> {
+    let (id, kind) = (n["id"].as_str()?, n["kind"].as_str()?);
+    if !ident(id) || !ident(kind) {
+        return None;
+    }
+    let mut out = String::new();
+    if let Some(c) = n["comment"].as_str().filter(|c| !c.trim().is_empty()) {
+        out.push_str(c.trim_end());
+        out.push('\n');
+    }
+    let head = format!("local {id} = {var}:{kind} ");
+    let empty = vec![];
+    out.push_str(&head);
+    out.push_str(&table(n["args"].as_array().unwrap_or(&empty), head.len()));
+    Some(out)
+}
+
+/// Metadata keys in file order, then name, icon and summary, then the rest alphabetically.
+fn meta_order(m: &Map<String, JV>, prior: &[String]) -> Vec<String> {
+    let rank = |k: &str| ["name", "icon", "summary"].iter().position(|x| *x == k).unwrap_or(3);
+    let mut rest: Vec<&String> = m.keys().filter(|k| !prior.contains(k)).collect();
+    rest.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
+    prior
+        .iter()
+        .filter(|k| m.contains_key(*k))
+        .chain(rest)
+        .cloned()
+        .collect()
+}
+
+fn meta_table(m: &Map<String, JV>, order: &[String]) -> String {
+    if m.is_empty() {
+        return "{}".into();
+    }
+    let fields: Vec<String> = order
+        .iter()
+        .map(|k| {
+            let mut s = format!("{} = ", key(k));
+            value(&mut s, &m[k], 1);
+            s
+        })
+        .collect();
+    format!("{{ {} }}", fields.join(", "))
 }
 
 fn port(var: &str, p: &str) -> String {
@@ -832,36 +1033,67 @@ fn port(var: &str, p: &str) -> String {
     }
 }
 
+fn edges(g: &JV) -> Vec<Edge> {
+    g["wires"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| {
+            let s = |k: &str, d: &str| w[k].as_str().unwrap_or(d).to_string();
+            (s("from", ""), s("port", "out"), s("to", ""))
+        })
+        .filter(|e| !e.0.is_empty() && !e.2.is_empty())
+        .collect()
+}
+
+/// `f:wire(…)` lines, folding single-path runs into one chain.
+fn chains(var: &str, edges: &[Edge]) -> Vec<String> {
+    let mut used = vec![false; edges.len()];
+    let fanout = |n: &str, p: &str| edges.iter().filter(|e| e.0 == n && e.1 == p).count();
+    let fanin = |n: &str| edges.iter().filter(|e| e.2 == n).count();
+    let mut lines = Vec::new();
+    for i in 0..edges.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut chain = vec![port(&edges[i].0, &edges[i].1), edges[i].2.to_string()];
+        let mut tail = edges[i].2.as_str();
+        loop {
+            let next =
+                (0..edges.len()).find(|&j| !used[j] && edges[j].0 == tail && edges[j].1 == "out");
+            match next {
+                Some(j) if fanout(tail, "out") == 1 && fanin(&edges[j].2) == 1 => {
+                    used[j] = true;
+                    chain.push(edges[j].2.to_string());
+                    tail = &edges[j].2;
+                }
+                _ => break,
+            }
+        }
+        lines.push(format!("{var}:wire({})", chain.join(", ")));
+    }
+    lines
+}
+
+const COMPUTED: &str = "This workflow uses computed settings. Edit them in Lua.";
+
 fn render_body(g: &JV) -> Result<String, String> {
     if !g.is_object() {
         return Err("Supply a workflow graph.".into());
     }
     if g["computedMeta"] == true {
-        return Err("This workflow uses computed settings. Edit its graph in Lua.".into());
+        return Err(COMPUTED.into());
     }
     let var = g["var"].as_str().filter(|v| ident(v)).unwrap_or("f");
     let module = g["module"].as_str().filter(|v| ident(v)).unwrap_or("flow");
     let mut out = format!("local {module} = require \"zwei.flow\"\n");
-    let mut meta = String::from("{");
-    if let Some(m) = g["meta"].as_object() {
-        let mut first = true;
-        for (k, v) in m {
-            meta.push_str(if first { " " } else { ", " });
-            first = false;
-            meta.push_str(&if ident(k) {
-                k.clone()
-            } else {
-                format!("[{}]", lua_string(k))
-            });
-            meta.push_str(" = ");
-            value(&mut meta, v, 1);
-        }
-        if !first {
-            meta.push(' ');
-        }
-    }
-    meta.push('}');
-    out.push_str(&format!("local {var} = {module}.new {meta}\n"));
+    let empty_meta = Map::new();
+    let m = g["meta"].as_object().unwrap_or(&empty_meta);
+    out.push_str(&format!(
+        "local {var} = {module}.new {}\n",
+        meta_table(m, &meta_order(m, &[]))
+    ));
     let empty_code = vec![];
     let codes = g["code"].as_array().unwrap_or(&empty_code);
     let ids: Vec<&str> = g["nodes"]
@@ -892,12 +1124,10 @@ fn render_body(g: &JV) -> Result<String, String> {
         out.push('\n');
     }
     for n in nodes {
-        let (Some(id), Some(kind)) = (n["id"].as_str(), n["kind"].as_str()) else {
+        let Some(line) = node_line(var, n) else {
             continue;
         };
-        if !ident(id) || !ident(kind) {
-            continue;
-        }
+        let id = n["id"].as_str().unwrap_or("");
         let before: Vec<&JV> = codes
             .iter()
             .filter(|c| attached(c, &ids) == Some(id))
@@ -908,33 +1138,8 @@ fn render_body(g: &JV) -> Result<String, String> {
             }
             out.push('\n');
         }
-        if let Some(c) = n["comment"].as_str().filter(|c| !c.trim().is_empty()) {
-            out.push_str(c.trim_end());
-            out.push('\n');
-        }
-        let args = n["args"].as_array().unwrap_or(&empty);
-        let mut inline = String::new();
-        for (i, a) in args.iter().enumerate() {
-            if i > 0 {
-                inline.push_str(", ");
-            }
-            arg(&mut inline, a, 1);
-        }
-        let head = format!("local {id} = {var}:{kind} ");
-        if args.is_empty() {
-            out.push_str(&format!("{head}{{}}\n"));
-        } else if !inline.contains('\n') && head.len() + inline.len() + 4 <= 100 {
-            out.push_str(&format!("{head}{{ {inline} }}\n"));
-        } else {
-            out.push_str(&head);
-            out.push_str("{\n");
-            for a in args {
-                out.push_str("  ");
-                arg(&mut out, a, 1);
-                out.push_str(",\n");
-            }
-            out.push_str("}\n");
-        }
+        out.push_str(&line);
+        out.push('\n');
     }
     for c in codes
         .iter()
@@ -942,42 +1147,7 @@ fn render_body(g: &JV) -> Result<String, String> {
     {
         emit(&mut out, c);
     }
-    let wires = g["wires"].as_array().unwrap_or(&empty);
-    let mut used = vec![false; wires.len()];
-    let edges: Vec<(&str, &str, &str)> = wires
-        .iter()
-        .map(|w| {
-            (
-                w["from"].as_str().unwrap_or(""),
-                w["port"].as_str().unwrap_or("out"),
-                w["to"].as_str().unwrap_or(""),
-            )
-        })
-        .collect();
-    let fanout = |n: &str, p: &str| edges.iter().filter(|e| e.0 == n && e.1 == p).count();
-    let fanin = |n: &str| edges.iter().filter(|e| e.2 == n).count();
-    let mut lines = Vec::new();
-    for i in 0..edges.len() {
-        if used[i] || edges[i].0.is_empty() || edges[i].2.is_empty() {
-            continue;
-        }
-        used[i] = true;
-        let mut chain = vec![port(edges[i].0, edges[i].1), edges[i].2.to_string()];
-        let mut tail = edges[i].2;
-        loop {
-            let next =
-                (0..edges.len()).find(|&j| !used[j] && edges[j].0 == tail && edges[j].1 == "out");
-            match next {
-                Some(j) if fanout(tail, "out") == 1 && fanin(edges[j].2) == 1 => {
-                    used[j] = true;
-                    chain.push(edges[j].2.to_string());
-                    tail = edges[j].2;
-                }
-                _ => break,
-            }
-        }
-        lines.push(format!("{var}:wire({})", chain.join(", ")));
-    }
+    let lines = chains(var, &edges(g));
     if !lines.is_empty() {
         out.push('\n');
         out.push_str(&lines.join("\n"));
@@ -1043,31 +1213,301 @@ pub fn formatted(g: &JV) -> Result<String, String> {
 pub fn lint(src: &str, fmt: &str) -> (usize, usize, Option<String>) {
     let g = parse(src);
     let count = |k: &str| g[k].as_array().map_or(0, |a| a.len());
-    let problem = match formatted(&g) {
+    let problem = match render_edit(&g, Some(src)) {
         Err(e) => Some(e),
-        Ok(out) if out != src => Some(format!("needs formatting; run {fmt}")),
-        Ok(_) => None,
+        Ok(out) if out != src => Some(format!(
+            "the workflow editor cannot keep this file as written; run {fmt}"
+        )),
+        Ok(_) if g["computedMeta"] == true => None,
+        Ok(_) => formatted(&g).err(),
     };
     (count("nodes"), count("wires"), problem)
 }
 
-pub fn render_edit(g: &JV, original: Option<&str>) -> Result<String, String> {
-    let mut out = render_body(g)?;
-    let layout = render_layout(g);
-    if let Some(src) = original {
-        let old = render_body(&parse(src))?;
-        if old == out {
-            out = src.to_owned();
-            if let Some(t) = layout_comment(src, &lex(src)) {
-                out.replace_range(t.start..t.end, &layout);
-                return Ok(out);
+fn newlines(s: &str) -> usize {
+    s.matches('\n').count()
+}
+
+fn patch(src: &str, base: usize, mut edits: Vec<(Span, String)>) -> String {
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0.start));
+    let mut out = src.to_string();
+    for (sp, s) in edits {
+        out.replace_range(sp.start - base..sp.end - base, &s);
+    }
+    out
+}
+
+/// One kept node statement, patched where the graph changed it.
+fn node_edit(src: &str, st: &Stmt, at: &NodeAt, old: &JV, new: &JV, var: &str) -> Option<String> {
+    if old["kind"] != new["kind"] {
+        return node_line(var, new);
+    }
+    let mut edits = Vec::new();
+    if old["id"] != new["id"] {
+        edits.push((at.id.clone(), new["id"].as_str().filter(|s| ident(s))?.to_string()));
+    }
+    let comment = |n: &JV| n["comment"].as_str().unwrap_or("").trim_end().to_string();
+    if comment(old) != comment(new) {
+        let c = comment(new);
+        edits.push((st.lead..st.start, if c.trim().is_empty() { c } else { c + "\n" }));
+    }
+    let empty = vec![];
+    let (oa, na) = (
+        old["args"].as_array().unwrap_or(&empty),
+        new["args"].as_array().unwrap_or(&empty),
+    );
+    if oa != na {
+        let aligned = oa.len() == na.len()
+            && at.args.len() == oa.len()
+            && oa.iter().zip(na).all(|(a, b)| a["key"] == b["key"]);
+        if aligned {
+            for ((a, b), sp) in oa.iter().zip(na).zip(&at.args) {
+                if a != b {
+                    let mut s = String::new();
+                    arg_value(&mut s, b, 1);
+                    edits.push((sp.clone(), s));
+                }
+            }
+        } else {
+            let head = at.table.start - src[..at.table.start].rfind('\n').map_or(0, |i| i + 1);
+            edits.push((at.table.clone(), table(na, head)));
+        }
+    }
+    Some(patch(&src[st.lead..st.end], st.lead, edits))
+}
+
+/// Applies a graph to the source it came from, keeping every untouched statement,
+/// comment and blank line as written. `None` means the file lacks the flow skeleton.
+fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
+    let d = scan(src);
+    let old = &d.graph;
+    let has = |f: fn(&Part) -> bool| d.stmts.iter().any(|s| f(&s.part));
+    if !has(|p| matches!(p, Part::Require))
+        || !has(|p| matches!(p, Part::Ctor))
+        || !has(|p| matches!(p, Part::Return))
+    {
+        return None;
+    }
+    let var = old["var"].as_str().unwrap_or("f");
+    if g["var"].as_str().unwrap_or("f") != var
+        || g["module"].as_str().unwrap_or("flow") != old["module"].as_str().unwrap_or("flow")
+    {
+        return None;
+    }
+    let empty = vec![];
+    let on = old["nodes"].as_array().unwrap_or(&empty);
+    let nn = g["nodes"].as_array().unwrap_or(&empty);
+    let mut to_new: Vec<Option<usize>> = vec![None; on.len()];
+    let mut taken = vec![false; nn.len()];
+    for (i, o) in on.iter().enumerate() {
+        if let Some(j) = nn.iter().position(|n| n["id"] == o["id"]) {
+            if !taken[j] {
+                to_new[i] = Some(j);
+                taken[j] = true;
             }
         }
     }
-    if !layout.is_empty() {
-        if !out.ends_with('\n') {
-            out.push('\n');
+    for i in 0..on.len().min(nn.len()) {
+        if to_new[i].is_none()
+            && !taken[i]
+            && nn[i]["kind"] == on[i]["kind"]
+            && !on.iter().any(|o| o["id"] == nn[i]["id"])
+        {
+            to_new[i] = Some(i);
+            taken[i] = true;
         }
+    }
+    let renamed = |id: &str| -> String {
+        on.iter()
+            .position(|o| o["id"] == id)
+            .and_then(|k| to_new[k])
+            .and_then(|j| nn[j]["id"].as_str())
+            .unwrap_or(id)
+            .to_string()
+    };
+    let mut want: Vec<Option<Edge>> = edges(g).into_iter().map(Some).collect();
+    let take = |want: &mut Vec<Option<Edge>>, e: &Edge| -> bool {
+        match want.iter().position(|w| w.as_ref() == Some(e)) {
+            Some(i) => {
+                want[i] = None;
+                true
+            }
+            None => false,
+        }
+    };
+    let mut codes: Vec<Option<&str>> = g["code"]
+        .as_array()
+        .unwrap_or(&empty)
+        .iter()
+        .map(|c| c["code"].as_str())
+        .collect();
+    let old_codes = old["code"].as_array().unwrap_or(&empty);
+    let mut acts: Vec<Option<String>> = Vec::new();
+    let (mut node_anchor, mut wire_anchor, mut first_tail) = (None, None, None);
+    for (i, st) in d.stmts.iter().enumerate() {
+        let verbatim = || Some(src[st.lead..st.end].to_string());
+        let act = match &st.part {
+            Part::Require | Part::Return => verbatim(),
+            Part::Ctor => {
+                let empty_meta = Map::new();
+                let om = old["meta"].as_object().unwrap_or(&empty_meta);
+                let nm = g["meta"].as_object().unwrap_or(&empty_meta);
+                if om == nm {
+                    verbatim()
+                } else if old["computedMeta"] == true || d.meta_table.is_none() {
+                    return Some(Err(COMPUTED.into()));
+                } else {
+                    let prior: Vec<String> = d.meta.iter().map(|m| m.0.clone()).collect();
+                    let edits = if om.len() == nm.len() && om.keys().all(|k| nm.contains_key(k)) {
+                        d.meta
+                            .iter()
+                            .filter(|(k, _)| om[k] != nm[k])
+                            .map(|(k, sp)| {
+                                let mut s = String::new();
+                                value(&mut s, &nm[k], 1);
+                                (sp.clone(), s)
+                            })
+                            .collect()
+                    } else {
+                        let t = d.meta_table.clone().unwrap();
+                        vec![(t, meta_table(nm, &meta_order(nm, &prior)))]
+                    };
+                    Some(patch(&src[st.lead..st.end], st.lead, edits))
+                }
+            }
+            Part::Node(k) => match to_new[*k] {
+                None => None,
+                Some(j) => {
+                    node_anchor = Some(i);
+                    match node_edit(src, st, &d.nodes[*k], &on[*k], &nn[j], var) {
+                        Some(s) => Some(s),
+                        None => return Some(Err("Name workflow steps with letters, digits and _.".into())),
+                    }
+                }
+            },
+            Part::Wire(old_es) => {
+                first_tail.get_or_insert(i);
+                let es: Vec<Edge> = old_es
+                    .iter()
+                    .map(|(a, p, b)| (renamed(a), p.clone(), renamed(b)))
+                    .collect();
+                let mut probe = want.clone();
+                if es.iter().all(|e| take(&mut probe, e)) {
+                    want = probe;
+                    wire_anchor = Some(i);
+                    if es == *old_es {
+                        verbatim()
+                    } else {
+                        Some(src[st.lead..st.start].to_string() + &chains(var, &es).join("\n"))
+                    }
+                } else {
+                    let keep: Vec<Edge> = es.iter().filter(|e| take(&mut want, e)).cloned().collect();
+                    (!keep.is_empty()).then(|| {
+                        wire_anchor = Some(i);
+                        src[st.lead..st.start].to_string() + &chains(var, &keep).join("\n")
+                    })
+                }
+            }
+            Part::Code(k) => {
+                let raw = old_codes[*k]["code"].as_str();
+                match codes.iter().position(|c| *c == raw) {
+                    Some(j) => {
+                        codes[j] = None;
+                        verbatim()
+                    }
+                    None => None,
+                }
+            }
+        };
+        if matches!(st.part, Part::Return) {
+            first_tail.get_or_insert(i);
+        }
+        acts.push(act);
+    }
+    let mut after = vec![String::new(); d.stmts.len()];
+    let anchor = node_anchor.unwrap_or_else(|| {
+        (0..first_tail.unwrap_or(d.stmts.len()))
+            .rev()
+            .find(|&i| acts[i].is_some())
+            .unwrap_or(0)
+    });
+    let sep = |a: Option<usize>| if a.is_some() { "\n" } else { "\n\n" };
+    for c in codes.into_iter().flatten() {
+        after[anchor].push_str(&format!("\n\n{}", c.trim_end()));
+    }
+    let mut fresh = Vec::new();
+    for (j, n) in nn.iter().enumerate() {
+        if !taken[j] {
+            match node_line(var, n) {
+                Some(line) => fresh.push(line),
+                None => return Some(Err("Name workflow steps with letters, digits and _.".into())),
+            }
+        }
+    }
+    if !fresh.is_empty() {
+        after[anchor].push_str(sep(node_anchor));
+        after[anchor].push_str(&fresh.join("\n"));
+    }
+    let rest: Vec<Edge> = want.into_iter().flatten().collect();
+    if !rest.is_empty() {
+        let at = wire_anchor.unwrap_or(anchor);
+        after[at].push_str(sep(wire_anchor));
+        after[at].push_str(&chains(var, &rest).join("\n"));
+    }
+    let gap = |i: usize| -> &str {
+        let from = if i == 0 { 0 } else { d.stmts[i - 1].end };
+        &src[from..d.stmts[i].lead]
+    };
+    let mut out = String::new();
+    let mut skip = vec![false; d.stmts.len() + 1];
+    let mut i = 0;
+    while i < d.stmts.len() {
+        if acts[i].is_none() {
+            let j = (i..d.stmts.len()).find(|&j| acts[j].is_some()).unwrap_or(d.stmts.len());
+            if j < d.stmts.len() && newlines(gap(i)) >= newlines(gap(j)) {
+                out.push_str(gap(i));
+                skip[j] = true;
+            }
+            i = j;
+            continue;
+        }
+        if !skip[i] {
+            out.push_str(gap(i));
+        }
+        out.push_str(acts[i].as_deref().unwrap_or(""));
+        out.push_str(&after[i]);
+        i += 1;
+    }
+    let mut tail = src[d.stmts.last().map_or(0, |s| s.end)..].to_string();
+    let base = src.len() - tail.len();
+    let layout = render_layout(g);
+    match d.layout {
+        Some(sp) if sp.start >= base && layout.is_empty() => {
+            let head = tail[..sp.start - base].trim_end().len();
+            tail.replace_range(head..sp.end - base, "");
+        }
+        Some(sp) if sp.start >= base => tail.replace_range(sp.start - base..sp.end - base, &layout),
+        _ if !layout.is_empty() => {
+            let head = tail.trim_end().len();
+            tail.truncate(head);
+            tail.push_str(&format!("\n\n{layout}\n"));
+        }
+        _ => {}
+    }
+    out.push_str(&tail);
+    Some(Ok(out))
+}
+
+pub fn render_edit(g: &JV, original: Option<&str>) -> Result<String, String> {
+    if !g.is_object() {
+        return Err("Supply a workflow graph.".into());
+    }
+    if let Some(r) = original.and_then(|src| merge(g, src)) {
+        return r;
+    }
+    let mut out = render_body(g)?;
+    let layout = render_layout(g);
+    if !layout.is_empty() {
         out.push('\n');
         out.push_str(&layout);
         out.push('\n');

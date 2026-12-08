@@ -5,13 +5,7 @@ import EventKit
 
 /// Calendar and Reminders (EventKit), Contacts and one-shot location.
 enum PIM {
-    nonisolated(unsafe) static var _store: EKEventStore?
-    static var store: EKEventStore {
-        if let s = _store { return s }
-        let s = EKEventStore()
-        _store = s
-        return s
-    }
+    static let store = EKEventStore()
     static let contacts = CNContactStore()
     static let q = DispatchQueue(label: "zwei.pim", qos: .userInitiated)
 
@@ -71,6 +65,15 @@ enum PIM {
         guard let names, !names.isEmpty else { return nil }
         let want = Set(names.map { $0.lowercased() })
         return store.calendars(for: kind).filter { want.contains($0.title.lowercased()) || want.contains($0.calendarIdentifier.lowercased()) }
+    }
+
+    /// The named calendar or list; nil when unnamed, an error when the name matches none.
+    static func pick(_ kind: EKEntityType, _ name: String?) throws -> EKCalendar? {
+        guard let name, !name.isEmpty else { return nil }
+        guard let c = calendars(kind, [name])?.first else {
+            throw Fail("no \(kind == .event ? "calendar" : "list") named \(name)")
+        }
+        return c
     }
 
     static func cal(_ c: EKCalendar) -> [String: Any] {
@@ -147,7 +150,7 @@ enum PIM {
             if let l = a["location"] as? String { e.location = l }
             if let n = a["notes"] as? String { e.notes = n }
             if let u = a["url"] as? String { e.url = URL(string: u) }
-            e.calendar = calendars(.event, (a["calendar"] as? String).map { [$0] })?.first ?? store.defaultCalendarForNewEvents
+            e.calendar = try pick(.event, a["calendar"] as? String) ?? store.defaultCalendarForNewEvents
             for m in a["alarms"] as? [NSNumber] ?? [] { e.addAlarm(EKAlarm(relativeOffset: -m.doubleValue)) }
             try store.save(e, span: .thisEvent, commit: true)
             return e.calendarItemIdentifier
@@ -183,7 +186,7 @@ enum PIM {
             try need("reminders")
             let r = EKReminder(eventStore: store)
             r.title = a.str("title")
-            r.calendar = calendars(.reminder, (a["list"] as? String).map { [$0] })?.first ?? store.defaultCalendarForNewReminders()
+            r.calendar = try pick(.reminder, a["list"] as? String) ?? store.defaultCalendarForNewReminders()
             if let d = date(a["due"]) {
                 r.dueDateComponents = Calendar.current.dateComponents(a.bool("allday") ? [.year, .month, .day] : [.year, .month, .day, .hour, .minute], from: d)
                 if !a.bool("allday") { r.addAlarm(EKAlarm(absoluteDate: d)) }

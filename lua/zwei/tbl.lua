@@ -176,7 +176,8 @@ end
 local function pick(t, key, better)
   local best, bv
   for _, v in ipairs(t) do
-    local x = key and (type(key) == "function" and key(v) or M.get(v, key)) or v
+    local x = v
+    if type(key) == "function" then x = key(v) elseif key ~= nil then x = M.get(v, key) end
     if x ~= nil and (bv == nil or better(x, bv)) then best, bv = v, x end
   end
   return best, bv

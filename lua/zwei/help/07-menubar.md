@@ -23,11 +23,11 @@ To hide the icon, turn off **Show Zwei Icon** (`launcher.menu`) in Settings › 
 
 ## Turn status items on or off
 
-Open Settings › **Menu Bar**. Each status item has a switch on the General tab, and its own tab with its options. The switch is the setting `bar.<id>`, for example `bar.battery`.
+Run **Menu Bar Items** in the launcher and press Return on an item to show or hide it. Or open Settings › **Menu Bar**. Each status item has a switch on the General tab, and its own tab with its options. The switch is the setting `bar.<id>`, for example `bar.battery`.
 
 To remove an item quickly, hold ⌘ and drag it out of the menu bar. To rearrange items, hold ⌘ and drag them.
 
-Settings › Packages groups each item with its owner. Media provides Now Playing, Workflows provides Workflows Menu, and Clipboard provides Clipboard Menu. Turning an owner off hides its items.
+Settings › Packages groups each item with its owner. Status Items provides System Monitor, Battery and Focus; Media provides Now Playing; Workflows provides Workflows Menu; Clipboard provides Clipboard Menu. Turning an owner off hides its items.
 
 ## Status items
 

@@ -97,7 +97,7 @@ function M.suspend(start)
 end
 
 function M.call(start, cb)
-  if cb then return { cancel = start(cb) or function() end } end
+  if cb then return { cancel = start(M.tasked(cb)) or function() end } end
   return M.suspend(start)
 end
 

@@ -59,7 +59,10 @@ function M.vscode(o)
     local c = cli()
     if c then u.sh { c, path } else u.open(o.id, path) end
   end
-  local function file(path, line) zwei.open(o.scheme .. "://file" .. path .. ":" .. line) end
+  local function file(path, line)
+    local enc = path:gsub("[^%w/%._~-]", function(c) return string.format("%%%02X", c:byte()) end)
+    zwei.open(o.scheme .. "://file" .. enc .. ":" .. line)
+  end
   local function recent()
     local rows = B.sql(support(o.dir .. "/User/globalStorage/state.vscdb"),
                        "SELECT value FROM ItemTable WHERE key = 'history.recentlyOpenedPathsList'")
@@ -89,7 +92,12 @@ function M.jetbrains(o)
   local function open(path) u.open(o.id, path) end
   local function file(path, line)
     if o.scheme then zwei.open(o.scheme .. "://open?file=" .. u.enc(path) .. "&line=" .. line)
-    else u.sh { "open", "-b", o.id, "--args", "--line", tostring(line), path } end
+    else
+      -- The IDE's own launcher hands the file to a running IDE; `open --args` doesn't.
+      local bin = M.bundled(o.id, "Contents/MacOS/" .. o.name)
+      if bin then zwei.proc.spawn({ bin, "--line", tostring(line), path }, { detach = true })
+      else u.sh { "open", "-b", o.id, "--args", "--line", tostring(line), path } end
+    end
   end
   local function recent()
     local out, seen, home = {}, {}, zwei.path.home

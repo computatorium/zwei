@@ -47,6 +47,9 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     var graph = Graph()
     var path: String?
     private var undo: [(graph: Graph, source: String)] = []
+    private var redo: [(graph: Graph, source: String)] = []
+    /// The Lua the graph was last parsed from or rendered to; the start of the next text-edit undo step.
+    private var committed = ""
     private var saveWork: DispatchWorkItem?
     private var parseWork: DispatchWorkItem?
     private var writing = false
@@ -276,6 +279,8 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             revision = doc.revision
             graph = Graph(parsed)
             undo = []
+            redo = []
+            committed = doc.source
             window.subtitle = graph.meta.str("name").isEmpty ? (p as NSString).lastPathComponent : graph.meta.str("name")
             writing = true
             code.setSource(doc.source)
@@ -297,7 +302,8 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
     }
 
-    func select(_ s: Selection) {
+    func select(_ s: Selection, group: [String] = []) {
+        canvas.group = group
         canvas.selected = s
         if case let .node(id) = s {
             inspector.select(id)
@@ -308,19 +314,24 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         updatePanes()
     }
 
-    private func canEditGraph() -> Bool {
-        if graph.computedMeta { problem("This workflow uses computed settings. Edit its graph in Lua."); return false }
-        return true
+    private func flushParse() {
+        guard let pending = parseWork else { return }
+        pending.perform()
+        pending.cancel()
     }
 
-    /// `joining` folds this change into the previous undo step.
+    /// Applies one graph edit as one undo step; `joining` folds it into the previous step. Saving follows on a timer.
     @discardableResult
     func change(when valid: (Graph) -> Bool = { _ in true }, joining: Bool = false, _ fn: (inout Graph) -> Void) -> Bool {
-        guard finishSaving(), savedDiagnostic == nil, canEditGraph(), valid(graph) else { return false }
-        if !joining || undo.isEmpty { undo.append((graph, code.string)) }
-        if undo.count > 200 { undo.removeFirst() }
+        flushParse()
+        if let d = savedDiagnostic { problem(d); return false }
+        guard path != nil, valid(graph) else { return false }
         var g = graph
         fn(&g)
+        guard !(g.json() as NSDictionary).isEqual(to: graph.json()) else { return false }
+        if !joining || undo.isEmpty { undo.append((graph, code.string)) }
+        if undo.count > 200 { undo.removeFirst() }
+        redo.removeAll()
         graph = g
         canvas.reload()
         inspector.refresh()
@@ -328,13 +339,21 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return true
     }
 
-    func undoLast() {
-        guard finishSaving(), savedDiagnostic == nil, let previous = undo.popLast() else { return }
-        select(.none)
-        graph = previous.graph
+    var canUndo: Bool { !undo.isEmpty }
+    var canRedo: Bool { !redo.isEmpty }
+
+    func undoLast() { travel(back: true) }
+    func redoLast() { travel(back: false) }
+
+    private func travel(back: Bool) {
+        flushParse()
+        guard savedDiagnostic == nil, let target = back ? undo.popLast() : redo.popLast() else { return NSSound.beep() }
+        if back { redo.append((graph, code.string)) } else { undo.append((graph, code.string)) }
+        let keep = canvas.selection.filter { target.graph.node($0) != nil }
+        graph = target.graph
         canvas.reload()
-        inspector.refresh()
-        setGraphSource(previous.source)
+        select(keep.isEmpty ? .none : .node(keep[keep.count - 1]), group: keep)
+        setGraphSource(target.source)
     }
 
     private func regenerate() {
@@ -346,6 +365,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     private func setGraphSource(_ src: String) {
+        committed = src
         writing = true
         code.setSource(src)
         writing = false
@@ -393,7 +413,10 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     func textDidChange(_ notification: Notification) {
         guard !writing, path != nil else { return }
-        undo.removeAll()
+        if parseWork == nil {
+            undo.append((graph, committed))
+            redo.removeAll()
+        }
         code.highlight()
         dirty = true
         allowDraft = true
@@ -406,7 +429,9 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             guard let self else { return }
             self.parseWork = nil
             guard self.path == editingPath, self.code.string == src else { return }
-            let g = Graph(Core.dict("flow.parse", ["source": src]))
+            var g = Graph(Core.dict("flow.parse", ["source": src]))
+            for i in g.nodes.indices where g.nodes[i].unplaced { if let old = self.graph.node(g.nodes[i].id) { g.nodes[i].pos = old.pos } }
+            self.committed = src
             if case let .wire(i) = self.canvas.selected, i >= g.wires.count { self.select(.none) }
             if case let .node(id) = self.canvas.selected, g.node(id) == nil { self.select(.none) }
             self.graph = g
@@ -457,11 +482,11 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return doc
     }
 
-    func uniqueID(for kind: String) -> String {
-        let base = ["start": "start", "command": "trigger"][kind] ?? kind
+    func uniqueID(for kind: String, taken: [String] = []) -> String {
+        let base = ["start": "start", "command": "trigger"][kind] ?? (kind.isEmpty ? "step" : kind)
         var id = base
         var n = 2
-        while graph.node(id) != nil || id == graph.v || id == graph.module {
+        while graph.node(id) != nil || id == graph.v || id == graph.module || taken.contains(id) {
             id = "\(base)\(n)"
             n += 1
         }
@@ -522,20 +547,58 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         addNode(kind: e.kind, at: p, from: from, args: e.args, name: e.args == nil ? nil : (e.sub.isEmpty ? e.title : e.sub + " " + e.title), replacing: old)
     }
 
-    func duplicate(_ id: String) {
-        guard let n = graph.node(id) else { return }
-        let nid = uniqueID(for: n.kind)
-        guard change({ g in g.nodes.append(FNode(id: nid, kind: n.kind, args: n.args, comment: n.comment, pos: CGPoint(x: n.pos.x + 40, y: n.pos.y + 90))) })
-        else { return }
-        select(.node(nid))
+    func duplicate(_ ids: [String]) {
+        guard let d = clip(ids) else { return }
+        let step = CGFloat(Double(FlowPrefs.grid))
+        paste(d, by: CGPoint(x: step * 2, y: step * 4))
     }
 
-    func deleteNode(_ id: String) {
+    func deleteNode(_ id: String) { delete([id]) }
+
+    func delete(_ ids: [String]) {
+        let set = Set(ids)
         change { g in
-            g.nodes.removeAll { $0.id == id }
-            g.wires.removeAll { $0.from == id || $0.to == id }
+            g.nodes.removeAll { set.contains($0.id) }
+            g.wires.removeAll { set.contains($0.from) || set.contains($0.to) }
         }
         select(.none)
+    }
+
+    /// The selected nodes and the wires between them, as JSON for the pasteboard.
+    func clip(_ ids: [String]) -> [String: Any]? {
+        let set = Set(ids)
+        let ns = graph.nodes.filter { set.contains($0.id) }
+        guard !ns.isEmpty else { return nil }
+        var g = graph
+        g.nodes = ns
+        g.wires = graph.wires.filter { set.contains($0.from) && set.contains($0.to) }
+        g.code = []
+        return g.json()
+    }
+
+    /// Adds copied nodes under fresh names, offset by `by`, with their inner wires; one undo step.
+    func paste(_ d: [String: Any], by offset: CGPoint) {
+        let src = Graph(d)
+        guard !src.nodes.isEmpty else { return }
+        var names: [String: String] = [:]
+        var added: [FNode] = []
+        for n in src.nodes {
+            var m = n
+            m.id = uniqueID(for: n.id.replacingOccurrences(of: "[0-9]+$", with: "", options: .regularExpression), taken: added.map(\.id))
+            m.pos = CGPoint(x: n.pos.x + offset.x, y: n.pos.y + offset.y)
+            names[n.id] = m.id
+            added.append(m)
+        }
+        let wires = src.wires.compactMap { w -> FWire? in
+            guard let a = names[w.from], let b = names[w.to] else { return nil }
+            return FWire(from: a, port: w.port, to: b, tension: w.tension, points: w.points.map { CGPoint(x: $0.x + offset.x, y: $0.y + offset.y) })
+        }
+        guard change({ g in
+            g.nodes += added
+            g.wires += wires
+        }) else { return }
+        let ids = added.map(\.id)
+        select(.node(ids[ids.count - 1]), group: ids)
     }
 
     func connect(from: String, port: String, to: String, replacing old: FWire? = nil) {
@@ -698,6 +761,8 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             }
             graph = next
             undo = []
+            redo = []
+            committed = after
             canvas.reload()
             inspector.refresh()
             problem(savedDiagnostic)
@@ -722,9 +787,21 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         do {
             let doc = try currentSnapshot(p)
             let source = try metadata(doc.source, key, value)
-            _ = try save(["path": p, "source": source, "revision": doc.revision])
+            let result = try save(["path": p, "source": source, "revision": doc.revision])
             list.reload()
-            if p == path { loadRevision(p) }
+            guard p == path else { return }
+            revision = result.revision
+            savedDiagnostic = result.diagnostic
+            graph.meta = Graph(Core.dict("flow.parse", ["source": source])).meta
+            committed = source
+            writing = true
+            code.setSource(source)
+            writing = false
+            undo = []
+            redo = []
+            window.subtitle = graph.meta.str("name").isEmpty ? (p as NSString).lastPathComponent : graph.meta.str("name")
+            inspector.refresh()
+            problem(savedDiagnostic)
         } catch { problem(error.localizedDescription) }
     }
 
@@ -877,7 +954,10 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { finishDocument() }
 
-    func windowDidResignKey(_ notification: Notification) { canvas.cancelWireDrag() }
+    func windowDidResignKey(_ notification: Notification) {
+        canvas.cancelWireDrag()
+        toolbox.cancelQuickAdd()
+    }
 
     /// The window takes the launcher's surface: material, tint and ink.
     func applyTheme() {
@@ -1026,6 +1106,13 @@ enum FlowPrefs {
 final class FlowCanvas: NSView {
     weak var editor: FlowEditor?
     var selected: Selection = .none { didSet { if selected != oldValue { refresh() } } }
+    /// Every selected node, in selection order; the last is the one the inspector shows.
+    var group: [String] = [] { didSet { if group != oldValue { refresh() } } }
+    var selection: [String] {
+        var out = group
+        if case let .node(id) = selected, !out.contains(id) { out.append(id) }
+        return out
+    }
     var hover: Hover = .none { didSet { if hover != oldValue { refresh() } } }
     var pan = CGPoint(x: 0, y: 0)
     var zoom: CGFloat = 1
@@ -1074,8 +1161,9 @@ final class FlowCanvas: NSView {
     fileprivate func refresh() {
         needsDisplay = true
         ports.needsDisplay = true
+        let sel = Set(selection)
         for (id, v) in nodes {
-            v.body.selected = selected == .node(id)
+            v.body.selected = sel.contains(id)
             v.body.hovered = hover == .node(id)
             v.body.needsDisplay = true
         }
@@ -1101,7 +1189,7 @@ final class FlowCanvas: NSView {
             }()
             v.body.node = n
             v.body.kind = editor?.kinds[n.kind]
-            v.body.selected = selected == .node(n.id)
+            v.body.selected = selection.contains(n.id)
             v.alphaValue = 1
             v.body.needsDisplay = true
             v.setAccessibilityLabel((editor?.kinds[n.kind]?.title ?? n.kind) + ", " + n.id)
@@ -1118,7 +1206,9 @@ final class FlowCanvas: NSView {
         for n in graph.nodes {
             guard let v = nodes[n.id] else { continue }
             let o = toView(n.pos)
-            v.frame = NSRect(x: o.x, y: o.y, width: Self.size.width * zoom, height: Self.size.height * zoom)
+            let s = window?.backingScaleFactor ?? 2
+            func px(_ v: CGFloat) -> CGFloat { (v * s).rounded() / s }
+            v.frame = NSRect(x: px(o.x), y: px(o.y), width: px(Self.size.width * zoom), height: px(Self.size.height * zoom))
             v.bounds = NSRect(origin: .zero, size: Self.size)
         }
         (superview as? StageArea)?.map.update()
@@ -1274,7 +1364,7 @@ final class FlowCanvas: NSView {
             if sel {
                 for q in displayedWire(i, g.wires[i]).points.map(toView) {
                     let r = CGRect(x: q.x - 5.5, y: q.y - 5.5, width: 11, height: 11)
-                    ctx.setFillColor(NSColor.windowBackgroundColor.cgColor)
+                    ctx.setFillColor((Theme.current.background ?? .windowBackgroundColor).cgColor)
                     ctx.fillEllipse(in: r)
                     ctx.setStrokeColor(accent.cgColor)
                     ctx.setLineWidth(2)
@@ -1452,7 +1542,13 @@ final class FlowCanvas: NSView {
                 drag = .connect(w.from, w.port, nil)
             }
         case let .node(id):
-            editor.select(.node(id))
+            if !e.modifierFlags.intersection([.shift, .command]).isEmpty {
+                var ids = selection
+                if let k = ids.firstIndex(of: id) { ids.remove(at: k) } else { ids.append(id) }
+                editor.select(ids.last.map { .node($0) } ?? .none, group: ids)
+                return
+            }
+            editor.select(.node(id), group: selection.contains(id) ? selection : [])
             if e.clickCount == 2 { editor.inspector.focusName = true }
             if let n = graph.node(id) { drag = .node(id, toWorld(p), n.pos, false) }
             NSCursor.closedHand.set()
@@ -1544,10 +1640,12 @@ final class FlowCanvas: NSView {
         case let .node(id, _, origin, moved)?:
             if editor.toolbox.removing {
                 editor.toolbox.removing = false
+                if let i = editor.graph.nodes.firstIndex(where: { $0.id == id }) { editor.graph.nodes[i].pos = origin }
+                nodes[id]?.alphaValue = 1
                 editor.deleteNode(id)
             } else if moved, let now = graph.node(id)?.pos, now != origin {
                 if let i = editor.graph.nodes.firstIndex(where: { $0.id == id }) { editor.graph.nodes[i].pos = origin }
-                editor.change { g in if let i = g.nodes.firstIndex(where: { $0.id == id }) { g.nodes[i].pos = now } }
+                if !editor.change({ g in if let i = g.nodes.firstIndex(where: { $0.id == id }) { g.nodes[i].pos = now } }) { reload() }
             }
         case let .connect(id, port, .some)?:
             hover = .none
@@ -1635,25 +1733,63 @@ final class FlowCanvas: NSView {
     }
 
     private func nudge(_ dx: CGFloat, _ dy: CGFloat) {
-        guard case let .node(id) = selected else { return }
+        let ids = Set(selection)
         let s = FlowPrefs.grid
-        editor?.change { g in if let i = g.nodes.firstIndex(where: { $0.id == id }) { g.nodes[i].pos.x += dx * s; g.nodes[i].pos.y += dy * s } }
+        editor?.change { g in for i in g.nodes.indices where ids.contains(g.nodes[i].id) { g.nodes[i].pos.x += dx * s; g.nodes[i].pos.y += dy * s } }
+    }
+
+    private static let clipType = NSPasteboard.PasteboardType("net.computatorium.zwei.flow-nodes")
+
+    @objc func undo(_ sender: Any?) { editor?.undoLast() }
+    @objc func redo(_ sender: Any?) { editor?.redoLast() }
+
+    @objc override func selectAll(_ sender: Any?) {
+        let ids = graph.nodes.map(\.id)
+        editor?.select(ids.last.map { .node($0) } ?? .none, group: ids)
+    }
+
+    @objc func delete(_ sender: Any?) {
+        guard let editor else { return }
+        if !selection.isEmpty { return editor.delete(selection) }
+        if case let .wire(i) = selected, i < graph.wires.count {
+            let w = graph.wires[i]
+            editor.change { g in g.wires.removeAll { $0 == w } }
+            editor.select(.none)
+        }
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let d = editor?.clip(selection), let data = try? JSONSerialization.data(withJSONObject: d) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(data, forType: Self.clipType)
+        if let lua = Core.call("flow.render", ["graph": d]) as? String { pb.setString(lua, forType: .string) }
+    }
+
+    @objc func cut(_ sender: Any?) {
+        copy(sender)
+        editor?.delete(selection)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        var d = pb.data(forType: Self.clipType).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        if d == nil, let text = pb.string(forType: .string) { d = Core.dict("flow.parse", ["source": text]) }
+        guard let d else { return NSSound.beep() }
+        let step = CGFloat(Double(FlowPrefs.grid))
+        editor?.paste(d, by: CGPoint(x: step * 2, y: step * 2))
     }
 
     override func keyDown(with e: NSEvent) {
         guard let editor else { return }
         switch Keys.chord(e) {
-        case "delete", "forwarddelete":
-            if case let .node(id) = selected { editor.deleteNode(id) }
-            if case let .wire(i) = selected, i < graph.wires.count {
-                let w = graph.wires[i]
-                editor.change { g in g.wires.removeAll { $0 == w } }
-                editor.select(.none)
-            }
+        case "delete", "forwarddelete": delete(nil)
         case "cmd+z": editor.undoLast()
+        case "shift+cmd+z": editor.redoLast()
+        case "cmd+a": selectAll(nil)
         case "cmd+r": editor.run()
         case "cmd+0": fit(animated: true)
-        case "cmd+=", "cmd+shift+=": zoom(by: 1.25, at: CGPoint(x: bounds.midX, y: bounds.midY), animated: true)
+        case "cmd+=", "shift+cmd+=": zoom(by: 1.25, at: CGPoint(x: bounds.midX, y: bounds.midY), animated: true)
         case "cmd+-": zoom(by: 1 / 1.25, at: CGPoint(x: bounds.midX, y: bounds.midY), animated: true)
         case "left": hop(-1, 0)
         case "right": hop(1, 0)
@@ -1666,7 +1802,7 @@ final class FlowCanvas: NSView {
         case "tab": cycle(false)
         case "shift+tab": cycle(true)
         case "cmd+i": if case .node = selected { editor.inspector.focusName = true }
-        case "cmd+d": if case let .node(id) = selected { editor.duplicate(id) }
+        case "cmd+d": editor.duplicate(selection)
         case "cmd+l": editor.autoLayout()
         case "escape":
             cancelWireDrag()
@@ -1766,7 +1902,7 @@ final class FlowCanvas: NSView {
                 switch path.first {
                 case 0: editor.run()
                 case 1: editor.inspector.focusName = true
-                case 2: editor.duplicate(id)
+                case 2: editor.duplicate(self.selection)
                 case 4: self.picked(path, offset: 1)
                 case 5: editor.change { g in g.wires.removeAll { $0.from == id || $0.to == id } }
                 case 7: editor.deleteNode(id)
@@ -1871,6 +2007,18 @@ final class FlowCanvas: NSView {
     }
 }
 
+extension FlowCanvas: NSMenuItemValidation {
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case Selector(("undo:")): return editor?.canUndo == true
+        case Selector(("redo:")): return editor?.canRedo == true
+        case #selector(copy(_:)), #selector(cut(_:)): return !selection.isEmpty
+        case #selector(delete(_:)): return !selection.isEmpty || selected != .none
+        default: return true
+        }
+    }
+}
+
 final class PortLayer: NSView {
     weak var canvas: FlowCanvas?
 
@@ -1885,7 +2033,7 @@ final class PortLayer: NSView {
         func port(_ p: CGPoint, filled: Bool, color: NSColor, hot: Bool) {
             let r = (hot ? 7.5 : 5.5) * z
             let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
-            ctx.setFillColor(NSColor.windowBackgroundColor.cgColor)
+            ctx.setFillColor((Theme.current.background ?? .windowBackgroundColor).cgColor)
             ctx.fillEllipse(in: rect)
             ctx.setStrokeColor(color.cgColor)
             ctx.setLineWidth(2 * z)
@@ -2408,7 +2556,7 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         } else {
             let w = c.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
             var from: (String, String)?
-            if case let .node(id) = c.selected { from = (id, "out") }
+            if case let .node(id) = c.selected, let n = editor.graph.node(id), let port = editor.ports(n).first { from = (id, port) }
             let at = from.flatMap { editor.graph.node($0.0) }.map { CGPoint(x: $0.pos.x + 280, y: $0.pos.y) }
                 ?? CGPoint(x: w.x - FlowCanvas.size.width / 2, y: w.y - FlowCanvas.size.height / 2)
             editor.add(e, at: at, from: from)

@@ -83,6 +83,7 @@ enum Media {
         else if w > 0 { th = th * Double(w) / tw; tw = Double(w) }
         else if h > 0 { tw = tw * Double(h) / th; th = Double(h) }
         if mx > 0, !fast, Swift.max(tw, th) > Double(mx) { let f = Double(mx) / Swift.max(tw, th); tw *= f; th *= f }
+        guard tw.isFinite, th.isFinite, tw >= 1, th >= 1, tw <= 32_768, th <= 32_768 else { throw Fail("size out of range: use 1 to 32768 pixels") }
         let (fw, fh) = (Int(tw.rounded()), Int(th.rounded()))
         if fw != img.width || fh != img.height {
             let src = img
@@ -206,6 +207,8 @@ enum Media {
                     }
                 }
                 let scale = CGFloat(filter.pointPixelScale)
+                guard rect.width.isFinite, rect.height.isFinite, rect.width >= 1, rect.height >= 1,
+                      rect.width * scale <= 32_768, rect.height * scale <= 32_768 else { throw Fail("rect out of range") }
                 cfg.width = Int(rect.width * scale)
                 cfg.height = Int(rect.height * scale)
                 cfg.showsCursor = a.bool("cursor")

@@ -67,8 +67,8 @@ pub fn serve(paths: &Paths, spawner: Spawner) -> Result<(), ServeError> {
                 let spawned = std::thread::Builder::new()
                     .name("zwei-ipc-client".into())
                     .spawn(move || {
+                        let _slot = Slot(done);
                         handle(stream, spawner);
-                        done.fetch_sub(1, Ordering::AcqRel);
                     });
                 if spawned.is_err() {
                     clients.fetch_sub(1, Ordering::AcqRel);
@@ -79,9 +79,18 @@ pub fn serve(paths: &Paths, spawner: Spawner) -> Result<(), ServeError> {
     Ok(())
 }
 
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn same_user(stream: &UnixStream) -> bool {
     let (mut uid, mut gid) = (0, 0);
+    // SAFETY: getpeereid writes two ids for a live socket.
     unsafe {
         libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid()
     }
@@ -127,6 +136,8 @@ fn handle(stream: UnixStream, spawner: Spawner) {
     let Ok(watch) = stream.try_clone() else {
         return;
     };
+    // An idle client gives its slot back.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
     let mut reader = BufReader::new(stream);
     loop {
         let mut buf = Vec::new();

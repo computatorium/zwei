@@ -123,6 +123,10 @@ return {
     { "engines", {}, type = "map", title = "Search Engines", group = "Searches" },
     { "links", { GitHub = "https://github.com" }, type = "map", title = "Quicklinks", group = "Searches" },
   },
+  spans = function(text)
+    local key = text:match("^(%S+)%s+%S")
+    if key and (ENGINES[key] or zwei.opt.web.engines[key]) then return { { 1, #key, "prefix" } } end
+  end,
   sources = {
     { name = "web", title = "Web", icon = "symbol:globe", min_query = 2, query = query, frecency = false, weight = 1.1 },
     { name = "web.fallback", title = "Web", fallback = true, min_query = 1, query = fallback, frecency = false },

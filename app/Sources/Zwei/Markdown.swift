@@ -34,7 +34,7 @@ enum Markdown {
             let a = NSAttributedString(string: letters.isEmpty ? "?" : letters, attributes: [.font: NSFont.systemFont(ofSize: size * 0.4, weight: .medium),
                                                                                           .foregroundColor: NSColor.white])
             let sz = a.size()
-            a.draw(at: NSPoint(x: (r.width - sz.width) / 2, y: (r.height - sz.height) / 2))
+            a.draw(at: NSPoint(x: ((r.width - sz.width) / 2).rounded(), y: ((r.height - sz.height) / 2).rounded()))
             return true
         }
     }
@@ -78,7 +78,7 @@ enum Markdown {
                 m.addAttribute(.font, value: f, range: r)
             }
             m.enumerateAttribute(.link, in: full) { v, r, _ in
-                if v != nil { m.addAttribute(.foregroundColor, value: NSColor.linkColor, range: r) }
+                if v != nil { m.addAttribute(.foregroundColor, value: th.accent, range: r) }
             }
             return m
         }
@@ -161,7 +161,7 @@ enum Markdown {
                     i += 1
                 }
                 let m = inline(q.joined(separator: " "), font: body, color: th.dim)
-                m.insert(NSAttributedString(string: "┃ ", attributes: [.font: body, .foregroundColor: NSColor.tertiaryLabelColor]), at: 0)
+                m.insert(NSAttributedString(string: "┃ ", attributes: [.font: body, .foregroundColor: th.faint]), at: 0)
                 m.append(NSAttributedString(string: "\n"))
                 m.addAttribute(.paragraphStyle, value: style(10, indent: 4, head: 18), range: NSRange(location: 0, length: m.length))
                 out.append(m)

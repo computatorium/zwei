@@ -25,40 +25,37 @@ final class ProgressHUD {
     private let label = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
     private let bar = NSProgressIndicator()
-    private let cancel = NSButton()
+    private let cancel: NSButton
     private var started = Date()
 
     init(id: String) {
         self.id = id
-        panel = .overlay(level: .statusBar, radius: 20)
+        panel = .overlay(level: .statusBar, radius: UI.Radius.hud - 3)
+        cancel = UI.iconButton("xmark.circle.fill", "Cancel", size: 17, target: nil, action: nil)
         let t = Theme.current
-        label.font = t.font(13, .semibold)
+        label.font = t.font(UI.Size.body, .semibold)
         label.textColor = t.text
         label.lineBreakMode = .byTruncatingMiddle
-        detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        detail.font = UI.digits(t.font(UI.Size.caption))
         detail.textColor = t.dim
         detail.lineBreakMode = .byTruncatingMiddle
         bar.style = .bar
         bar.controlSize = .small
         bar.minValue = 0
         bar.maxValue = 1
-        cancel.bezelStyle = .circular
-        cancel.isBordered = false
-        cancel.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Cancel")?
-            .withSymbolConfiguration(.init(pointSize: 17, weight: .regular).applying(.init(hierarchicalColor: t.dim)))
+        cancel.contentTintColor = t.dim
         cancel.target = self
         cancel.action = #selector(stop)
-        cancel.toolTip = "Cancel"
-        let w: CGFloat = 360, h: CGFloat = 74
+        let w: CGFloat = 360, h: CGFloat = 76, inset = UI.Space.l, text = w - inset * 2 - 24 - UI.Space.m
         let box = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
         for v in [label, detail, bar, cancel] as [NSView] { box.addSubview(v) }
-        label.frame = NSRect(x: 18, y: 44, width: w - 64, height: 18)
-        bar.frame = NSRect(x: 18, y: 28, width: w - 64, height: 12)
-        detail.frame = NSRect(x: 18, y: 9, width: w - 64, height: 15)
-        cancel.frame = NSRect(x: w - 40, y: 24, width: 26, height: 26)
+        label.frame = NSRect(x: inset, y: 46, width: text, height: 18)
+        bar.frame = NSRect(x: inset, y: 30, width: text, height: 12)
+        detail.frame = NSRect(x: inset, y: 12, width: text, height: 16)
+        cancel.frame = NSRect(x: w - inset - 24, y: 24, width: 24, height: 24)
         let area = Theme.mouseScreen?.visibleFrame ?? .zero
-        let offset = CGFloat(ProgressHUD.shown.count) * (h + 10)
-        panel.setFrame(NSRect(x: area.maxX - w - 18, y: area.maxY - h - 18 - offset, width: w, height: h), display: false)
+        let offset = CGFloat(ProgressHUD.shown.count) * (h + UI.Space.s)
+        panel.setFrame(NSRect(x: area.maxX - w - inset, y: area.maxY - h - inset - offset, width: w, height: h).integral, display: false)
         panel.show(box)
         panel.ignoresMouseEvents = false
     }
@@ -145,7 +142,7 @@ extension Host {
             var seen = Set<String>()
             var out: [[String: Any]] = []
             for app in ([def].compactMap { $0 } + NSWorkspace.shared.urlsForApplications(toOpen: u)) where seen.insert(app.path).inserted {
-                let name = FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
+                let name = Switcher.appName(app.path)
                 out.append(["name": name, "path": app.path, "default": app == def])
             }
             let head = out.prefix(1)
@@ -178,9 +175,19 @@ extension Host {
             if AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, a.bool("ask")) != noErr { return ["error": "denied"] }
             let script = verb == "info" ? "tell application \"Finder\"\nactivate\nrepeat with f in {\(list)}\nopen information window of (f as alias)\nend repeat\nend tell"
                 : "tell application \"Finder\" to delete {\(list)}"
-            var err: NSDictionary?
-            NSAppleScript(source: script)?.executeAndReturnError(&err)
-            if let err { return ["error": err[NSAppleScript.errorMessage] as? String ?? "Finder refused"] }
+            func run() -> String? {
+                var err: NSDictionary?
+                NSAppleScript(source: script)?.executeAndReturnError(&err)
+                return err.map { $0[NSAppleScript.errorMessage] as? String ?? "Finder refused" }
+            }
+            guard verb == "info" else { return run().map { ["error": $0] } ?? true }
+            let lane = OSA.lane(script)
+            lane.q.async {
+                do { _ = try OSA.run(script, js: false, args: [], lane: lane) } catch {
+                    let e = (error as? Fail)?.msg ?? error.localizedDescription
+                    DispatchQueue.main.async { Toast.show(e, kind: "error") }
+                }
+            }
             return true
         }
         on("files.trash") { a in

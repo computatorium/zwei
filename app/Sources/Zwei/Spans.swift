@@ -1,0 +1,198 @@
+import AppKit
+
+/// Query highlighting: span kinds, the theme palette, and text views that paint spans without touching the text.
+enum Spans {
+    static let kinds = ["number", "operator", "unit", "function", "variable", "keyword", "date", "entity", "prefix", "comment"]
+    /// Kinds drawn as chips in the chip style, and underlined in the underline style; the rest only take a colour.
+    static let chips: Set<String> = ["prefix", "entity", "date", "unit", "variable"]
+
+    /// `[loc, len, "kind", …]` in UTF-16 offsets, from the engine or a `ui.pad` node.
+    static func parse(_ flat: [Any]) -> [(NSRange, String)] {
+        var out: [(NSRange, String)] = []
+        var i = 0
+        while i + 2 < flat.count {
+            if let loc = (flat[i] as? NSNumber)?.intValue, let len = (flat[i + 1] as? NSNumber)?.intValue,
+               let kind = flat[i + 2] as? String, loc >= 0, len > 0 {
+                out.append((NSRange(location: loc, length: len), kind))
+            }
+            i += 3
+        }
+        return out
+    }
+}
+
+extension Theme {
+    /// A kind's colour: the theme's `token_<kind>`, or one derived from the accent and kept legible on the background.
+    func spanColor(_ kind: String) -> NSColor {
+        if let c = tokens[kind] { return c.contrasting(toward: text) }
+        switch kind {
+        case "operator", "keyword": return dim
+        case "comment": return faint
+        default: break
+        }
+        let shift: [String: CGFloat] = ["unit": 0.08, "function": -0.10, "variable": 0.16, "date": 0.42, "entity": 0.58]
+        let d = shift[kind] ?? 0, accent = accent, ink = text, back = background
+        return NSColor(name: nil) { appearance in
+            var out = ink
+            appearance.performAsCurrentDrawingAppearance {
+                guard let a = accent.usingColorSpace(.sRGB), let t = ink.usingColorSpace(.sRGB),
+                      let b = (back ?? .windowBackgroundColor).usingColorSpace(.sRGB) else { return }
+                var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, al: CGFloat = 0
+                a.getHue(&h, saturation: &s, brightness: &v, alpha: &al)
+                var hue = (h + d).truncatingRemainder(dividingBy: 1)
+                if hue < 0 { hue += 1 }
+                let base = NSColor(colorSpace: .sRGB, hue: hue, saturation: max(s, 0.45), brightness: max(v, 0.55), alpha: 1)
+                let bl = Theme.lum(b)
+                func contrast(_ c: NSColor) -> CGFloat {
+                    let l = Theme.lum(c)
+                    return (max(l, bl) + 0.05) / (min(l, bl) + 0.05)
+                }
+                var c = base
+                for f in stride(from: CGFloat(0), through: 0.8, by: 0.1) {
+                    c = base.blended(withFraction: f, of: t.withAlphaComponent(1)) ?? base
+                    if contrast(c) >= 3.5 { break }
+                }
+                out = c.contrasting(toward: t)
+            }
+            return out
+        }
+    }
+}
+
+/// A text view that draws spans with temporary attributes and, in the chip style, rounded fills behind them.
+/// It never changes the text storage, the selection, undo or marked text.
+class SpanTextView: NSTextView {
+    private(set) var spans: [(NSRange, String)] = []
+    private var spannedText = ""
+    var theme = Theme.current { didSet { restyle() } }
+    /// Keys handled before the text view: return true to swallow the event.
+    var onKey: ((NSEvent) -> Bool)?
+
+    func apply(spans new: [(NSRange, String)]) {
+        let n = (string as NSString).length
+        let clamped = new.compactMap { r, k -> (NSRange, String)? in
+            let end = min(r.location + r.length, n)
+            return r.location < end ? (NSRange(location: r.location, length: end - r.location), k) : nil
+        }
+        let same = spannedText == string && clamped.count == spans.count
+            && zip(clamped, spans).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
+        if same { return }
+        spans = clamped
+        spannedText = string
+        restyle()
+    }
+
+    private func restyle() {
+        guard let lm = layoutManager else { return }
+        let all = NSRange(location: 0, length: (string as NSString).length)
+        for key in [NSAttributedString.Key.foregroundColor, .underlineStyle, .underlineColor] {
+            lm.removeTemporaryAttribute(key, forCharacterRange: all)
+        }
+        let style = theme.tokenStyle
+        if style != "off" {
+            let marked = hasMarkedText() ? markedRange() : NSRange(location: NSNotFound, length: 0)
+            for (r, k) in spans where NSMaxRange(r) <= all.length {
+                if marked.location != NSNotFound, NSIntersectionRange(r, marked).length > 0 || r.location == marked.location { continue }
+                let c = theme.spanColor(k)
+                lm.addTemporaryAttribute(.foregroundColor, value: c, forCharacterRange: r)
+                if style == "underline", Spans.chips.contains(k) {
+                    lm.addTemporaryAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, forCharacterRange: r)
+                    lm.addTemporaryAttribute(.underlineColor, value: c, forCharacterRange: r)
+                }
+            }
+        }
+        needsDisplay = true
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard theme.tokenStyle == "chip", let lm = layoutManager, let tc = textContainer else { return }
+        let n = (string as NSString).length
+        let origin = textContainerOrigin
+        for (r, k) in spans where Spans.chips.contains(k) && NSMaxRange(r) <= n {
+            let glyphs = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+            let fill = theme.spanColor(k).withAlphaComponent(0.18)
+            lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                       in: tc) { box, _ in
+                let line = lm.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+                var b = box.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -1.5, dy: 0)
+                b.size.height = min(b.height, line.height)
+                guard b.intersects(rect) else { return }
+                fill.setFill()
+                NSBezierPath(roundedRect: b, xRadius: 4, yRadius: 4).fill()
+            }
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if onKey?(event) == true { return }
+        super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, onKey?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        if hasMarkedText() { restyle() }
+    }
+}
+
+/// The launcher's search field: a plain-text field whose field editor paints query spans.
+final class QueryField: NSTextField {
+    private final class Cell: NSTextFieldCell {
+        static let editor: SpanTextView = {
+            let t = SpanTextView()
+            t.isFieldEditor = true
+            t.isRichText = false
+            t.importsGraphics = false
+            t.allowsUndo = true
+            t.isAutomaticQuoteSubstitutionEnabled = false
+            t.isAutomaticDashSubstitutionEnabled = false
+            t.isAutomaticTextReplacementEnabled = false
+            return t
+        }()
+        override func fieldEditor(for controlView: NSView) -> NSTextView? { Self.editor }
+    }
+
+    override class var cellClass: AnyClass? { get { Cell.self } set {} }
+
+    private var styled = false
+    var theme = Theme.current {
+        didSet { (currentEditor() as? SpanTextView)?.theme = theme }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        if styled {
+            styled = false
+            let s = stringValue
+            stringValue = s
+        }
+        Cell.editor.theme = theme
+        return super.becomeFirstResponder()
+    }
+
+    /// Spans for `text`, as the engine sent them; ignored when the field already shows something else.
+    func setSpans(_ flat: [Any], for text: String) {
+        guard stringValue == text else { return }
+        let spans = Spans.parse(flat)
+        if let editor = currentEditor() as? SpanTextView {
+            editor.apply(spans: spans)
+            return
+        }
+        guard !spans.isEmpty || styled else { return }
+        styled = !spans.isEmpty && theme.tokenStyle != "off"
+        guard styled, let font else { stringValue = text; return }
+        let a = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: textColor ?? theme.text])
+        let n = a.length
+        for (r, k) in spans where NSMaxRange(r) <= n {
+            a.addAttribute(.foregroundColor, value: theme.spanColor(k), range: r)
+            if theme.tokenStyle == "underline", Spans.chips.contains(k) {
+                a.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: r)
+            }
+        }
+        attributedStringValue = a
+    }
+}

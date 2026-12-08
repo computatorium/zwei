@@ -9,7 +9,7 @@ local function fetch()
   local file = zwei.paths.data .. "/nowplaying-" .. zwei.str.slug(T.id) .. ".img"
   if T.app == "Spotify" then
     local url = zwei.sh { "osascript", "-e", 'tell application "Spotify" to artwork url of current track' }
-    if url and url:match("^https?://") then zwei.sh { "curl", "-sLo", file, (url:gsub("%s+$", "")) } end
+    if url and url:match("^https://") then zwei.sh { "curl", "-sL", "-m", "10", "--proto", "=https", "-o", file, (url:gsub("%s+$", "")) } end
   else
     zwei.sh { "osascript", "-e", ([[tell application "Music" to set d to raw data of artwork 1 of current track
 set f to open for access POSIX file %s with write permission

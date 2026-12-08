@@ -138,8 +138,15 @@ enum Cmd {
     },
     /// Print versions
     Version,
-    /// Generate shell completions
-    Completions { shell: clap_complete::Shell },
+    /// Print shell completions for zsh, bash, fish or nu
+    ///
+    /// `zwei install` adds them where shells already look: fish completions, Homebrew's zsh
+    /// site-functions, bash-completion and the nushell autoload folder. Elsewhere, write one yourself,
+    /// for example `zwei completions zsh > ~/.zfunc/_zwei` with `~/.zfunc` on your fpath
+    Completions {
+        #[arg(value_parser = ["zsh", "bash", "fish", "nu", "elvish", "powershell"])]
+        shell: String,
+    },
     /// Serve the Model Context Protocol on stdio for AI agents
     Mcp,
     /// Open Zwei Help at a topic, or print it as Markdown when piped
@@ -399,7 +406,7 @@ fn config(ctx: &mut Ctx, cmd: ConfigCmd) -> Result<(), String> {
             }
             let editor = std::env::var("VISUAL")
                 .or_else(|_| std::env::var("EDITOR"))
-                .unwrap_or_else(|_| "open".into());
+                .unwrap_or_else(|_| "open -W -t".into());
             let status = std::process::Command::new("/bin/sh")
                 .arg("-c")
                 .arg(format!("{editor} \"$1\""))
@@ -642,7 +649,10 @@ fn copy_tree(prefix: &str, dest: &std::path::Path, keep_existing: bool) -> Resul
 }
 
 fn editor(ctx: &mut Ctx, cmd: EditorCmd) -> Result<(), String> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .ok_or("Set HOME to your home folder, then run this again.")?;
     if !matches!(cmd, EditorCmd::Install { dry_run: true, .. }) {
         let types = ctx
             .rpc("types.options", JV::Null)
@@ -1138,7 +1148,8 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                         if stdout {
                             print!("{out}");
                         } else if out != src {
-                            std::fs::write(f, &out).map_err(|e| e.to_string())?;
+                            zwei_core::writer::atomic(f, out.as_bytes())
+                                .map_err(|e| e.to_string())?;
                             println!("formatted {}", f.display());
                         }
                     }
@@ -1162,12 +1173,16 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                     _ => {
                         let path = std::fs::canonicalize(f).map_err(|e| e.to_string())?;
                         ctx.rpc("flow.run", json!({ "path": path, "input": input }))?;
-                        if let Some(core) = ctx.core.clone() {
+                        {
+                            // Headless, pump the engine; with the app running, poll it over IPC.
                             let end = Instant::now() + Duration::from_secs(120);
                             while Instant::now() < end
                                 && ctx.rpc("flow.busy", JV::Null)?.as_u64().unwrap_or(0) > 0
                             {
-                                core.pump_for(Duration::from_millis(20));
+                                match ctx.core.clone() {
+                                    Some(core) => core.pump_for(Duration::from_millis(20)),
+                                    None => std::thread::sleep(Duration::from_millis(50)),
+                                }
                             }
                             if ctx.rpc("flow.busy", JV::Null)?.as_u64().unwrap_or(0) > 0 {
                                 return Err("Workflow is still running after 120 seconds".into());
@@ -1340,9 +1355,7 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
         }
         Cmd::Mcp => mcp::serve(ctx.paths.clone())?,
         Cmd::Help { topic, print } => help(ctx, &topic.join(" "), print)?,
-        Cmd::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "zwei", &mut std::io::stdout());
-        }
+        Cmd::Completions { shell } => print!("{}", completion(&shell).unwrap_or_default()),
     }
     Ok(())
 }
@@ -1364,4 +1377,45 @@ fn main() {
         }
         std::process::exit(1);
     }
+}
+
+/// Completion script for `shell`; nushell gets `extern` signatures walked from the clap tree.
+pub fn completion(shell: &str) -> Option<String> {
+    let mut cmd = Cli::command();
+    if shell == "nu" {
+        fn walk(c: &clap::Command, name: &str, out: &mut String) {
+            out.push_str(&format!("export extern \"{name}\" [\n"));
+            for a in c.get_arguments().filter(|a| !a.is_hide_set()) {
+                let ty = if a.get_action().takes_values() {
+                    ": string"
+                } else {
+                    ""
+                };
+                if let Some(l) = a.get_long() {
+                    let s = a.get_short().map(|s| format!("(-{s})")).unwrap_or_default();
+                    out.push_str(&format!("  --{l}{s}{ty}\n"));
+                } else if a.is_positional() {
+                    let id = a.get_id().as_str().replace('_', "-");
+                    let many = a.get_num_args().is_some_and(|r| r.max_values() > 1);
+                    out.push_str(&if many {
+                        format!("  ...{id}: string\n")
+                    } else {
+                        format!("  {id}?: string\n")
+                    });
+                }
+            }
+            out.push_str("]\n");
+            for sub in c.get_subcommands().filter(|s| !s.is_hide_set()) {
+                walk(sub, &format!("{name} {}", sub.get_name()), out);
+            }
+        }
+        cmd.build();
+        let mut out = String::new();
+        walk(&cmd, "zwei", &mut out);
+        return Some(out);
+    }
+    let sh: clap_complete::Shell = shell.parse().ok()?;
+    let mut out = Vec::new();
+    clap_complete::generate(sh, &mut cmd, "zwei", &mut out);
+    String::from_utf8(out).ok()
 }

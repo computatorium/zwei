@@ -31,7 +31,7 @@ local function notes(v, query)
   local argv = { "find", v.path, "-name", "*.md", "-not", "-path", "*/.*" }
   local files = u.lines(u.sh(argv, { timeout = 10 }))
   if query and query ~= "" then
-    local hits = u.lines(zwei.sh({ "grep", "-rliF", "--include=*.md", "--exclude-dir=.obsidian", query, v.path }, { timeout = 10 }) or "")
+    local hits = u.lines(zwei.sh({ "grep", "-rliF", "--include=*.md", "--exclude-dir=.obsidian", "-e", query, v.path }, { timeout = 10 }) or "")
     local seen = {}
     for _, f in ipairs(hits) do seen[f] = true end
     local q = query:lower()
