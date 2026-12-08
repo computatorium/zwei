@@ -414,7 +414,6 @@ fn calculator_offline_and_speed() {
 }
 
 #[test]
-#[ignore = "calculator pad and spans are still being built"]
 fn calculator_env_pad_and_spans() {
     let (_root, core) = boot();
     let lua = core.lua();
