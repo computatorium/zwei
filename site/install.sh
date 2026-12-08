@@ -26,13 +26,16 @@ check_apple_tools() {
     swiftc=$(xcrun --find swiftc 2>/dev/null) || swiftc=''
     swift_version=''
     if [ -n "$swiftc" ]; then
-        swift_version=$("$swiftc" --version | sed -n 's/.*Swift version \([0-9][0-9.]*\).*/\1/p' | head -1)
+        swift_version=$("$swiftc" --version 2>&1 | sed -n 's/.*Swift version \([0-9][0-9.]*\).*/\1/p' | head -1)
     fi
     if ! at_least "$sdk" 26 0 || ! at_least "$swift_version" 6 2; then
         fail "Update Command Line Tools or select Xcode 26 or later. The build needs the macOS 26 SDK and Swift 6.2 or later."
     fi
     PATH="$(dirname "$swiftc"):$PATH"
-    export PATH
+    SDKROOT=$(xcrun --sdk macosx --show-sdk-path) || fail "Could not find the macOS SDK. Run xcode-select --install, then rerun this script."
+    CC=/usr/bin/clang CXX=/usr/bin/clang++
+    CFLAGS="-isysroot $SDKROOT" CPPFLAGS="-isysroot $SDKROOT" CXXFLAGS="-isysroot $SDKROOT"
+    export PATH SDKROOT CC CXX CFLAGS CPPFLAGS CXXFLAGS
 }
 rust_ready() {
     command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1 || return 1

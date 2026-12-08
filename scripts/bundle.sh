@@ -29,6 +29,9 @@ out="$root/dist/Zwei.app"
 bundle_id=net.computatorium.zwei
 cd "$root"
 . "$root/scripts/env.sh"
+: "${SDKROOT:=$(xcrun --sdk macosx --show-sdk-path)}" "${CC:=/usr/bin/clang}" "${CXX:=/usr/bin/clang++}"
+: "${CFLAGS=-isysroot $SDKROOT}" "${CPPFLAGS=-isysroot $SDKROOT}" "${CXXFLAGS=-isysroot $SDKROOT}"
+export SDKROOT CC CXX CFLAGS CPPFLAGS CXXFLAGS
 target_dir=${CARGO_TARGET_DIR:-"$root/target"}
 case "$target_dir" in /*) ;; *) target_dir="$root/$target_dir" ;; esac
 export ZWEI_LIB_DIR="$target_dir/release"
