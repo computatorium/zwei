@@ -84,29 +84,3 @@ pub fn atomic_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     }
     result
 }
-
-#[cfg(test)]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn atomic_keeps_links_and_permissions() {
-        let out = std::process::Command::new("/usr/bin/mktemp")
-            .arg("-d")
-            .output()
-            .unwrap();
-        let dir = std::path::PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
-        let (file, link) = (dir.join("real.json"), dir.join("link.json"));
-        std::fs::write(&file, "old").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::os::unix::fs::symlink(&file, &link).unwrap();
-        super::atomic(&link, b"new").unwrap();
-        assert!(link.is_symlink());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}

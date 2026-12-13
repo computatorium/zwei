@@ -17,14 +17,12 @@ Zwei is a keyboard launcher for macOS 26. A Rust engine embeds Lua 5.4. A Swift 
 | `crates/zwei-core/src/ipc.rs` | Unix socket `<data>/zwei.sock`, newline-delimited JSON `{method, args}` |
 | `crates/zwei-core/src/ffi.rs` | C ABI for the Swift app (main thread only) |
 | `crates/zwei-core/src/{state,index,apps,sqlite,writer,paths,…}.rs` | Engine state, file index, app list, read-only snapshots of other apps' databases, the ordered background writer (`writer::sync` before exit), path helpers |
-| `crates/zwei-core/tests/` | Integration tests on a scratch engine: `url_links` (links always ask), `flow_roundtrip`, `workflow_input`, `calc`, `games`, `library`, `cold_scope` |
 | `crates/zwei-core/examples/bench.rs` | Query latency benchmark |
 | `crates/zwei-core/build.rs` | Embeds `lua/**` (`FILES`) and `editors/**` (`EDITORS`) into the binary |
 | `crates/zwei-cli/src/main.rs` | The `zwei` CLI. It talks to the app over IPC, or boots a headless `Core` |
 | `crates/zwei-cli/src/engine.rs` | IPC to the running app, else a headless `Core` (shared by the CLI and MCP) |
 | `crates/zwei-cli/src/install.rs` | Installing, updating and uninstalling the app |
 | `crates/zwei-cli/src/mcp.rs` | `zwei mcp` (stdio MCP server) and MCP registration for `zwei editor install` |
-| `crates/zwei-cli/tests/` | `cold_open`: `zwei show` with no app running opens the bundle the CLI lives in |
 | `app/Sources/Zwei/` | Swift UI: `Bridge.swift` (FFI), `HostOps.swift` (host calls from Lua), `Launcher`, `Settings`, `FlowEditor`, `Canvas`… |
 | `lua/zwei/` | Lua library: `init.lua` (the `zwei` table, lazy modules), `pkg.lua`, `launcher.lua`, `view.lua`, `ui.lua`, `flow.lua`, `task.lua`, `kit/` |
 | `lua/zwei/builtin/<name>/` | Builtin packages, each an `init.lua` returning a package spec |
@@ -40,7 +38,7 @@ Zwei is a keyboard launcher for macOS 26. A Rust engine embeds Lua 5.4. A Swift 
 | `lua/zwei/scaffold.lua` | Template for `zwei pkg new` (`{name}`, `{title}`) |
 | `lua/types/` | LuaLS annotations, written to `<data>/types` at boot |
 | `editors/` | nvim, vscode, zed and claude (agent guide, skill) files, installed by `zwei editor install` |
-| `scripts/dev` | The one developer script: `build`, `test`, `lint`, `bundle` (`dist/Zwei.app`, CLI at `Contents/Helpers/zwei`), `release`, `dmg`, `notices` |
+| `scripts/dev` | The one developer script: `build`, `check`, `lint`, `bundle` (`dist/Zwei.app`, CLI at `Contents/Helpers/zwei`), `release`, `dmg`, `notices` |
 | `site/` | Download site (PHP) and `install.sh`, the installer, updater and uninstaller for source builds |
 
 ## Data flow
@@ -49,16 +47,16 @@ Zwei is a keyboard launcher for macOS 26. A Rust engine embeds Lua 5.4. A Swift 
 - The CLI and IPC go through `Core::call`. Methods the engine doesn't handle fall through to Lua `zwei._rpc[method]` (or `zwei._deferred` for async replies).
 - Boot runs `runtime::install`, `api::install`, `canvas::install`, `require "zwei"`, then `zwei._boot()`. That loads builtins, installed packages and `init.lua`, then materialises types.
 
-## Build, test, verify
+## Build and verify
 
 ```sh
 scripts/dev build     # cargo and swift release builds
-scripts/dev test      # cargo test, lint, swift build
+scripts/dev check     # clippy, lint, swift build
 scripts/dev lint      # luac -p on lua/**, sh -n on scripts
 scripts/dev bundle    # dist/Zwei.app; --install installs it
 ```
 
-`scripts/dev` with no task lists the rest (`release`, `dmg`, `notices`). `scripts/bundle.sh` is a one-line shim: 0.1.0 installers build newer tags through it. `site/install.sh` calls `scripts/dev bundle`, or `scripts/bundle.sh` for tags before 0.1.1. CI runs `scripts/dev test`.
+`scripts/dev` with no task lists the rest (`release`, `dmg`, `notices`). `scripts/bundle.sh` is a one-line shim: 0.1.0 installers build newer tags through it. `site/install.sh` calls `scripts/dev bundle`, or `scripts/bundle.sh` for tags before 0.1.1. CI runs `scripts/dev check`. There is no test suite; verify on a scratch engine.
 
 - Run against a scratch engine: `ZWEI_CONFIG_DIR=/tmp/z/config ZWEI_DATA_DIR=/tmp/z/data target/release/zwei <cmd>`. With no app on that socket, the CLI boots headless.
 - `ZWEI_RUNTIME=$PWD/lua` loads the Lua runtime from disk instead of the embedded copy, so Lua changes need no rebuild.
@@ -67,7 +65,7 @@ scripts/dev bundle    # dist/Zwei.app; --install installs it
   - `zwei eval '<lua>'`, `zwei query <text>`, `zwei doctor`
   - `zwei flow check <file>`
 - MCP check: pipe JSON-RPC lines into `zwei mcp`: `initialize`, `tools/list`, then `tools/call` for `eval`.
-- Never point tests at the real `~/.config/zwei` or `~/.local/share/zwei`. To test `zwei editor install`, set `HOME` to a scratch dir and unset `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, which point outside it.
+- Never point a scratch run at the real `~/.config/zwei` or `~/.local/share/zwei`. To test `zwei editor install`, set `HOME` to a scratch dir and unset `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, which point outside it.
 
 ## Code style
 

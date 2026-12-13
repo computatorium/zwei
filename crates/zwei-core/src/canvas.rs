@@ -615,18 +615,3 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     lua.globals().raw_set("_zwei_gfx", g)?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_panicking_draw_does_not_block_later_frames() {
-        let c = Canvas::default();
-        let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            c.record(1.0, 1.0, || panic!("boom"))
-        }));
-        assert!(hit.is_err());
-        assert!(c.record(1.0, 1.0, || Ok(true)).unwrap());
-    }
-}

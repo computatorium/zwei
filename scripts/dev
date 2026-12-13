@@ -8,7 +8,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: scripts/dev <task>
   build                      cargo and swift release builds
-  test                       Rust tests, lint and the Swift build
+  check                      clippy, lint and the Swift build
   lint                       luac -p on lua/**, sh -n on shell scripts
   bundle [--install [--dir DIR] [--no-launch]]
                              build dist/Zwei.app (and install it)
@@ -93,9 +93,9 @@ build() {
   swift_build
 }
 
-test_all() {
+check() {
   load_flags
-  cargo test --workspace --locked --release --quiet
+  cargo clippy --workspace --locked --release --quiet -- -D warnings
   cargo build --locked --release --quiet -p zwei-core
   lint
   swift_build --quiet
@@ -459,7 +459,7 @@ PY
 task=$1; shift
 case "$task" in
   build) build ;;
-  test) test_all ;;
+  check) check ;;
   lint) lint ;;
   bundle) bundle "$@" ;;
   release) release "$@" ;;

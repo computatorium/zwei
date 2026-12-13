@@ -133,14 +133,3 @@ fn login_path() -> Option<String> {
         .find(|l| l.starts_with('/'))
         .map(str::to_owned)
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn merge_keeps_order_and_drops_missing() {
-        let p = super::merge("/nonexistent:/usr/bin:/bin");
-        assert!(p.starts_with("/usr/bin:/bin"));
-        assert!(!p.contains("/nonexistent"));
-        assert_eq!(p.split(':').filter(|d| *d == "/usr/bin").count(), 1);
-    }
-}

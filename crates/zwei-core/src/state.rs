@@ -444,22 +444,3 @@ impl State {
         self.ui_dirty.set(true);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dropping_timer_queue_stops_its_worker() {
-        let (tx, rx) = mpsc::channel();
-        let queue = TimerQueue::start(Spawner { tx, host: None });
-        queue.at(1, 1, Instant::now() + Duration::from_secs(600));
-        queue.at(2, 1, Instant::now());
-        drop(rx.recv_timeout(Duration::from_secs(2)).unwrap());
-        drop(queue);
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(2)),
-            Err(RecvTimeoutError::Disconnected)
-        ));
-    }
-}

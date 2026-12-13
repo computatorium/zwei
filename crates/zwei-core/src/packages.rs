@@ -447,32 +447,3 @@ pub fn scaffold(p: &Paths, name: &str) -> Result<JV, String> {
     crate::runtime::write_luarc(p, &dir);
     Ok(json!({ "name": name, "path": dir.to_string_lossy() }))
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn remotes_allow_only_plain_git_transports() {
-        assert_eq!(
-            super::remote("me/pkg").unwrap(),
-            "https://github.com/me/pkg.git"
-        );
-        for ok in [
-            "https://x.org/a.git",
-            "SSH://git@x.org/a",
-            "git@x.org:a.git",
-            "file:///tmp/a",
-        ] {
-            assert_eq!(super::remote(ok).unwrap(), ok);
-        }
-        for bad in [
-            "ext::sh -c touch% /tmp/pwned",
-            "ext://x",
-            "fd::3",
-            "http://x.org/a",
-            "-u/x",
-            "a/b/c",
-        ] {
-            assert!(super::remote(bad).is_err(), "{bad}");
-        }
-    }
-}

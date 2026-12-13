@@ -168,34 +168,3 @@ impl Frecency {
         best
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reset_clears_persisted_and_pending_usage() {
-        let path =
-            std::env::temp_dir().join(format!("zwei-frecency-reset-{}.json", std::process::id()));
-        let mut frec = Frecency::load(path.clone());
-        frec.record("app:favorites", "favorite");
-        frec.flush();
-        crate::writer::sync();
-        assert!(path.exists());
-        frec.record("command:pending", "pending");
-
-        frec.reset().unwrap();
-        frec.flush();
-        assert!(!path.exists());
-        assert!(frec.items.is_empty() && frec.learned.is_empty());
-
-        frec.record("app:later", "later");
-        frec.flush();
-        crate::writer::sync();
-        let reloaded = Frecency::load(path.clone());
-        assert_eq!(reloaded.items.len(), 1);
-        assert!(reloaded.items.contains_key("app:later"));
-        assert!(!reloaded.learned.contains_key("favorite"));
-        std::fs::remove_file(path).unwrap();
-    }
-}

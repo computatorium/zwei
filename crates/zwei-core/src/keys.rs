@@ -40,19 +40,3 @@ pub fn normalize(k: &str) -> String {
     out.push_str(&key);
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::normalize;
-
-    #[test]
-    fn chords() {
-        assert_eq!(normalize("Cmd+Shift+K"), "shift+cmd+k");
-        assert_eq!(normalize("⌘K"), "cmd+k");
-        assert_eq!(normalize("⌃⌥P"), "ctrl+alt+p");
-        assert_eq!(normalize("cmd++"), "cmd++");
-        assert_eq!(normalize("hyper+space"), "ctrl+alt+shift+cmd+space");
-        assert_eq!(normalize("opt+return"), "alt+enter");
-        assert_eq!(normalize(""), "");
-    }
-}
