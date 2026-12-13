@@ -4,7 +4,7 @@ import AVKit
 import Quartz
 import UniformTypeIdentifiers
 
-final class PreviewHeader: NSView {
+final class PreviewHeader: DrawnView {
     static func drawDivider(in bounds: NSRect, previewLeft: Bool, theme: Theme = .current) {
         theme.hair.setFill()
         NSRect(x: previewLeft ? bounds.maxX.rounded() - 1 : bounds.minX.rounded(), y: bounds.minY,
@@ -220,6 +220,8 @@ final class MediaView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit { if let end { NotificationCenter.default.removeObserver(end) } }
+
     private func setIcon(_ playing: Bool) {
         let cfg = NSImage.SymbolConfiguration(pointSize: 40, weight: .regular).applying(.init(paletteColors: [.white, NSColor.black.withAlphaComponent(0.45)]))
         button.image = NSImage(systemSymbolName: playing ? "pause.circle.fill" : "play.circle.fill", accessibilityDescription: playing ? "Pause" : "Play")?.withSymbolConfiguration(cfg)
@@ -305,7 +307,7 @@ private final class PreviewTextView: NSTextView {
     }
 }
 
-final class PreviewView: NSView {
+final class PreviewView: DrawnView {
     private var token = UUID()
     private let header = PreviewHeader()
     private let codeScroll = NSScrollView()
@@ -646,6 +648,7 @@ final class PreviewView: NSView {
             media.show(url, poster: poster, video: video)
         }
         needsLayout = true
+        needsDisplay = true
         header.needsDisplay = true
     }
 
@@ -662,12 +665,14 @@ final class PreviewView: NSView {
         media.frame = rest
         quick?.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
         if hh > 0 { header.needsDisplay = true }
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        PreviewHeader.drawDivider(in: bounds, previewLeft: Theme.of(window).previewLeft)
+        let t = Theme.of(window)
+        PreviewHeader.drawDivider(in: bounds, previewLeft: t.previewLeft, theme: t)
         if header.height > 0, body != "none" {
-            UI.hairline(NSRect(x: UI.Space.l, y: header.frame.minY, width: bounds.width - UI.Space.l * 2, height: 0), in: self)
+            UI.hairline(NSRect(x: UI.Space.l, y: header.frame.minY, width: bounds.width - UI.Space.l * 2, height: 0), in: self, theme: t)
         }
     }
 }

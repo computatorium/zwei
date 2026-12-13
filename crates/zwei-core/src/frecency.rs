@@ -81,6 +81,8 @@ impl Frecency {
     }
 
     pub fn reset(&mut self) -> std::io::Result<()> {
+        // A queued flush must not bring the file back.
+        crate::writer::sync();
         match std::fs::remove_file(&self.path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -96,10 +98,13 @@ impl Frecency {
         if !self.dirty || self.path.as_os_str().is_empty() {
             return;
         }
+        // The fsync runs on the writer thread, off the UI's main thread.
         if let Ok(b) = serde_json::to_vec(self) {
-            if crate::writer::atomic(&self.path, &b).is_ok() {
-                self.dirty = false;
-            }
+            let path = self.path.clone();
+            crate::writer::submit(Box::new(move || {
+                let _ = crate::writer::atomic(&path, &b);
+            }));
+            self.dirty = false;
         }
     }
 
@@ -165,6 +170,7 @@ mod tests {
         let mut frec = Frecency::load(path.clone());
         frec.record("app:favorites", "favorite");
         frec.flush();
+        crate::writer::sync();
         assert!(path.exists());
         frec.record("command:pending", "pending");
 
@@ -175,6 +181,7 @@ mod tests {
 
         frec.record("app:later", "later");
         frec.flush();
+        crate::writer::sync();
         let reloaded = Frecency::load(path.clone());
         assert_eq!(reloaded.items.len(), 1);
         assert!(reloaded.items.contains_key("app:later"));

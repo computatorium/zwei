@@ -13,7 +13,7 @@ end
 
 local function area(data)
   local a = data.nearest_area and data.nearest_area[1]
-  return a and a.areaName[1].value or nil
+  return a and a.areaName and a.areaName[1] and a.areaName[1].value or nil
 end
 
 return {
@@ -47,7 +47,7 @@ return {
         return out
       end,
       item = function(d)
-        return { title = string.format("%s  %d° / %d°%s", d.date, d.high, d.low, d.unit), subtitle = d.desc,
+        return { title = string.format("%s  %s° / %s°%s", d.date, d.high or "?", d.low or "?", d.unit), subtitle = d.desc,
                  icon = "symbol:cloud.sun" }
       end },
   },

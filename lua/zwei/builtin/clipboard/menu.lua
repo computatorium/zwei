@@ -13,7 +13,7 @@ end
 
 local function entry(e, i)
   return { short(e.text), key = i and i <= 9 and ("cmd+" .. i) or nil, detail = (e.app or "") .. " · " .. time.ago(e.at),
-           icon = e.kind == "file" and ("file:" .. (e.file or "")) or nil,
+           icon = files_of(e) and ("file:" .. files_of(e)[1]) or nil,
            run = function()
              local files = files_of(e)
              zwei.clip.copy(files and { files = files } or e.text, { toast = files and "files" or nil })

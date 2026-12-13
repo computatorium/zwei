@@ -2,9 +2,10 @@ if vim.g.loaded_zwei then return end
 vim.g.loaded_zwei = true
 
 local function zwei(args, cb)
-  vim.system(vim.list_extend({ "zwei" }, args), { text = true }, function(r)
+  local ok, err = pcall(vim.system, vim.list_extend({ "zwei" }, args), { text = true }, function(r)
     if cb then vim.schedule(function() cb(r) end) end
   end)
+  if not ok then vim.notify("zwei: " .. tostring(err), vim.log.levels.WARN) end
 end
 
 local function absolute(path)
@@ -16,8 +17,9 @@ local function dirs()
     local v = vim.env[key]
     return v ~= "" and v or nil
   end
-  local cfg = env("ZWEI_CONFIG_DIR") or ((env("XDG_CONFIG_HOME") or (vim.env.HOME .. "/.config")) .. "/zwei")
-  local data = env("ZWEI_DATA_DIR") or ((env("XDG_DATA_HOME") or (vim.env.HOME .. "/.local/share")) .. "/zwei")
+  local home = env("HOME") or vim.uv.os_homedir()
+  local cfg = env("ZWEI_CONFIG_DIR") or ((env("XDG_CONFIG_HOME") or (home .. "/.config")) .. "/zwei")
+  local data = env("ZWEI_DATA_DIR") or ((env("XDG_DATA_HOME") or (home .. "/.local/share")) .. "/zwei")
   return absolute(cfg), absolute(data)
 end
 

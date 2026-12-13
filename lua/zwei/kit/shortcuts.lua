@@ -37,10 +37,10 @@ return {
           end,
           actions = {
             { "Run with Clipboard", key = "cmd+enter", icon = "symbol:doc.on.clipboard", run = function()
-              zwei.go(function() run(name, zwei.clip.get() or "") end)
+              run(name, zwei.clip.get() or "")
             end },
             { "Edit", key = "cmd+e", icon = "symbol:pencil", run = function()
-              zwei.go(function() u.sh { "shortcuts", "view", name } end)
+              u.sh { "shortcuts", "view", name }
             end },
             { "Copy Run Command", icon = "symbol:terminal", run = function()
               zwei.clip.set("shortcuts run " .. zwei.str.shell(name))

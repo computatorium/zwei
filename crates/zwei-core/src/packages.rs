@@ -83,6 +83,8 @@ fn installable(name: &str) -> Result<(), String> {
 fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     let install = "Install Git to use packages from a Git repository. On macOS, run `xcode-select --install` in Terminal.";
     let mut c = Command::new("git");
+    // Its own group, so a timeout also stops the helpers that hold its pipes.
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }
@@ -120,11 +122,12 @@ fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     });
     let out = match rx.recv_timeout(GIT_DEADLINE) {
         Ok(out) => out.map_err(|e| format!("could not run git: {e}"))?,
-        Err(_) => {
-            // SAFETY: signals the git child we spawned; the waiting thread still reaps it.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            // SAFETY: signals the group of the git child we spawned; the waiting thread still reaps it.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
             return Err("git took longer than 5 minutes and was stopped".into());
         }
+        Err(_) => return Err("could not run git".into()),
     };
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
@@ -230,7 +233,6 @@ pub fn remember_disabled(p: &Paths, name: &str, spec: &JV) -> Result<(), String>
     let Some(spec) = spec.as_object() else {
         return Ok(());
     };
-    let _guard = lock_dir(p, false)?;
     let path = metadata_path(p, name);
     let data = serde_json::to_vec(&metadata(spec)).map_err(|e| e.to_string())?;
     crate::writer::atomic(&path, &data).map_err(|e| format!("{}: {e}", path.display()))
@@ -322,7 +324,11 @@ pub fn install(p: &Paths, source: &str) -> Result<JV, String> {
                 &dest.to_string_lossy(),
             ],
         )
-        .map_err(|e| format!("git clone failed: {e}"))?;
+        .map_err(|e| {
+            // A clone cut short leaves a partial folder that would block the retry.
+            let _ = fs::remove_dir_all(&dest);
+            format!("git clone failed: {e}")
+        })?;
         if !dest.join("init.lua").is_file() {
             discard(&dest, false)?;
             return Err(format!("{url} has no init.lua at its root"));
@@ -426,7 +432,8 @@ pub fn scaffold(p: &Paths, name: &str) -> Result<JV, String> {
     let name = name_of(name);
     installable(&name)?;
     p.ensure();
-    let _guard = lock_packages(p)?;
+    // The app calls this on its main thread, so it never waits behind an install.
+    let _guard = lock_dir(p, false)?;
     let dir = p.plugins.join(&name);
     fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let template = crate::runtime::file("zwei/scaffold.lua").unwrap_or_default();

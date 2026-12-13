@@ -82,9 +82,10 @@ final class BlockTip {
     }
 }
 
-private final class TipCard: NSView {
+private final class TipCard: DrawnView {
     var info: BlockInfo? {
         didSet {
+            needsDisplay = true
             guard let spec = info?.icon, spec != oldValue?.icon else { return }
             art = nil
             Icons.resolve(spec, size: 20, fallback: "questionmark") { [weak self] img in
@@ -152,7 +153,7 @@ private final class TipCard: NSView {
 }
 
 /// Lua the graph cannot show, as a read-only card; a click opens the Lua tab at its first line.
-final class CodeCard: NSView {
+final class CodeCard: DrawnView {
     static let width: CGFloat = 260
     static let lines = 6
     var code = "" { didSet { needsDisplay = true } }

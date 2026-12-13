@@ -60,7 +60,7 @@ function M.path() return setmetatable({}, Path) end
 
 function M.draw(mode, p, x, y, s) g.path(mode, p, x, y, s) end
 
-local cache = {}
+local cache, cached = {}, 0
 
 function M.measure(text, w, f)
   text = tostring(text)
@@ -70,8 +70,10 @@ function M.measure(text, w, f)
   if not hit then
     hit = N.host("text.measure", { text = text, w = w, size = type(font[1]) == "number" and font[1] or nil,
                                    style = type(font[1]) == "string" and font[1] or nil, weight = font[2],
-                                   design = font[3] }) or { w = #text * 7, h = 16 }
-    cache[key] = hit
+                                   design = font[3] })
+    if not hit then return #text * 7, 16 end
+    if cached >= 2000 then cache, cached = {}, 0 end
+    cache[key], cached = hit, cached + 1
   end
   return hit.w, hit.h
 end

@@ -40,7 +40,8 @@ local function add()
   local title = zwei.ask("Name", { placeholder = "#general on My Server", icon = ICON })
   if not title or title == "" then return end
   local list = links()
-  list[#list + 1] = { title = title, url = url }
+  local e = zwei.tbl.find(list, function(x) return x.url == url end)
+  if e then e.title = title else list[#list + 1] = { title = title, url = url } end
   zwei.store.save(saved)
   zwei.refresh()
   zwei.toast("Saved " .. title, { icon = ICON })

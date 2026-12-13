@@ -799,7 +799,11 @@ fn doctor(ctx: &mut Ctx) -> Result<(), String> {
     let st = ctx.rpc("status", JV::Null)?;
     if ctx.json {
         ctx.print(&st);
-        return Ok(());
+        // Same exit status as the text report.
+        return match st["errors"].as_array() {
+            Some(e) if !e.is_empty() => Err(String::new()),
+            _ => Ok(()),
+        };
     }
     let mut rows = vec![
         vec!["version".into(), show(&st["version"])],
@@ -1138,8 +1142,12 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
         }
         Cmd::Reload => {
             if ctx.running() {
-                ipc::request(&ctx.paths, "reload", JV::Null, Some(Duration::from_secs(5)))?;
-                std::thread::sleep(Duration::from_millis(250));
+                ipc::request(
+                    &ctx.paths,
+                    "reload",
+                    JV::Null,
+                    Some(Duration::from_secs(30)),
+                )?;
             }
             let st = ctx.rpc("status", JV::Null)?;
             let errors = st["errors"].as_array().cloned().unwrap_or_default();
@@ -1208,7 +1216,7 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                     std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
                 match action.as_str() {
                     "fmt" => {
-                        let out = zwei_core::flow::formatted(&zwei_core::flow::parse(&src))
+                        let out = zwei_core::flow::format(&src)
                             .map_err(|err| format!("{}: {err}", f.display()))?;
                         if stdout {
                             print!("{out}");

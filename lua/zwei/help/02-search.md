@@ -22,7 +22,7 @@ A one-character punctuation prefix needs no space. A longer prefix, such as one 
 
 ## Run shell commands
 
-`>` runs what follows in the app set in Settings › System › **Shell Commands Run In**: Terminal (the default), iTerm, Ghostty, or `background`, which runs it in Zwei and shows the output.
+`>` runs what follows in your terminal app (Settings › Advanced › **Terminal**). Turn on **Run Shell Commands in Background** (`system.background`) to run it in Zwei and show the output.
 
 | Key | Action |
 | --- | --- |
@@ -31,7 +31,7 @@ A one-character punctuation prefix needs no space. A longer prefix, such as one 
 | ⌘T | Run in the terminal |
 | ⌘C | Copy the command |
 
-While you type a single word, Zwei lists the command-line tools that start with it. Return completes the name; ⌘M opens its manual page. Zwei finds tools on the same PATH your login shell uses (zsh, bash, fish or nushell), plus Homebrew, MacPorts, Nix, mise, asdf, Cargo, Go, Bun, pnpm and pipx folders. It reads your shell's PATH once at launch, in the background, and keeps it in `~/.local/share/zwei/state/path`.
+While you type a single word, Zwei lists the command-line tools that start with it. Return completes the name; ⌘M opens its manual page. Zwei finds tools on the same PATH your login shell uses (zsh, bash, fish or nushell), plus the usual Homebrew, MacPorts, Nix, mise, asdf, Cargo, Go, Bun, pnpm, npm, Volta and pyenv folders. It reads your shell's PATH in the background at launch, at most once an hour, and keeps it in `~/.local/share/zwei/state/path`.
 
 ## Quick answers
 
@@ -147,7 +147,7 @@ Press ⌘Y for a full Quick Look window. Packages can add previews for more file
 
 ## Apps
 
-Zwei finds apps in /Applications, /System/Applications, ~/Applications and /Applications/Setapp, and looks for apps elsewhere every few minutes. Running apps are marked.
+Zwei finds apps in /Applications, /System/Applications, ~/Applications and /Applications/Setapp. It watches /Applications and ~/Applications and rescans every minute. Running apps are marked.
 
 | Shortcut | Action |
 | --- | --- |
@@ -166,7 +166,7 @@ Settings › Search › **Ranking** controls how results are ordered.
 - `search.match`: `fuzzy` (the default) or `substring`.
 - `search.case`: `ignore`, `smart` (case matters only when you type a capital) or `respect`.
 - `search.strictness`: from 0 to 0.9. Higher values drop weak fuzzy matches.
-- **Boosts** add to a result's score: frequent and recent use (`search.rank.frecency`), exact matches, alias matches and keyword matches.
+- **Boosts** add to a result's score: frequent and recent use (`search.rank.frecency`), prefix matches, exact matches, alias matches and keyword matches.
 - `search.learn` remembers which result you pick for a given search and ranks it higher next time. Run **Reset Learned Ranking** to clear those associations and the usage history behind Suggestions.
 
 Settings › Search › **Sources** controls the sources themselves. Name a source by its name or title:

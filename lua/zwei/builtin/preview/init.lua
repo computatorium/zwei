@@ -1,13 +1,12 @@
-local K = require "zwei.kit"
-local pv = K.preview
+local K <const> = require "zwei.kit"
+local pv <const> = K.preview
 
 local ICON <const> = "symbol:photo.on.rectangle"
 local IMAGE <const> = { png = true, jpg = true, jpeg = true, heic = true, tif = true, tiff = true, gif = true, bmp = true,
                         webp = true }
 
-local function files(filter)
-  local list = {}
-  if zwei.has("kit:finder") then list = K.finder.selection() end
+local function files(filter, what)
+  local list = K.finder.selection()
   if #list == 0 then
     local p = zwei.selection()
     list = p and p.files or {}
@@ -17,7 +16,7 @@ local function files(filter)
     local ext = (zwei.path.ext(f) or ""):lower()
     if not filter or filter(ext) then out[#out + 1] = f end
   end
-  if #out == 0 then error("Select files in Finder first", 0) end
+  if #out == 0 then error("Select " .. (what or "files") .. " in Finder first", 0) end
   return out
 end
 
@@ -58,23 +57,23 @@ return {
       if not pick then return end
       local format = type(pick) == "table" and pick.title or pick
       local out = {}
-      for _, f in ipairs(files(image)) do out[#out + 1] = pv.convert { file = f, format = format } end
+      for _, f in ipairs(files(image, "images")) do out[#out + 1] = pv.convert { file = f, format = format } end
       done(out)
     end },
     { "Preview: Resize Selected Images", icon = "symbol:arrow.down.right.and.arrow.up.left", keywords = { "scale", "shrink" },
       run = each(image, function(f) return pv.resize { file = f, size = zwei.opt.preview.size } end) },
     { "Preview: Rotate Selected Images", icon = "symbol:rotate.right", run = function()
-      for _, f in ipairs(files(image)) do pv.rotate { file = f, degrees = "90" } end
+      for _, f in ipairs(files(image, "images")) do pv.rotate { file = f, degrees = "90" } end
       zwei.toast("Rotated", { icon = ICON })
     end },
     { "Preview: PDF Page Count", icon = "symbol:number", run = function()
       local parts = {}
-      for _, f in ipairs(files(pdf)) do parts[#parts + 1] = zwei.path.base(f) .. ": " .. tostring(pv.pages(f)) end
+      for _, f in ipairs(files(pdf, "PDFs")) do parts[#parts + 1] = zwei.path.base(f) .. ": " .. tostring(pv.pages(f) or "?") end
       zwei.toast(table.concat(parts, "\n"), { icon = ICON })
     end },
     { "Preview: Copy PDF Text", icon = "symbol:text.quote", keywords = { "extract" }, run = function()
       local parts = {}
-      for _, f in ipairs(files(pdf)) do parts[#parts + 1] = pv.text(f) or "" end
+      for _, f in ipairs(files(pdf, "PDFs")) do parts[#parts + 1] = pv.text(f) or "" end
       zwei.clip.copy(table.concat(parts, "\n\n"), { toast = "PDF text", icon = ICON })
     end },
     { "Preview: Open Selection", icon = ICON, run = function()

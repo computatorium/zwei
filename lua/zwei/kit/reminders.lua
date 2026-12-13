@@ -68,7 +68,7 @@ local function reminder(r)
     run = function() u.osa(SHOW, r.id) end, action = "Show",
     actions = {
       { "Complete", key = "cmd+enter", icon = "symbol:checkmark.circle", run = function()
-        zwei.go(function() u.osa(COMPLETE, r.id) zwei.refresh() end)
+        u.osa(COMPLETE, r.id) zwei.refresh()
       end },
     },
   }

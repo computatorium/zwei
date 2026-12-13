@@ -7,7 +7,9 @@ end
 
 local function pct(s) return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)) end
 
-function M.decode(s) return pct(s:gsub("+", " ")) end
+---Form decoding: `+` is a space. `unescape` decodes `%XX` only, for paths and `file://` URLs.
+function M.decode(s) return pct((s:gsub("%+", " "))) end
+M.unescape = pct
 
 function M.build(base, query)
   local parts = {}

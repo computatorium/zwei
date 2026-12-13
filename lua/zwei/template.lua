@@ -1,4 +1,4 @@
--- Zwei configuration. Everything here is Lua: change it, save, and Zwei reloads.
+-- Zwei configuration. Everything here is Lua: change it, save, then run Reload Config.
 -- Settings you change in the app are written to the block below; the rest of
 -- the file is yours. Type `zwei.` in an editor with the Zwei types for help.
 

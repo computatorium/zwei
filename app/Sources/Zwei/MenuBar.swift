@@ -77,6 +77,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         specs[id] = nil
         shots[id] = nil
         loops[id] = nil
+        more[id] = nil
         animate(id, false)
     }
 
@@ -238,7 +239,10 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
                                           "alt": e?.modifierFlags.contains(.option) == true]))
     }
 
-    func open(_ id: String) { route(id, Core.dict("bar.click", ["id": id, "force": true])) }
+    func open(_ id: String) {
+        if popover?.isShown == true { popover?.performClose(nil) }
+        route(id, Core.dict("bar.click", ["id": id, "force": true]))
+    }
 
     private func route(_ id: String, _ r: [String: Any]) {
         if let m = r["menu"] as? [[String: Any]], !m.isEmpty {
@@ -375,6 +379,8 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             popID = ""
         }
         if popID != id { items[id]?.button?.highlight(false) }
+        // A newer panel for the same item replaced this one; closing it would unmount the new panel.
+        if p !== popover, popID == id { return }
         closed = (id, CACurrentMediaTime())
         Core.call("bar.closed", ["id": id, "panel": true])
     }
@@ -409,7 +415,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             guard let self else { return e }
             for (id, item) in self.items where item.button?.window === e.window {
                 let dy = e.scrollingDeltaY
-                guard abs(dy) > 0.5 else { return nil }
+                guard dy != 0 else { return nil }
                 if self.scrolls[id] == nil {
                     DispatchQueue.main.async {
                         guard let dy = self.scrolls.removeValue(forKey: id) else { return }

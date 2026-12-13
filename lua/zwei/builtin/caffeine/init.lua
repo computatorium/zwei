@@ -113,9 +113,11 @@ end
 local function presets()
   local items = {}
   for _, p in ipairs(opt().presets) do
-    local secs = time.parse(p) or 0
-    items[#items + 1] = { secs > 0 and ("For " .. time.fmt(secs, "long")) or "Until Turned Off",
-                          run = function() start(secs) end }
+    local secs = p == "" and 0 or time.parse(p)
+    if secs then
+      items[#items + 1] = { secs > 0 and ("For " .. time.fmt(secs, "long")) or "Until Turned Off",
+                            run = function() start(secs) end }
+    end
   end
   return items
 end
@@ -133,9 +135,11 @@ local function untils()
   return out
 end
 
-local function protection(name, key, needs)
-  return { name, toggle = "caffeine." .. key, needs = needs,
-           run = function() if active() then start(left() or 0) end end }
+-- Restart with the new settings, keeping the time left (0 means until turned off).
+local function restart() if active() then start(S.ends and math.max(1, left()) or 0) end end
+
+local function protection(name, key)
+  return { name, toggle = "caffeine." .. key, run = restart }
 end
 
 local function menu()
@@ -146,7 +150,7 @@ local function menu()
   out[#out + 1] = "-"
   out[#out + 1] = { "Stay Awake With Lid Closed", icon = "symbol:laptopcomputer", toggle = "caffeine.lid.awake",
                     needs = { "hw:lid" }, detail = S.lid and "Active" or "Asks for your password",
-                    run = function() if active() then start(left() or 0) end end }
+                    run = restart }
   out[#out + 1] = { "Protection", icon = "symbol:shield", items = {
     protection("Keep Display Awake", "keep.display"),
     protection("Keep System Awake", "keep.system"),
@@ -237,7 +241,7 @@ return {
     { "Caffeinate", icon = "symbol:cup.and.saucer.fill", keywords = { "awake", "sleep", "caffeine" },
       state = function() return active() and label() or nil end,
       when = function() return not active() end, run = function() start() end },
-    { "Caffeinate For…", icon = "symbol:timer", keywords = { "awake", "caffeine" },
+    { "Caffeinate for…", icon = "symbol:timer", keywords = { "awake", "caffeine" },
       run = function()
         local item = zwei.pick(presets(), { title = "Caffeinate", placeholder = "Duration" })
         if item then item.run() end
@@ -248,11 +252,15 @@ return {
   setup = function()
     local o = opt()
     if saved.lid then lid_off(true) end
-    if o.restore and saved.ends ~= nil then
-      if saved.ends == 0 then start(0) elseif saved.ends > os.time() then start(saved.ends - os.time()) end
+    if o.restore and saved.ends == 0 then
+      start(0)
+    elseif o.restore and saved.ends and saved.ends > os.time() then
+      start(saved.ends - os.time())
     elseif o.start_on_launch then
       start()
     end
+    -- Teardown runs on reload only; on quit, never leave the Mac unable to sleep with the lid closed.
+    zwei.on("zwei.quit", function() if S.lid then lid_off(true) end end)
   end,
   teardown = function()
     release()

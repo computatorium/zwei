@@ -26,7 +26,7 @@ local function todo(t)
     title = t.title, subtitle = t.tags ~= "" and t.tags or nil, icon = "symbol:square",
     run = function() zwei.open("things:///show?id=" .. t.id) end, action = "Show",
     actions = { { "Complete", key = "cmd+enter", icon = "symbol:checkmark.square", run = function()
-      zwei.go(function() u.osa(COMPLETE, t.id) zwei.refresh() end)
+      u.osa(COMPLETE, t.id) zwei.refresh()
     end } },
   }
 end

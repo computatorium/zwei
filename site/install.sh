@@ -330,7 +330,7 @@ build() {
 is_zwei() {
     [ -d "$1" ] && [ -x "$1/Contents/MacOS/Zwei" ] || return 1
     case "$(plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null)" in
-        "$bundle_id"|dev.zwei.app) return 0 ;;
+        "$bundle_id") return 0 ;;
     esac
     return 1
 }
@@ -397,7 +397,7 @@ zwei_links() {
 zwei_copies() {
     {
         say /Applications/Zwei.app "$HOME/Applications/Zwei.app"
-        mdfind "kMDItemCFBundleIdentifier == '$bundle_id' || kMDItemCFBundleIdentifier == 'dev.zwei.app'" 2>/dev/null
+        mdfind "kMDItemCFBundleIdentifier == '$bundle_id'" 2>/dev/null
     } | sort -u | while IFS= read -r copy; do
         case "$copy" in "$HOME/Library/Caches/Zwei"/*|"$HOME/.Trash"/*|/Volumes/*|*/.build/*|*/dist/*) continue ;; esac
         if is_zwei "$copy"; then say "$copy"; fi

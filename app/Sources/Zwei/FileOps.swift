@@ -166,6 +166,7 @@ extension Host {
             let paths = a["paths"] as? [String] ?? []
             let list = paths.map { "POSIX file \"\($0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
             let verb = a.str("verb")
+            guard verb == "info" || verb == "delete" else { return ["error": "Unknown Finder verb: \(verb)"] }
             let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.finder")
             if AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, a.bool("ask")) != noErr { return ["error": "denied"] }
             let script = verb == "info" ? "tell application \"Finder\"\nactivate\nrepeat with f in {\(list)}\nopen information window of (f as alias)\nend repeat\nend tell"
@@ -306,14 +307,16 @@ extension Host {
                     guard !pages.isEmpty else { throw Fail("No pages in 1–\(d.pageCount)") }
                     let out = PDFDocument()
                     for p in pages { if let pg = d.page(at: p - 1)?.copy() as? PDFPage { out.insert(pg, at: out.pageCount) } }
-                    let dest = free(url(first).deletingPathExtension().path + " (pages \(a.str("pages").replacingOccurrences(of: " ", with: ""))).pdf")
+                    let dest = free(url(first).deletingPathExtension().path + " (pages \(pages.map(String.init).joined(separator: ","))).pdf")
                     guard out.write(to: url(dest)) else { throw Fail("Couldn't save the PDF") }
                     return ["path": dest, "pages": out.pageCount]
                 case "compress":
                     guard let d = PDFDocument(url: url(first)) else { throw Fail("Can't read this PDF") }
                     let dest = free(url(first).deletingPathExtension().path + " compressed.pdf")
-                    let filter = QuartzFilter(url: URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter"))
-                    guard d.write(to: url(dest), withOptions: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter as Any]) else { throw Fail("Couldn't save the PDF") }
+                    guard let filter = QuartzFilter(url: URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")) else {
+                        throw Fail("macOS's Reduce File Size filter is missing")
+                    }
+                    guard d.write(to: url(dest), withOptions: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter]) else { throw Fail("Couldn't save the PDF") }
                     let before = (try? FileManager.default.attributesOfItem(atPath: url(first).path)[.size] as? Int) ?? 0
                     let after = (try? FileManager.default.attributesOfItem(atPath: dest)[.size] as? Int) ?? 0
                     if after >= before { try? FileManager.default.removeItem(atPath: dest); throw Fail("This PDF is already compact") }

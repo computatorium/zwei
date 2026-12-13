@@ -183,8 +183,7 @@ final class HelpModel: ObservableObject {
         parts.path = "/" + id
         if let anchor { parts.queryItems = [URLQueryItem(name: "anchor", value: anchor)] }
         guard let link = parts.string else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(link, forType: .string)
+        NSPasteboard.copy(link)
     }
 
     func open(_ url: URL) -> OpenURLAction.Result {
@@ -332,8 +331,7 @@ struct HelpCode: View {
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
             Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(code, forType: .string)
+                NSPasteboard.copy(code)
                 copied = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
             } label: {

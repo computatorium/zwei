@@ -35,6 +35,7 @@ Settings › Packages groups each item with its owner. Status Items provides Sys
 | --- | --- | --- |
 | Pomodoro | Yes | A ring and the time left. Click for the timer panel; scroll over it to add or remove a minute |
 | Caffeine | Yes | A cup while your Mac is kept awake. Click to turn it on or off |
+| Agents | Yes, when AI tools are installed | Today's agent cost and active sessions |
 | Battery | No | Time left or percent. The menu shows health, cycle count and temperature |
 | World Clock | No | Times in other cities. Choose one to copy it |
 | System Monitor | No | A live CPU, memory or network graph, and the busiest processes |
@@ -50,7 +51,7 @@ Run **Start Focus** (alias `focus`), **Start Break** (`brk`) or **Pomodoro** (`p
 
 ### Caffeine
 
-Run **Caffeinate** (`caf`), **Caffeinate For…** or **Decaffeinate** (`decaf`). By default Caffeine keeps the display and the system awake for an hour (`caffeine.duration`). It can also keep the Mac awake with the lid closed (`caffeine.lid.awake`), and stops by itself when the battery falls to 10% (`caffeine.stop.battery`). `caffeine.menu.show` chooses `always`, `active` (only while on) or `never`.
+Run **Caffeinate** (`caf`), **Caffeinate for…** or **Decaffeinate** (`decaf`). By default Caffeine keeps the display and the system awake for an hour (`caffeine.duration`). It can also keep the Mac awake with the lid closed (`caffeine.lid.awake`), and stops by itself when the battery falls to 10% (`caffeine.stop.battery`). `caffeine.menu.show` chooses `always`, `active` (only while on) or `never`.
 
 ### World Clock
 

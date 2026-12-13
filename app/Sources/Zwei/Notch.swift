@@ -50,7 +50,6 @@ struct TopEdge {
     }
 
     func px(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
-    var mid: CGFloat { notch?.midX ?? frame.midX }
     /// The concave flare where a shape meets the top edge.
     var shoulder: CGFloat { px(bar / 5) }
     /// Corner of the housing, from its height: macOS doesn't report it.

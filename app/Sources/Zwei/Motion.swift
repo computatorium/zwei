@@ -127,6 +127,7 @@ enum Motion {
 final class Fader: NSObject {
     private static var live: [ObjectIdentifier: Fader] = [:]
     private weak var window: NSWindow?
+    private var id: ObjectIdentifier?
     private var from: CGFloat = 0, to: CGFloat = 1, dur = 0.1, start: CFTimeInterval = 0, out = true
     private var link: CADisplayLink?
     private var done: (() -> Void)?
@@ -136,7 +137,7 @@ final class Fader: NSObject {
         live[id]?.stop()
         guard dur > 0, let v = w.contentView else { w.alphaValue = to; done?(); return }
         let f = Fader()
-        f.window = w; f.from = w.alphaValue; f.to = to; f.dur = dur; f.out = out; f.done = done
+        f.window = w; f.id = id; f.from = w.alphaValue; f.to = to; f.dur = dur; f.out = out; f.done = done
         f.start = CACurrentMediaTime()
         let l = v.displayLink(target: f, selector: #selector(tick))
         l.add(to: .main, forMode: .common)
@@ -149,7 +150,7 @@ final class Fader: NSObject {
     private func stop() {
         link?.invalidate()
         link = nil
-        if let w = window { Fader.live[ObjectIdentifier(w)] = nil }
+        if let id, Fader.live[id] === self { Fader.live[id] = nil }
     }
 
     @objc private func tick(_ l: CADisplayLink) {
@@ -247,7 +248,7 @@ final class SelectionPill: NSView {
 
     private func paint() {
         guard let l = layer else { return }
-        let t = previewTheme ?? Theme.current
+        let t = previewTheme ?? Theme.of(window)
         l.cornerCurve = .continuous
         l.cornerRadius = Theme.clampedRadius(t.selectionRadius, for: bounds.size)
         let look = t.selectionLook(dark: effectiveAppearance.isDark)

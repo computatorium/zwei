@@ -160,6 +160,10 @@ local function search_contents()
       if #text < 3 or #roots == 0 or text:find("%c") then return {} end
       local out, seen = {}, {}
       local res = spotlight(text, roots, zwei.opt.files.limit)
+      if not res.ok and res.stdout == "" then
+        return { { title = "Spotlight didn't answer", subtitle = "Try again in a moment.", icon = "symbol:exclamationmark.triangle",
+                   disabled = "Spotlight didn't answer" } }
+      end
       for p in res.stdout:gmatch("[^%z]+") do
         if not seen[p] then
           seen[p] = true

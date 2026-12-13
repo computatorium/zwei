@@ -349,7 +349,7 @@ struct Theme {
 
     /// The screen under the pointer.
     static var mouseScreen: NSScreen? {
-        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
     }
 
     var appearance: NSAppearance? {

@@ -29,10 +29,6 @@ struct Fail: LocalizedError {
     var errorDescription: String? { msg }
 }
 
-extension Dictionary where Key == String, Value == Any {
-    func path(_ k: String) -> String { (str(k) as NSString).expandingTildeInPath }
-}
-
 /// Compiled AppleScript and JXA, cached by source and run on one serial queue per target app.
 enum OSA {
     final class Lane {

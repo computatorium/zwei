@@ -139,13 +139,7 @@ local function group(title, icon, items)
   return { title = title, icon = icon, run = drill, drill = drill, drill_title = "Show Operations" }
 end
 
-local function uuid()
-  local f <close> = assert(io.open("/dev/urandom", "rb"))
-  local r = { f:read(16):byte(1, 16) }
-  r[7] = (r[7] & 0x0f) | 0x40
-  r[9] = (r[9] & 0x3f) | 0x80
-  return string.format("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", table.unpack(r))
-end
+local uuid <const> = zwei.str.uuid
 
 local LETTERS <const> = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
 local DIGITS <const> = "23456789"

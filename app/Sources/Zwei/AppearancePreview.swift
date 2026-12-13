@@ -128,7 +128,7 @@ private struct MiniContent: NSViewRepresentable {
     }
 }
 
-private final class MiniContentView: NSView {
+private final class MiniContentView: DrawnView {
     private let header = HeaderView()
     private let divider = Hairline()
     private let section = SectionCell()
@@ -324,7 +324,7 @@ struct MaterialSurface: NSViewRepresentable {
     let theme: Theme
 
     func makeNSView(context: Context) -> Backdrop {
-        Backdrop(frame: .zero, stabilizesGlass: true, within: true, theme: theme)
+        Backdrop(frame: .zero, within: true, theme: theme)
     }
 
     func updateNSView(_ b: Backdrop, context: Context) { b.apply(theme) }

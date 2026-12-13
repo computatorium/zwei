@@ -30,7 +30,6 @@ function Win:fullscreen(on)
   args.on = on ~= false
   return N.host("win.fullscreen", args)
 end
-function Win:snapshot() return N.host("win.snapshot", { id = self.id }) end
 
 local units <const> = {
   left = { 0, 0, 0.5, 1 }, right = { 0.5, 0, 0.5, 1 }, top = { 0, 0, 1, 0.5 }, bottom = { 0, 0.5, 1, 0.5 },
@@ -42,6 +41,10 @@ local units <const> = {
 }
 
 M.units = units
+---Position names in menu order.
+M.positions = { "left", "right", "top", "bottom", "max", "center", "top-left", "top-right", "bottom-left", "bottom-right",
+                "left-third", "center-third", "right-third", "left-two-thirds", "right-two-thirds", "next-screen",
+                "prev-screen" }
 
 function Win:move(to, o)
   o = o or {}

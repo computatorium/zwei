@@ -55,7 +55,7 @@ return function()
       if v.leaf then
         local d = v.leaf.default
         d = (type(d) == "string" and string.format("%q", d)) or ((type(d) == "number" or type(d) == "boolean") and tostring(d))
-        local doc = table.concat({ v.leaf.title, d and ("default " .. d) or nil }, ", ")
+        local doc = zwei.str.join(", ", v.leaf.title, d and ("default " .. d) or nil)
         lines[#lines + 1] = string.format("---@field %s %s %s", field, lua_type(v.leaf), doc)
       else
         local child = name .. "." .. segment(k)

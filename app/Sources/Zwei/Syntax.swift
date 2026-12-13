@@ -586,7 +586,7 @@ final class Lexer {
         case "latex": latex(s, e)
         case "typst": typst(s, e)
         case "csv": csv(s, e)
-        case "text": urls(s, e, .plain)
+        case "text": urls(s, e)
         default:
             if let l = Syntax.langs[name] { code(l, s, e) }
         }
@@ -1230,7 +1230,7 @@ final class Lexer {
         return e
     }
 
-    func urls(_ s: Int, _ e: Int, _ base: Tok) {
+    func urls(_ s: Int, _ e: Int) {
         var i = s
         while i < e {
             if u[i] == 104 && (starts("https://", i) || starts("http://", i)) && (i == s || !Lexer.alpha(u[i - 1])) {
@@ -1295,7 +1295,7 @@ final class Lexer {
             for k in a..<e where !(Lexer.hex(u[k]) || "-+.:_xXoOT Z".utf16.contains(u[k])) { ok = false; break }
             if ok { put(a, e, .number); return }
         }
-        urls(a, e, .plain)
+        urls(a, e)
     }
 
     func yamlValue(_ a: Int, _ b: Int) {
@@ -1414,7 +1414,7 @@ final class Lexer {
                 let w = word(i, j)
                 if ["true", "false", "yes", "no", "on", "off", "null", "inf", "nan"].contains(w.lowercased()) { put(i, j, .keyword) }
                 else if at(skipSpace(j, b)) == 61 { put(i, j, .decl) }
-                else { urls(i, eol(i, b), .plain) }
+                else { urls(i, eol(i, b)) }
                 i = j
                 continue
             }
@@ -1492,7 +1492,7 @@ final class Lexer {
                 put(k, k + 1, .punct)
                 value(k + 1, le, interp: true)
             } else if t < le {
-                urls(t, le, .plain)
+                urls(t, le)
             }
             i = le + 1
         }
@@ -2051,7 +2051,7 @@ final class Lexer {
                 while ke > t && (Lexer.space(u[ke - 1]) || "?+!:".utf16.contains(u[ke - 1])) { ke -= 1 }
                 put(t, ke, .decl)
                 makeVars(m, le)
-                urls(m, le, .plain)
+                urls(m, le)
             } else if at(m) == 58 && m > t {
                 put(t, m, w.hasPrefix(".") ? .preproc : .typeDecl)
                 put(m, m + 1, .punct)

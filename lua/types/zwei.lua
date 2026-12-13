@@ -174,7 +174,6 @@
 ---@field menus zwei.MenuSpec[]?
 ---@field bar zwei.BarSpec|zwei.BarSpec[]? menu bar items; see `zwei.bar`
 ---@field events table<string, fun(...)>?
----@field apps table<string, table>? adapters active when the bundle id is installed
 ---@field setup (async fun(pkg: table))?
 ---@field teardown fun(pkg: table)?
 ---@field spans (fun(text: string): zwei.Span[]?)? highlight root queries this package answers
@@ -346,6 +345,14 @@ function zwei.edit(path, line) end
 ---@param cmd string|string[]?
 ---@param opts {dir: string?, app: string?}?
 function zwei.term(cmd, opts) end
+---Call an engine method (as the CLI does) through the host.
+---@param method string
+---@param args table?
+function zwei.call(method, args) end
+---Call a host operation directly; for ops the library doesn't wrap.
+---@param op string
+---@param args table?
+function zwei.host_op(op, args) end
 ---@param path string
 function zwei.quicklook(path) end
 ---@async
@@ -516,6 +523,13 @@ function zwei.proc.which(name) end
 function zwei.proc.path() end
 ---@return {pid: integer, name: string, cpu: number, mem: integer}[]
 function zwei.proc.list() end
+---Processes by CPU use, busiest first; at most `n`.
+---@return {pid: integer, cpu: number, mem: integer, name: string, path: string}[]
+function zwei.proc.top(n) end
+---Quit a process (`force` sends SIGKILL). True, or nil and why.
+---@async
+---@return true?, string? err
+function zwei.proc.kill(pid, force) end
 ---Decoded JSON stdout; `lines` decodes one value per line.
 ---@param opts (zwei.ProcessOptions|{lines: boolean?})?
 ---@return any value, string? err
@@ -614,7 +628,11 @@ function zwei.http.download(url, path, cb) end
 ---@class zwei.url
 zwei.url = {}
 function zwei.url.encode(s) end
+---Form decoding: `%XX` and `+` as a space.
 function zwei.url.decode(s) end
+---`%XX` decoding only, for paths and `file://` URLs.
+---@return string
+function zwei.url.unescape(s) end
 function zwei.url.build(base, query) end
 ---True for `scheme://…` and bare domains such as `example.com/a`; file names like `setup.py` are not URLs.
 ---@return boolean
@@ -704,6 +722,9 @@ function zwei.str.shell(s) end
 ---@return string `s` as an AppleScript string literal
 function zwei.str.applescript(s) end
 ---@return string
+---A random version 4 UUID.
+---@return string
+function zwei.str.uuid() end
 function zwei.str.hex(s) end
 ---@return string
 function zwei.str.unhex(s) end
@@ -830,13 +851,81 @@ function zwei.time.date(v, hour) end
 function zwei.time.stamp(unix, fmt) end
 
 ---@class zwei.CalcResult
----@field value number the number shown, in `unit`
+---@field value number? the number shown, in `unit`; nil for mixed units such as "5 feet 11 inches"
 ---@field unit string? compact unit: "ft", "km/h", "EUR"
 ---@field title string display text: "5.90551 feet", "1,024", "25%"
 ---@field plain string copyable value: "5.90551"
 ---@field short string value with its compact unit: "5.90551 ft"
 ---@field subtitle string? the source or a counterpart: "1.8 meters"
----@field kind string "number", "percent", "currency", or a unit kind such as "length" or "speed"
+---@field kind string "number", "percent", "currency", "function" (a definition), or a unit kind such as "length"
+
+---@class zwei.NLDate
+---@field t integer unix time
+---@field time boolean whether a time of day was given
+---@field allday boolean?
+---@field recur table? `{freq, days?, every?}` for repeating dates
+
+---@class zwei.NLMatch
+---@field id string
+---@field title string
+---@field subtitle string?
+---@field slots table<string, any>
+---@field score number
+
+---Natural language: dates, durations, periods and intents (phrases that run commands).
+---@class zwei.nl
+zwei.nl = {}
+---Parse a whole phrase as a date: "tomorrow 9am", "next fri at 3", "in 2 hours", "dec 25", "every weekday at 8".
+---@param text string
+---@return zwei.NLDate?
+function zwei.nl.date(text, opts) end
+---Find a date inside text: the date, the text without it, and the matched words.
+---@return zwei.NLDate?, string?, string?
+function zwei.nl.extract(text, opts) end
+---Seconds from "10m", "1h30", "2 hours", "an hour and a half", "half an hour". A bare number is minutes.
+---@return number?
+function zwei.nl.duration(text) end
+---A time range from "today", "this week", "past 3 days", "since monday".
+---@return {from: integer, to: integer, label: string}?
+function zwei.nl.period(text) end
+---A short label: "Tomorrow at 9:00", "Fri, Dec 25", "Every weekday at 8:00".
+---@param d zwei.NLDate|integer
+---@return string
+function zwei.nl.label(d) end
+---A number from digits or words ("twelve", "a dozen").
+---@return number?
+function zwei.nl.number(s) end
+---An installed app by name or alias ("chrome", "vscode"), or nil.
+---@return zwei.App?
+function zwei.nl.app(name) end
+---A folder path from a name ("downloads", "my documents") or a path.
+---@return string?
+function zwei.nl.folder(s) end
+---Register a slot type: `fn(low, orig, words, i, j)` returns a value or nil. `o.max` caps its words, `o.free` marks
+---free text (scores lower), `o.lazy` tries the shortest span first.
+---@param fn fun(low: string, orig: string, words: string[], i: integer, j: integer): any
+---@param o {max: integer?, free: boolean?, lazy: boolean?, fmt: fun(v: any): string?}?
+function zwei.nl.slot(name, fn, o) end
+---Declare an intent: `{ "focus for {duration}", id =, title =, run = fn(slots, match) }`. Patterns use literal words,
+---`[optional]`, `(a|b)` and slots `{name}` or `{name:type}`. Packages declare them with the `intents` spec field.
+function zwei.nl.define(spec, owner) end
+---Match one pattern against text: the slots and their source words, or nil.
+function zwei.nl.match(pattern, text) end
+---Every intent that matches text, best first. `o.limit`, `o.owner`, `o.later` (only schedulable ones).
+---@return zwei.NLMatch[]
+function zwei.nl.parse(text, o) end
+---The best intent for text, or nil.
+---@return zwei.NLMatch?
+function zwei.nl.intent(text, o) end
+---Run an intent phrase later: `zwei.nl.later("dark mode on", "at sunset")`. Persists across restarts.
+function zwei.nl.later(text, when) end
+---Paraphrase similarity against a corpus name from `index` or a list: `{id, score, text}` best first.
+---With `o.deep` (in a task) Apple's NLEmbedding refines the scores.
+---@async
+function zwei.nl.similar(text, candidates, o) end
+---A spelling correction for text, or nil.
+---@async
+function zwei.nl.spell(text, cb) end
 
 ---@class zwei.calc
 zwei.calc = {}
@@ -961,11 +1050,15 @@ function Win:focus() end
 function Win:close() end
 function Win:minimize(on) end
 function Win:fullscreen(on) end
----@param to "left"|"right"|"top"|"bottom"|"max"|"center"|"top-left"|"top-right"|"bottom-left"|"bottom-right"|"left-third"|"center-third"|"right-third"|"left-two-thirds"|"right-two-thirds"|"next-screen"|"prev-screen"|number[]
+---@param to "left"|"right"|"top"|"bottom"|"max"|"center"|"top-left"|"top-right"|"bottom-left"|"bottom-right"|"left-third"|"center-third"|"right-third"|"left-two-thirds"|"right-two-thirds"|"next-screen"|"prev-screen"|number[] a preset, or `{ x, y, w, h }` in points
+---@param opts {gap: number?, animate: boolean?, unit: boolean?}? `unit`: the four numbers are 0–1 fractions of the screen
 function Win:move(to, opts) end
 
 ---@class zwei.win
 zwei.win = {}
+---Position names for `Win:move`, in menu order.
+---@type string[]
+zwei.win.positions = {}
 ---@return zwei.Win[]
 function zwei.win.list(opts) end
 ---@return zwei.Win?
@@ -1114,6 +1207,12 @@ zwei.kit = {}
 zwei.sys = {}
 ---@return string? path of the zwei command: the app's bundled helper, else PATH
 function zwei.sys.cli() end
+---Run the zwei command: its stdout, or nil and the error.
+---@async
+---@param args string[]
+---@param o table? options for `zwei.proc.run`; 60 s timeout by default
+---@return string?, string? err
+function zwei.sys.zwei(args, o) end
 function zwei.sys.dark(on) end
 function zwei.sys.battery() end
 function zwei.sys.lid() end
@@ -1295,8 +1394,9 @@ function zwei.files.action(spec) end
 function zwei.files.unregister(spec) end
 ---@return table<string, boolean>
 function zwei.files.types(path, dir) end
+---@param paths string[]? every selected path, for actions that take several
 ---@return zwei.Action[]
-function zwei.files.typed(path, dir) end
+function zwei.files.typed(path, dir, paths) end
 ---@param on_cancel fun()?
 ---@return zwei.Progress
 function zwei.files.progress(text, on_cancel) end

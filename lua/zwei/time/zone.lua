@@ -9,6 +9,8 @@ local ALIAS <const> = {
   bst = "Europe/London", wet = "Europe/Lisbon", cet = "Europe/Paris", cest = "Europe/Paris", eet = "Europe/Athens",
   msk = "Europe/Moscow", ist = "Asia/Kolkata", jst = "Asia/Tokyo", kst = "Asia/Seoul", sgt = "Asia/Singapore",
   hkt = "Asia/Hong_Kong", aest = "Australia/Sydney", aedt = "Australia/Sydney", nzst = "Pacific/Auckland",
+  ["united kingdom"] = "Europe/London", ["great britain"] = "Europe/London",
+  ["south korea"] = "Asia/Seoul", ["north korea"] = "Asia/Pyongyang",
   ["san francisco"] = "America/Los_Angeles", sf = "America/Los_Angeles", la = "America/Los_Angeles",
   seattle = "America/Los_Angeles", portland = "America/Los_Angeles", ["san diego"] = "America/Los_Angeles",
   ["las vegas"] = "America/Los_Angeles", ["silicon valley"] = "America/Los_Angeles", california = "America/Los_Angeles",
@@ -92,7 +94,7 @@ function M.here(t)
 end
 
 function M.city(id)
-  return (id:match("([^/]+)$") or id):gsub("_", " ")
+  return ((id:match("([^/]+)$") or id):gsub("_", " "))
 end
 
 ---Every zone in zone.tab: `{id, city, country}`, plus UTC.
@@ -101,14 +103,14 @@ function M.all()
   local names = {}
   for line in (zwei.fs.read(DIR .. "iso3166.tab") or ""):gmatch("[^\n]+") do
     local cc, name = line:match("^(%u%u)\t(.+)$")
-    if cc then names[cc] = name end
+    if cc then names[cc] = name:gsub("%s*%(.-%)$", "") end
   end
-  list = { { id = "UTC", city = "UTC", country = "Coordinated Universal Time" } }
+  list = { { id = "UTC", city = "UTC", country = "Coordinated Universal Time", n = 0 } }
   for line in (zwei.fs.read(DIR .. "zone.tab") or ""):gmatch("[^\n]+") do
     local cc, id = line:match("^(%u%u)\t%S+\t(%S+)")
-    if cc then list[#list + 1] = { id = id, city = M.city(id), country = names[cc] or cc } end
+    if cc then list[#list + 1] = { id = id, city = M.city(id), country = names[cc] or cc, n = #list } end
   end
-  table.sort(list, function(a, b) return a.city < b.city end)
+  table.sort(list, function(a, b) return a.city < b.city or (a.city == b.city and a.id < b.id) end)
   return list
 end
 
@@ -123,11 +125,13 @@ function M.find(text, loose)
   for _, z in ipairs(M.all()) do
     local city, id = z.city:lower(), z.id:lower()
     if city == q or id == q then add(z.id)
-    elseif z.country:lower() == q then country[#country + 1] = z.id
+    elseif z.country:lower() == q then country[#country + 1] = z
     elseif loose and #q >= 3 and city:sub(1, #q) == q then prefix[#prefix + 1] = z.id
     elseif loose and #q >= 3 and z.country:lower():sub(1, #q) == q then later[#later + 1] = z.id end
   end
-  for _, id in ipairs(country) do add(id) end
+  -- zone.tab lists a country's main zone first.
+  table.sort(country, function(a, b) return a.n < b.n end)
+  for _, z in ipairs(country) do add(z.id) end
   if #out == 0 then
     for _, id in ipairs(prefix) do add(id) end
     for _, id in ipairs(later) do add(id) end
@@ -143,7 +147,9 @@ function M.at(id, t)
   local there = t + off
   local d = os.date("!*t", there)
   local mine, theirs = os.date("%Y%m%d", t), os.date("!%Y%m%d", there)
-  return { id = id, city = M.city(id), time = os.date("!%H:%M", there), abbr = abbr, offset = off - M.here(t),
+  local hm = zwei.time.ampm() and string.format("%d:%02d %s", (d.hour + 11) % 12 + 1, d.min, d.hour < 12 and "AM" or "PM")
+    or string.format("%02d:%02d", d.hour, d.min)
+  return { id = id, city = M.city(id), time = hm, abbr = abbr, offset = off - M.here(t),
            day = theirs == mine and 0 or (theirs > mine and 1 or -1), hour = d.hour, t = t, wday = os.date("!%A", there) }
 end
 

@@ -91,8 +91,8 @@ enum FileInfo {
 
     static func duration(_ s: Double) -> String {
         guard s.isFinite, s > 0 else { return "0:00" }
-        let t = Int(s.rounded())
-        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+        let t = whole(s)
+        return t >= 3600 ? String(format: "%ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60) : String(format: "%ld:%02ld", t / 60, t % 60)
     }
 
     static func run(_ exe: String, _ args: [String], limit: Int = 4_000_000, timeout: Double = 4, stderr: Bool = false) -> String? {
@@ -116,14 +116,6 @@ enum FileInfo {
         p.waitUntilExit()
         kill.cancel()
         return String(decoding: data, as: UTF8.self)
-    }
-
-    static func which(_ name: String) -> String? {
-        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", NSHomeDirectory() + "/.local/bin"] {
-            let p = dir + "/" + name
-            if FileManager.default.isExecutableFile(atPath: p) { return p }
-        }
-        return nil
     }
 
     static func icon(_ path: String, _ size: CGFloat = 64) -> NSImage {
@@ -422,7 +414,7 @@ enum FileInfo {
 
     private static func svg(_ s: Spec, _ url: URL) {
         if let img = NSImage(contentsOf: url) {
-            s.add("Size", "\(Int(img.size.width)) × \(Int(img.size.height))")
+            s.add("Size", "\(whole(img.size.width)) × \(whole(img.size.height))")
             s.body = .image(img, frame: true)
         } else {
             source(s, url, lang: "markup")
@@ -713,14 +705,14 @@ enum FileInfo {
                 let parts = out.split(separator: "\n").dropFirst().first?.split(separator: " ") ?? []
                 if parts.count >= 4 { return ([(String(parts[3...].joined(separator: " ")).components(separatedBy: "/").last ?? "", Int64(parts[1]) ?? 0)], "gzip") }
             }
-            if ext == "zst", let z = which("zstd"), let out = run(z, ["-l", "-v", path]) {
+            if ext == "zst", let z = Host.which("zstd"), let out = run(z, ["-l", "-v", path]) {
                 let size = out.split(separator: "\n").first { $0.contains("Decompressed Size") }
                 let n = size.flatMap { $0.split(separator: "(").last?.split(separator: " ").first }.flatMap { Int64($0) } ?? 0
                 return ([(url.deletingPathExtension().lastPathComponent, n)], "zstd")
             }
             return ([(url.deletingPathExtension().lastPathComponent, -1)], ext)
         }
-        if ext == "7z" || ext == "rar", let z = which("7zz") ?? which("7z") {
+        if ext == "7z" || ext == "rar", let z = Host.which("7zz") ?? Host.which("7z") {
             if let out = run(z, ["l", "-ba", "-slt", path]) {
                 var rows: [(String, Int64)] = []
                 var name = "", size: Int64 = 0
@@ -734,7 +726,7 @@ enum FileInfo {
                 if !rows.isEmpty { return (rows, "7-Zip") }
             }
         }
-        if ext == "rar", let l = which("lsar"), let out = run(l, ["-l", path]) {
+        if ext == "rar", let l = Host.which("lsar"), let out = run(l, ["-l", path]) {
             let rows = out.split(separator: "\n").dropFirst().map { (String($0).trimmingCharacters(in: .whitespaces), Int64(-1)) }
             if !rows.isEmpty { return (rows, "The Unarchiver") }
         }
@@ -1060,7 +1052,7 @@ enum FileInfo {
         let para = NSMutableParagraphStyle()
         para.paragraphSpacing = 8
         let out = NSMutableAttributedString(string: (u?.host ?? t) + "\n", attributes: [.font: theme.makeFont(22, .semibold), .foregroundColor: theme.text, .paragraphStyle: para])
-        out.append(NSAttributedString(string: t, attributes: [.font: theme.makeFont(13), .foregroundColor: theme.accent, .link: u as Any]))
+        out.append(NSAttributedString(string: t, attributes: [.font: theme.makeFont(13), .foregroundColor: theme.accent].merging(u.map { [.link: $0] } ?? [:]) { a, _ in a }))
         s.body = .prose(out)
     }
 

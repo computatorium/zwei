@@ -28,6 +28,7 @@ fn cold_show_opens_the_helpers_bundle_by_path() {
         .arg("show")
         .env("PATH", root)
         .env("OPEN_ARGS", &args)
+        .env("HOME", root)
         .env("ZWEI_CONFIG_DIR", root.join("config"))
         .env("ZWEI_DATA_DIR", root.join("data"))
         .output()

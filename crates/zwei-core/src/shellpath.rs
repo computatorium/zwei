@@ -81,10 +81,7 @@ pub fn init(state: &Path, refresh: bool) {
     if refresh && !fresh {
         std::thread::spawn(move || {
             if let Some(login) = login_path() {
-                let tmp = cache.with_extension("tmp");
-                if std::fs::write(&tmp, &login).is_ok() {
-                    let _ = std::fs::rename(&tmp, &cache);
-                }
+                let _ = crate::writer::atomic(&cache, login.as_bytes());
                 if let Ok(mut p) = PATH.write() {
                     *p = merge(&login);
                 }

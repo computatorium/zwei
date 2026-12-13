@@ -244,10 +244,21 @@ fn canonical_output_is_stable() {
     assert_eq!(flow::render(&g).unwrap(), a);
 }
 
-struct Scratch(PathBuf);
+/// A scratch root, holding the env lock for as long as the test uses it:
+/// tests run in parallel and every core reads its paths from the environment.
+struct Scratch {
+    dir: PathBuf,
+    _env: std::sync::MutexGuard<'static, ()>,
+}
+
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -256,12 +267,13 @@ impl Drop for Scratch {
 #[test]
 fn every_kind_round_trips() {
     let temp = Command::new("/usr/bin/mktemp").arg("-d").output().unwrap();
-    let root = Scratch(PathBuf::from(
-        std::str::from_utf8(&temp.stdout).unwrap().trim(),
-    ));
-    std::env::set_var("ZWEI_CONFIG_DIR", root.0.join("config"));
-    std::env::set_var("ZWEI_DATA_DIR", root.0.join("data"));
-    std::env::set_var("HOME", &root.0);
+    let root = Scratch {
+        dir: PathBuf::from(std::str::from_utf8(&temp.stdout).unwrap().trim()),
+        _env: env_lock(),
+    };
+    std::env::set_var("ZWEI_CONFIG_DIR", root.dir.join("config"));
+    std::env::set_var("ZWEI_DATA_DIR", root.dir.join("data"));
+    std::env::set_var("HOME", &root.dir);
     let core = Core::new(None);
     core.boot();
     let kinds = core
@@ -383,12 +395,13 @@ fn designed_form_is_lua() {
 #[test]
 fn designed_form_reads_legacy_comment() {
     let temp = Command::new("/usr/bin/mktemp").arg("-d").output().unwrap();
-    let root = Scratch(PathBuf::from(
-        std::str::from_utf8(&temp.stdout).unwrap().trim(),
-    ));
-    std::env::set_var("ZWEI_CONFIG_DIR", root.0.join("config"));
-    std::env::set_var("ZWEI_DATA_DIR", root.0.join("data"));
-    std::env::set_var("HOME", &root.0);
+    let root = Scratch {
+        dir: PathBuf::from(std::str::from_utf8(&temp.stdout).unwrap().trim()),
+        _env: env_lock(),
+    };
+    std::env::set_var("ZWEI_CONFIG_DIR", root.dir.join("config"));
+    std::env::set_var("ZWEI_DATA_DIR", root.dir.join("data"));
+    std::env::set_var("HOME", &root.dir);
     let core = Core::new(None);
     core.boot();
     let call = |m: &str, a: Value| core.call(Client::Remote, m, a).unwrap().into_json();
@@ -434,4 +447,17 @@ fn designed_form_reads_legacy_comment() {
         "{fresh}"
     );
     holds(&fresh, "scaffolded form");
+}
+
+/// A byte order mark is kept as is, and formatting refuses to drop comments.
+#[test]
+fn bom_and_comments_survive() {
+    let template = zwei_core::runtime::file("zwei/flows/templates/append-work-log.lua").unwrap();
+    let src = format!("\u{feff}{template}");
+    assert_eq!(
+        flow::render_edit(&flow::parse(&src), Some(&src)).unwrap(),
+        src
+    );
+    let noted = format!("{template}-- a closing note\n");
+    assert!(flow::format(&noted).unwrap_err().contains("a closing note"));
 }

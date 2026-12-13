@@ -8,8 +8,6 @@ use std::time::{Duration, Instant};
 use zwei_core::paths::Paths;
 
 pub const BUNDLE_ID: &str = "net.computatorium.zwei";
-const LEGACY_BUNDLE_ID: &str = "dev.zwei.app";
-const DEFAULT_MANIFEST: Option<&str> = option_env!("ZWEI_UPDATE_URL");
 const DEFAULT_REPO: Option<&str> = option_env!("ZWEI_REPO");
 const HELPER: &str = "Contents/Helpers/zwei";
 const OFFICIAL_REPO: &str = "computatorium/zwei";
@@ -127,10 +125,7 @@ fn nonblank(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn default_manifest_url(manifest: Option<&str>, repo: Option<&str>) -> String {
-    if let Some(url) = nonblank(manifest) {
-        return url.to_string();
-    }
+fn default_manifest_url(repo: Option<&str>) -> String {
     let repo = nonblank(repo).unwrap_or(OFFICIAL_REPO);
     format!("https://api.github.com/repos/{repo}/releases/latest")
 }
@@ -144,7 +139,7 @@ pub fn manifest_url(paths: &Paths) -> String {
     if let Some(url) = nonblank(settings.as_deref()) {
         return url.to_string();
     }
-    default_manifest_url(DEFAULT_MANIFEST, DEFAULT_REPO)
+    default_manifest_url(DEFAULT_REPO)
 }
 
 fn arch() -> &'static str {
@@ -283,7 +278,7 @@ fn bundle_id(app: &Path) -> Option<String> {
     }
     plist_value(app, "CFBundleIdentifier")
         .ok()
-        .filter(|s| matches!(s.as_str(), BUNDLE_ID | LEGACY_BUNDLE_ID))
+        .filter(|s| s == BUNDLE_ID)
 }
 
 fn helper_bundle(helper: &Path) -> Option<&Path> {
@@ -318,9 +313,13 @@ pub fn app_path() -> Option<PathBuf> {
     managed_app().or_else(|| {
         let found = sh(
             "mdfind",
-            &[&format!("kMDItemCFBundleIdentifier == '{BUNDLE_ID}' || kMDItemCFBundleIdentifier == '{LEGACY_BUNDLE_ID}'")],
-        ).ok()?;
-        found.lines().map(PathBuf::from).find(|p| p.is_absolute() && bundle_id(p).is_some())
+            &[&format!("kMDItemCFBundleIdentifier == '{BUNDLE_ID}'")],
+        )
+        .ok()?;
+        found
+            .lines()
+            .map(PathBuf::from)
+            .find(|p| p.is_absolute() && bundle_id(p).is_some())
     })
 }
 
@@ -362,12 +361,7 @@ fn cli_locations(home: Option<&Path>, create: bool) -> Vec<PathBuf> {
 
 fn known_helper(path: &Path) -> bool {
     (executable_on(path, "arm64") || executable_on(path, "x86_64"))
-        && verify_code(
-            path,
-            &format!("identifier \"{BUNDLE_ID}\" or identifier \"{LEGACY_BUNDLE_ID}\""),
-            false,
-        )
-        .is_ok()
+        && verify_code(path, &format!("identifier \"{BUNDLE_ID}\""), false).is_ok()
 }
 
 fn resolved_dangling(path: &Path) -> Option<PathBuf> {
@@ -591,7 +585,6 @@ impl Drop for Stage {
 
 fn swap(new: &Path, target: &Path) -> Result<(), String> {
     let stage = Stage::in_dir(target.parent().ok_or("invalid installation directory")?)?;
-    use std::os::unix::fs::MetadataExt;
     let staged = stage.0.join("new.app");
     let origin = new.metadata().map_err(|e| e.to_string())?.dev();
     let destination = stage.0.metadata().map_err(|e| e.to_string())?.dev();
@@ -1130,7 +1123,14 @@ fn owned_profile(path: &Path, home: Option<&Path>, xdg: &str, fallback: &str) ->
         });
         (
             stamped && path.join("init.lua").is_file(),
-            &["init.lua", "AGENTS.md", "CLAUDE.md", "flows", ".luarc.json"],
+            &[
+                "init.lua",
+                "AGENTS.md",
+                "CLAUDE.md",
+                "flows",
+                ".luarc.json",
+                ".zed",
+            ],
         )
     } else {
         (
@@ -1145,7 +1145,11 @@ fn owned_profile(path: &Path, home: Option<&Path>, xdg: &str, fallback: &str) ->
                 "update-url",
                 "update.lock",
                 UPDATE_ERROR,
+                "pads",
+                "nl-embed.bin",
+                "work-log.md",
                 "zwei.log",
+                "zwei.log.1",
                 "zwei.lock",
                 "zwei.sock",
             ],
@@ -1155,9 +1159,9 @@ fn owned_profile(path: &Path, home: Option<&Path>, xdg: &str, fallback: &str) ->
         && std::fs::read_dir(path).is_ok_and(|mut items| {
             items.all(|entry| {
                 entry.is_ok_and(|e| {
-                    e.file_name()
-                        .to_str()
-                        .is_some_and(|name| entries.contains(&name))
+                    e.file_name().to_str().is_some_and(|name| {
+                        entries.contains(&name) || name.starts_with("nowplaying-")
+                    })
                 })
             })
         })
@@ -1403,15 +1407,11 @@ mod tests {
     #[test]
     fn trims_update_defaults_and_uses_official_repo() {
         assert_eq!(
-            default_manifest_url(Some(" \t"), Some("")),
+            default_manifest_url(Some(" \t")),
             "https://api.github.com/repos/computatorium/zwei/releases/latest"
         );
         assert_eq!(
-            default_manifest_url(Some(" file:///tmp/latest.json\n"), None),
-            "file:///tmp/latest.json"
-        );
-        assert_eq!(
-            default_manifest_url(None, Some(" owner/fork ")),
+            default_manifest_url(Some(" owner/fork ")),
             "https://api.github.com/repos/owner/fork/releases/latest"
         );
     }
@@ -1576,7 +1576,6 @@ mod tests {
         for line in [
             format!("repo='{OFFICIAL_REPO}'"),
             format!("bundle_id='{BUNDLE_ID}'"),
-            format!("\"$bundle_id\"|{LEGACY_BUNDLE_ID})"),
             "rm -rf \"$cache/source\" \"$cache/target\" \"$cache/probe\" \"$cache/release.json\""
                 .into(),
             "[ -d /opt/homebrew/Caskroom/zwei ] || [ -d /usr/local/Caskroom/zwei ]".into(),
@@ -1671,6 +1670,11 @@ mod tests {
         let held = lock(&path).unwrap();
         assert!(lock(&path).is_err());
         drop(held);
+        // A process another test spawns right now may briefly share the lock's file until it execs.
+        let end = Instant::now() + Duration::from_secs(2);
+        while lock(&path).is_err() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(lock(&path).is_ok());
     }
 

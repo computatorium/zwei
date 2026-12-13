@@ -3,7 +3,7 @@ local f = flow.new { name = "Format Clipboard JSON", icon = "curlybraces", summa
 
 local start = f:command { "Format Clipboard JSON" }
 local clip = f:clipboard {}
-local shape = f:when { "input:match('^%s*[%[{]') ~= nil" }
+local shape = f:when { "(input or ''):match('^%s*[%[{]') ~= nil" }
 local decode = f:json {}
 local encode = f:json { mode = "encode", pretty = true }
 local copy = f:copy {}

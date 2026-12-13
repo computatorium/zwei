@@ -62,7 +62,7 @@ local function entry(e, pinned)
     title = label, subtitle = (e.app or "") .. " · " .. time.ago(e.at),
     icon = pinned and "symbol:pin.fill" or (files and "file:" .. files[1] or "symbol:doc.on.clipboard"),
     text = not files and e.text or nil, drag = files and { files = files } or nil,
-    id = files and ("files:" .. table.concat(files, "\0")) or ("text:" .. e.text:sub(1, 64)), action = zwei.opt.clipboard.paste and "Paste" or "Copy",
+    id = files and ("files:" .. table.concat(files, "\0")) or ("text:" .. #e.text .. ":" .. e.text:sub(1, 64)), action = zwei.opt.clipboard.paste and "Paste" or "Copy",
     preview = { text = e.text, mono = e.text:find("\n") ~= nil },
     run = function() paste(e.text, false, files) end,
     actions = function() return {
@@ -94,12 +94,17 @@ end
 
 local function items(text)
   local h = history()
+  local shown = {}
   local function section(entries, name, pinned)
     local out = {}
     for _, e in ipairs(entries) do
-      local it = entry(e, pinned)
-      it.section = name
-      out[#out + 1] = it
+      local key = tostring(e.at) .. "\0" .. tostring(e.text)
+      if not shown[key] then
+        shown[key] = true
+        local it = entry(e, pinned)
+        it.section = name
+        out[#out + 1] = it
+      end
     end
     return text == "" and out or str.rank(text, out)
   end

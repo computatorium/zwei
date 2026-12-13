@@ -18,9 +18,9 @@ pub enum ServeError {
     Io(std::io::Error),
 }
 
-/// Take the single-instance lock, then listen. The lock file stays open for
-/// the life of the process.
-pub fn serve(paths: &Paths, spawner: Spawner) -> Result<(), ServeError> {
+/// The single-instance lock; take it before anything touches shared files.
+pub fn lock(paths: &Paths) -> Result<std::fs::File, ServeError> {
+    paths.ensure();
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .mode(0o600)
@@ -37,15 +37,16 @@ pub fn serve(paths: &Paths, spawner: Spawner) -> Result<(), ServeError> {
             ServeError::Io(error)
         });
     }
+    Ok(lock)
+}
+
+/// Listen on the socket, keeping `lock` open for the life of the process.
+/// Connecting needs write access, which the default umask never grants others;
+/// the 0700 data dir and the peer check keep other users out as well.
+pub fn serve(paths: &Paths, lock: std::fs::File, spawner: Spawner) -> io::Result<()> {
     let _ = std::fs::remove_file(&paths.socket);
-    // The socket is born 0600: no moment where another user could connect.
-    // SAFETY: umask only changes this process's file creation mask; restored right after.
-    let old = unsafe { libc::umask(0o177) };
-    let bound = UnixListener::bind(&paths.socket);
-    unsafe { libc::umask(old) };
-    let listener = bound.map_err(ServeError::Io)?;
-    std::fs::set_permissions(&paths.socket, std::fs::Permissions::from_mode(0o600))
-        .map_err(ServeError::Io)?;
+    let listener = UnixListener::bind(&paths.socket)?;
+    std::fs::set_permissions(&paths.socket, std::fs::Permissions::from_mode(0o600))?;
     std::thread::Builder::new()
         .name("zwei-ipc".into())
         .spawn(move || {
@@ -79,8 +80,7 @@ pub fn serve(paths: &Paths, spawner: Spawner) -> Result<(), ServeError> {
                     clients.fetch_sub(1, Ordering::AcqRel);
                 }
             }
-        })
-        .map_err(ServeError::Io)?;
+        })?;
     Ok(())
 }
 
@@ -143,6 +143,8 @@ fn handle(stream: UnixStream, spawner: Spawner) {
     };
     // An idle client gives its slot back.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
+    // A client that stops reading must not hold its slot forever.
+    let _ = writer.set_write_timeout(Some(Duration::from_secs(30)));
     let mut reader = BufReader::new(stream);
     loop {
         let mut buf = Vec::new();
@@ -174,13 +176,12 @@ fn handle(stream: UnixStream, spawner: Spawner) {
             continue;
         }
         let reply = match serde_json::from_str::<JV>(line) {
-            Ok(req) => {
-                let method = req
-                    .get("method")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let args = req.get("args").cloned().unwrap_or(JV::Null);
+            Ok(mut req) => {
+                let method = match req.get_mut("method").map(JV::take) {
+                    Some(JV::String(m)) => m,
+                    _ => String::new(),
+                };
+                let args = req.get_mut("args").map_or(JV::Null, JV::take);
                 let (tx, rx) = mpsc::channel();
                 let pending = Arc::new(AtomicU64::new(0));
                 let left = Arc::new(AtomicBool::new(false));
@@ -198,8 +199,10 @@ fn handle(stream: UnixStream, spawner: Spawner) {
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) if gone(&watch) => {
                             left.store(true, Ordering::Release);
-                            let id = pending.load(Ordering::Relaxed);
-                            spawner.post(Box::new(move |core| core.cancel_reply(id)));
+                            // Jobs run in order, so the id is stored by the time this runs.
+                            spawner.post(Box::new(move |core| {
+                                core.cancel_reply(pending.load(Ordering::Acquire))
+                            }));
                             return;
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}

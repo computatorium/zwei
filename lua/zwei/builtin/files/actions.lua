@@ -16,10 +16,7 @@ local function native(op, args)
   return r
 end
 
-local function sibling(p, suffix, e)
-  local stem = zwei.path.split(path.base(p))
-  return zwei.fs.free(path.join(path.dir(p), stem .. (suffix or "") .. "." .. e))
-end
+local function sibling(p, suffix, e) return fs.free(p, e, suffix) end
 
 local function read(p, max) return (fs.read(p, { max = max or 10 * 1024 * 1024 })) end
 
@@ -29,14 +26,14 @@ local function apps(p)
   local out = {}
   for _, a in ipairs(F.apps(p)) do
     out[#out + 1] = { a.name .. (a.default and " (default)" or ""), icon = "app:" .. a.path,
-                      run = function() zwei.app.open(a.path, { files = { p } }) end }
+                      run = function() assert(zwei.app.open(a.path, { files = { p } })) end }
     if a.default and #out == 1 then out[#out + 1] = "-" end
   end
   if #out == 0 then out[1] = { "No Apps", disabled = "No installed app opens this file" } end
   out[#out + 1] = "-"
   out[#out + 1] = { "Other…", icon = "symbol:ellipsis.circle", run = function()
     local chosen = zwei.fs.choose { prompt = "Open", message = "Choose an app to open " .. path.base(p), at = "/Applications" }
-    if chosen then zwei.app.open(chosen, { files = { p } }) end
+    if chosen then assert(zwei.app.open(chosen, { files = { p } })) end
   end }
   return out
 end
@@ -58,6 +55,7 @@ end
 
 local function rename(p)
   local name = zwei.ask("Rename", { title = "Rename " .. path.base(p), default = path.base(p), ok = "Rename", icon = "symbol:pencil" })
+  name = name and zwei.str.trim(name)
   if not name or name == "" or name == path.base(p) then return end
   if name:find("/") then error("Names can't contain “/”", 0) end
   local dest = path.join(path.dir(p), name)
@@ -70,7 +68,7 @@ end
 local function move(p)
   local dir = zwei.fs.choose { folder = true, prompt = "Move", message = "Move " .. path.base(p) .. " to…", at = path.dir(p) }
   if not dir then return end
-  local dest = dir .. "/" .. path.base(p)
+  local dest = path.join(dir, path.base(p))
   local ok, err, occupied = fs.move(p, dest, { exclusive = true })
   if not ok then error(occupied and ("“" .. path.base(p) .. "” already exists there") or err, 0) end
   zwei.toast("Moved to " .. path.short(dir), { icon = "file:" .. dest })
@@ -87,7 +85,7 @@ end
 local function trash(p)
   local n = F.trash({ p })
   if n > 0 then
-    zwei.toast("Moved " .. path.base(p) .. " to Trash" .. (F.can_untrash() and " · Put Back with “Undo Trash”" or ""), { icon = "symbol:trash" })
+    zwei.toast("Moved " .. path.base(p) .. " to Trash" .. (F.can_untrash() and " · Put Back with “Undo Move to Trash”" or ""), { icon = "symbol:trash" })
   end
 end
 
@@ -95,11 +93,12 @@ function M.menu(p, dir)
   local t = F.types(p, dir)
   local folder = t.folder and p or path.dir(p)
   local copy = {
-    { "Copy Path", key = "cmd+shift+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(p) end },
-    { "Copy File", key = "cmd+c", icon = "symbol:doc.on.clipboard", run = function() zwei.clip.set { files = { p } } end },
-    { "Copy Name", key = "cmd+alt+c", icon = "symbol:textformat", run = function() zwei.clip.set(path.base(p)) end },
+    { "Copy Path", key = "cmd+shift+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.copy(p, { toast = "path" }) end },
+    { "Copy File", key = "cmd+c", icon = "symbol:doc.on.clipboard",
+      run = function() zwei.clip.copy({ files = { p } }, { toast = path.base(p) }) end },
+    { "Copy Name", key = "cmd+alt+c", icon = "symbol:textformat", run = function() zwei.clip.copy(path.base(p)) end },
     { "Copy as Markdown Link", icon = "symbol:link", run = function()
-      zwei.clip.set(zwei.str.mdlink(path.base(p), zwei.url.file(p)))
+      zwei.clip.copy(zwei.str.mdlink(path.base(p), zwei.url.file(p)), { toast = "Markdown link" })
     end },
   }
   if t.text and t.file then
@@ -111,7 +110,7 @@ function M.menu(p, dir)
   end
   if t.image then
     copy[#copy + 1] = { "Copy Image", icon = "symbol:photo.on.rectangle", run = function()
-      if zwei.headless then zwei.clip.set { image = p } else N.host("files.copyimage", { path = p }) end
+      zwei.clip.copy({ image = p }, { toast = "image" })
     end }
   end
   local list = {
@@ -161,7 +160,10 @@ F.action { "Resize…", types = { "image" }, group = "Image", icon = "symbol:arr
 end }
 
 F.action { "Set as Wallpaper", types = { "image" }, group = "Image", icon = "symbol:menubar.dock.rectangle", needs = "host",
-           run = function(p) N.host("files.wallpaper", { path = p }) zwei.toast("Wallpaper set") end }
+           run = function(p)
+             if not N.host("files.wallpaper", { path = p }) then error("Couldn't set the wallpaper", 0) end
+             zwei.toast("Wallpaper set")
+           end }
 
 F.action { "Remove Background", types = { "image" }, group = "Image", icon = "symbol:person.crop.rectangle", needs = { "host", "os:14.0" },
            run = function(p)
@@ -306,7 +308,8 @@ local function rewrite(p, pretty)
   if not r then error(path.base(p) .. " isn't valid JSON", 0) end
   r = pretty and r .. "\n" or minify(s)
   if r == s then return zwei.toast("Already " .. (pretty and "formatted" or "minified")) end
-  fs.write(p, r)
+  local ok, err = fs.write(p, r, { atomic = true })
+  if not ok then error(err, 0) end
   zwei.toast((pretty and "Formatted " or "Minified ") .. path.base(p), { icon = "file:" .. p })
 end
 
@@ -340,21 +343,24 @@ F.action { "Copy Item Names", types = { "folder" }, group = "Folder", icon = "sy
 end }
 
 F.action { "New Text File", types = { "folder" }, group = "Folder", icon = "symbol:doc.badge.plus", run = function(p)
-  local dest = zwei.fs.free(p .. "/untitled.txt")
-  fs.write(dest, "")
+  local dest = fs.free(path.join(p, "untitled.txt"))
+  local ok, err = fs.write(dest, "")
+  if not ok then error(err, 0) end
   zwei.open(dest, { reveal = true })
 end }
 
 F.action { "Install Font", types = { "font" }, group = "Font", icon = "symbol:textformat", run = function(p)
-  local dest = zwei.path.expand("~/Library/Fonts/") .. path.base(p)
+  local fonts = path.expand("~/Library/Fonts")
+  local dest = path.join(fonts, path.base(p))
   if fs.exists(dest) then return zwei.toast(path.base(p) .. " is already installed") end
+  fs.mkdir(fonts)
   local ok, err = fs.copy(p, dest)
   if not ok then error(err, 0) end
   zwei.toast("Installed " .. path.stem(p), { icon = "symbol:textformat" })
 end }
 
 F.action { "Open in Font Book", types = { "font" }, group = "Font", icon = "bundle:com.apple.FontBook",
-           run = function(p) zwei.app.open("com.apple.FontBook", { files = { p } }) end }
+           run = function(p) assert(zwei.app.open("com.apple.FontBook", { files = { p } })) end }
 
 F.action { "Mount", types = { "dmg" }, group = "Disk Image", icon = "symbol:externaldrive.badge.plus", run = function(p)
   local hud <close> = F.progress("Mounting " .. path.base(p))
@@ -412,13 +418,14 @@ end }
 
 F.action { "Browse Contents", types = { "archive" }, group = "Archive", icon = "symbol:list.bullet", run = function(p)
   local r = zwei.proc.run({ "/usr/bin/bsdtar", "-tf", p }, { timeout = 10 })
+  if not r.ok then error("Can't read " .. path.base(p) .. ": " .. zwei.str.trim(r.stderr ~= "" and r.stderr or "it may be damaged"), 0) end
   local items = {}
   for line in (r.stdout or ""):gmatch("[^\n]+") do
     if #items < 5000 and not line:match("__MACOSX") then
       items[#items + 1] = { title = line:match("([^/]+/?)$") or line, subtitle = line, icon = line:sub(-1) == "/" and "symbol:folder" or "type:" .. (line:match("%.(%w+)$") or "txt"), text = line }
     end
   end
-  zwei.push { title = path.base(p), placeholder = "Search " .. #items .. " items", icon = "file:" .. p, items = items }
+  zwei.push { title = path.base(p), placeholder = "Search " .. (#items == 5000 and "the first 5000" or #items) .. " items", icon = "file:" .. p, items = items }
   return false
 end }
 

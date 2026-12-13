@@ -1,7 +1,7 @@
 local N <const> = _zwei_native
 local task <const> = zwei._task
 
-local M = { actions = {}, nodes = {}, adapters = {} }
+local M = { actions = {} }
 local packages, order, commands, setups = {}, {}, {}, {}
 local disabled = {}
 local FEATURES <const> = {
@@ -275,10 +275,6 @@ function M.add(spec)
       a.pkg = name
       M.actions[#M.actions + 1] = a
     end
-    for _, n in ipairs(spec.nodes or {}) do
-      n.pkg = name
-      M.nodes[#M.nodes + 1] = n
-    end
     if spec.intents then
       zwei.nl.remove(name)
       for _, i in ipairs(spec.intents) do zwei._guarded(name .. " intent", zwei.nl.define, i, name) end
@@ -286,9 +282,6 @@ function M.add(spec)
     if spec.spans then zwei.spans.add(name, spec.spans) end
     if not pkg.reason then
       for _, h in ipairs(spec.hotkeys or {}) do hotkey(pkg, h) end
-      for app, adapter in pairs(spec.apps or {}) do
-        if zwei.has("app:" .. app) then M.adapters[app] = adapter end
-      end
       for event, fn in pairs(spec.events or {}) do zwei.on(event, fn) end
       for _, m in ipairs(spec.menus or {}) do
         setups[#setups + 1] = function() zwei.menu.add(m) end

@@ -81,7 +81,10 @@ local function lex(s, dec, env)
     elseif c:find("%d") or (c == "." and s:find("^%d", i + 1)) then
       local b, digits = s:match("^0([xXbBoO])([%w_]+)", i)
       if b and digits:find("^[%x_]+$") then
-        local v = tonumber((digits:gsub("_", "")), BASES[b])
+        local clean = digits:gsub("_", "")
+        -- tonumber wraps past 64 bits; stay exact within a double's 53.
+        if #clean * math.log(BASES[b], 2) > 53 then return nil end
+        local v = tonumber(clean, BASES[b])
         if not v then return nil end
         push("num", v + 0.0, { base = BASES[b] })
         i = i + 2 + #digits
@@ -107,7 +110,7 @@ local function lex(s, dec, env)
       i = i + 2
     elseif u8 and SYMBOL[u8] then
       local v = SYMBOL[u8]
-      if type(v) == "number" then push("num", v) elseif v:find("%a") then push("id", v) else push("op", v) end
+      if type(v) == "number" then push("num", v, v < 1 and { frac = true } or nil) elseif v:find("%a") then push("id", v) else push("op", v) end
       i = i + #u8
     elseif u8 and PRIME[u8] or c == "'" or c == '"' then
       push("id", u8 or c)
@@ -530,7 +533,7 @@ local function target(t, i, j, o)
     local rest = {}
     for k = i + 1, j do rest[#rest + 1] = t[k].l or "" end
     local s = table.concat(rest, " ")
-    if PLACES[s] or s == "decimal places" or s == "decimal digits" then return { places = math.tointeger(first.v) } end
+    if PLACES[s] or s == "decimal places" or s == "decimal digits" then return { places = math.min(math.tointeger(first.v), 20) } end
   end
   local parts, from = {}, i
   for k = i, j + 1 do
@@ -731,14 +734,14 @@ end
 ---`o.env = { vars, funcs }` adds variables, `name = expr` and `f(x) = expr`; `ans` is the last result.
 function M.run(text, o)
   o = o or {}
-  if o.env and text:find("=", 1, true) and not text:find("^[%s=]") and not text:find("=[%s?]*$") then
+  if o.env and text:find("=", 1, true) and not text:find("^%s*=") and not text:find("=[%s?]*$") then
     local r, err = define(text, o)
     if r or err then return r, err end
   end
   local s = strip(text)
   if s == "" or #s > 300 then return nil end
   local l = s:lower()
-  if not (o.env or s:find("%d") or l:find("^how many ") or s:find("[πτφ]") or l:find("%f[%a]pi%f[%A]")
+  if not (o.env or s:find("%d") or s:find("\194[\188-\190]") or s:find("\226\133[\147\148]") or l:find("^how many ") or s:find("[πτφ]") or l:find("%f[%a]pi%f[%A]")
     or l:find("%f[%a]tau%f[%A]") or l:find("%f[%a]phi%f[%A]") or s:find("%f[%a]e%f[%A]")) then
     return nil
   end

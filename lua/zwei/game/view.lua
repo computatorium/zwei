@@ -86,7 +86,7 @@ return function(G, game)
   end
 
   function V:think()
-    local gen, level = self.gen, G.levels[opt("difficulty")] or G.levels.medium
+    local gen, level = self.gen, G.levels[opt("difficulty")] or G.levels.medium or select(2, next(G.levels))
     self.thinking = true
     self:redraw()
     self.job = zwei.go(function()
@@ -98,7 +98,7 @@ return function(G, game)
       if gen ~= self.gen then return end
       self.thinking, self.job = false, nil
       if m == nil then
-        if err then zwei.log.error(G.id, err) end
+        if err then zwei.toast("The computer couldn't move: " .. tostring(err), { kind = "error" }) end
         return self:redraw()
       end
       self:apply(m)
@@ -181,11 +181,12 @@ return function(G, game)
 
   function V:hinted()
     if self.result or not self:mine() or self.thinking then return end
-    local gen = self.gen
+    local gen, s = self.gen, self.s
     if self.hintjob then self.hintjob:cancel() end
+    local deep = G.levels.hard or G.levels.medium or select(2, next(G.levels))
     self.hintjob = zwei.go(function()
-      local m = game.search { rules = G.module, work = G.work, state = self.s, depth = G.levels.hard.depth, budget = 1 }
-      if gen ~= self.gen or m == nil then return end
+      local m = game.search { rules = G.module, work = G.work, state = s, depth = deep.depth, budget = 1 }
+      if gen ~= self.gen or s ~= self.s or m == nil then return end
       self.hint = m
       self:redraw()
       zwei.wait(2)

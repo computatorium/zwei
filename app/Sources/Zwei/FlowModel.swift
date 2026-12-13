@@ -454,7 +454,10 @@ struct FieldRow: View {
                     .font(.system(size: 12, design: .monospaced))
                     .frame(minHeight: type == "list" || type == "map" || type == "cases" ? 44 : 60, maxHeight: 160)
                     .scrollContentBackground(.hidden)
-                    .onChange(of: text) { _, _ in commitLater() }
+                    .onChange(of: text) { _, t in
+                        // Loading a node sets `text` too; only the user's edits commit.
+                        if t != loaded { loaded = nil; commitLater() }
+                    }
                 if !code, let hint = placeholder { Text(hint).font(.caption2).foregroundStyle(.tertiary) }
             } else if let choices = field["choices"] as? [String] {
                 Picker("", selection: Binding(get: { text }, set: { text = $0; commit() })) {
@@ -527,6 +530,7 @@ struct FieldRow: View {
             code = false
             text = field["default"].map { show($0) } ?? ""
         }
+        loaded = text
     }
 
     private func choose() {
@@ -546,13 +550,18 @@ struct FieldRow: View {
     }
 
     @State private var work: DispatchWorkItem?
+    @State private var loaded: String?
 
     private func commitLater() {
         work?.cancel()
         let target = model.id
-        let w = DispatchWorkItem { if model.id == target { commit() } }
+        let key = "field\(index)"
+        let w = DispatchWorkItem {
+            model.flush[key] = nil
+            if model.id == target { commit() }
+        }
         work = w
-        model.flush["field\(index)"] = { w.perform() }
+        model.flush[key] = { w.perform() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
     }
 

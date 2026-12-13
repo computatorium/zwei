@@ -75,6 +75,21 @@ function M.list()
   return out
 end
 
+---Processes by CPU use, busiest first; at most `n`.
+function M.top(n)
+  local list = M.list()
+  table.sort(list, function(a, b) return a.cpu > b.cpu end)
+  if n then for i = #list, n + 1, -1 do list[i] = nil end end
+  return list
+end
+
+---Quit a process by pid (`force` sends SIGKILL). True, or nil and why.
+function M.kill(pid, force)
+  local r = M.run(force and { "kill", "-9", tostring(pid) } or { "kill", tostring(pid) })
+  if r.ok then return true end
+  return nil, "It may belong to another user or to macOS"
+end
+
 zwei.sh = M.sh
 
 return M

@@ -8,8 +8,9 @@ local CAPS <const> = { history = "history", bookmarks = "bookmarks", profiles = 
 
 -- Every kit in the Browsers group, with the actions it offers in `can`.
 local providers, app_ids = {}, {}
-for _, m in ipairs(K.meta()) do
-  if m.group == "Browsers" then
+for _, name in ipairs(K.members("Browsers")) do
+  local m = K.meta(name)
+  if m then
     local can = {}
     for _, a in ipairs(m.actions) do can[a.name] = true end
     can.private = can.private or can.window

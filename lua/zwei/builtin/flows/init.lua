@@ -140,7 +140,8 @@ return {
       local file = zwei.fs.free(flow.dir() .. "/" .. base .. ".lua")
       local ok, err = zwei.fs.write(file, TEMPLATE:format(name, name))
       if not ok then zwei.fail(err or "Could not create the workflow") end
-      flow.load(file)
+      local _, problem = flow.load(file)
+      if problem then zwei.toast(problem, { kind = "warn" }) end
       open(file)
     end },
     { "Workflow Editor", icon = "symbol:square.grid.3x3.topleft.filled", keywords = { "flow" },

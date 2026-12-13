@@ -12,7 +12,7 @@ final class HUDPanel: NSPanel {
         p.backgroundColor = .clear
         p.level = level
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        let b = Backdrop(frame: .zero, stabilizesGlass: true)
+        let b = Backdrop(frame: .zero)
         b.radiusCap = radius
         p.contentView = b
         p.restyle()
@@ -42,7 +42,6 @@ final class HUDPanel: NSPanel {
 final class Backdrop: NSView {
     let content = NSView()
     var onDrop: ((NSDraggingInfo) -> Bool)?
-    private let stabilizesGlass: Bool
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { onDrop == nil ? [] : .copy }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { onDrop?(sender) ?? false }
@@ -50,12 +49,7 @@ final class Backdrop: NSView {
     private var material = ""
     private var requestedRadius: CGFloat = 0
 
-    override convenience init(frame: NSRect) {
-        self.init(frame: frame, stabilizesGlass: false)
-    }
-
-    init(frame: NSRect, stabilizesGlass: Bool, within: Bool = false, theme: Theme = .current) {
-        self.stabilizesGlass = stabilizesGlass
+    init(frame: NSRect, within: Bool = false, theme: Theme = .current) {
         self.within = within
         super.init(frame: frame)
         wantsLayer = true
@@ -158,10 +152,8 @@ final class Backdrop: NSView {
             let bg = t.background ?? .windowBackgroundColor
             let overlay = Self.overlay(t)
             content.layer?.backgroundColor = overlay?.cgColor
-            if stabilizesGlass {
-                let ink = material == "solid" ? nil : overlay.flatMap(Theme.glassContentAppearance(over:))
-                if content.appearance != ink { content.appearance = ink }
-            }
+            let ink = material == "solid" ? nil : overlay.flatMap(Theme.glassContentAppearance(over:))
+            if content.appearance != ink { content.appearance = ink }
             if let g = surface as? NSGlassEffectView {
                 g.tintColor = t.tint
             } else if let v = surface as? NSVisualEffectView {
@@ -242,7 +234,7 @@ final class Backdrop: NSView {
             v.addSubview(content)
             return v
         default:
-            let g: NSGlassEffectView = stabilizesGlass ? NSGlassEffectView() : HoverGlass()
+            let g = NSGlassEffectView()
             g.style = t.material == "clear" ? .clear : .regular
             g.contentView = content
             return g

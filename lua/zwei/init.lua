@@ -197,7 +197,14 @@ zwei.theme = N.theme
 zwei._rpc["option.changed"] = function(a) changed(a.key) end
 zwei._rpc["types.options"] = function() return require("zwei.types")() end
 
-require "zwei.designer"
+-- The designer loads on its first call; loading it replaces these stubs.
+for _, m in ipairs { "catalog", "read", "write", "preview", "result" } do
+  local key <const> = "designer." .. m
+  zwei._rpc[key] = function(...)
+    local _ = zwei.designer
+    return zwei._rpc[key](...)
+  end
+end
 
 zwei.has = require "zwei.has"
 

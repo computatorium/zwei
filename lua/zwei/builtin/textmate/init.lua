@@ -28,6 +28,6 @@ return {
     end },
   },
   actions = {
-    { "Open in TextMate", accepts = { "text" }, icon = "bundle:com.macromates.TextMate", run = function(p) tm.new(p.text) end },
+    { "New TextMate Document", accepts = { "text" }, icon = "bundle:com.macromates.TextMate", run = function(p) tm.new(p.text) end },
   },
 }

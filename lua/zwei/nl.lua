@@ -95,6 +95,7 @@ local UNIT <const> = {
 local function duration(s, bare)
   s = " " .. s .. " "
   s = s:gsub(" (%a+)%-(%a+) ", " %1 %2 ")
+  s = s:gsub(" an? (few) ", " %1 "):gsub(" an? (couple) ", " %1 "):gsub(" couple of ", " couple ")
   s = s:gsub("%f[%a](%a+)%f[%A]", function(w)
     local v = NUMS[w]
     if v and v >= 1 then return tostring(v) end
@@ -120,6 +121,7 @@ local function duration(s, bare)
     local tail = s:match("^%s*(%d+)%s*$", pos)
     if tail and last and last > 60 then total = total + tonumber(tail) * last / 60
     elseif not s:find("^%s*$", pos) then return nil end
+    if total > 3.2e9 then return nil end
     return math.tointeger(total) or total
   end
   if bare then
@@ -164,7 +166,9 @@ local function mk(y, m, d, h, mi)
 end
 
 local function clock(t, nx)
-  local h, m, ap = t:match("^(%d%d?)[:.](%d%d)([ap]?)%.?m?%.?$")
+  local h, sep, m, ap = t:match("^(%d%d?)([:.])(%d%d)([ap]?)%.?m?%.?$")
+  -- "3.50" is a price or a version unless am/pm says it's a time.
+  if sep == "." and ap == "" then h = nil end
   local used = 1
   if not h then
     h, ap = t:match("^(%d%d?)([ap])%.?m?%.?$")
@@ -200,7 +204,7 @@ local function location()
 end
 function M.locate(lat, lon) loc = lat and { lat, lon, true } or nil end
 
-local rad, deg <const> = math.pi / 180, 180 / math.pi
+local rad <const>, deg <const> = math.pi / 180, 180 / math.pi
 local function sun(y, mo, d, rise)
   local lat, lon = table.unpack(location())
   local n = os.date("*t", mk(y, mo, d, 12)).yday
@@ -477,11 +481,8 @@ local ORD <const> = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "F
 local FREQ <const> = { day = "Every day", weekday = "Every weekday", weekend = "Every weekend", week = "Every week",
                        month = "Every month", year = "Every year" }
 
-local function clock12(t)
-  local x = os.date("*t", t)
-  local h = x.hour % 12
-  return string.format("%d:%02d %s", h == 0 and 12 or h, x.min, x.hour < 12 and "AM" or "PM")
-end
+-- The Mac's 12 or 24 hour clock.
+local function clock12(t) return zwei.time.stamp(t, "time") end
 M.clock = clock12
 
 local function dayname(t, now)
@@ -615,7 +616,8 @@ function M._period(w, i, j)
   if n and u then
     local k, mult = number(n), UNIT[u]
     if k and mult and mult >= 3600 then
-      return { from = now - k * mult, to = now, label = "Past " .. zwei.time.fmt(k * mult, "long"):gsub("hr", "hours") }
+      local word = ({ [3600] = "hour", [86400] = "day", [604800] = "week" })[mult] or u
+      return { from = now - k * mult, to = now, label = "Past " .. (k == 1 and word or zwei.str.plural(k, word)) }
     end
   end
   local since = s:match("^since (.+)$")
@@ -690,11 +692,15 @@ local FOLDERS <const> = {
   code = "~/Code", screenshots = "~/Desktop",
 }
 
+local function home_short(p) return p:sub(1, #HOME) == HOME and "~" .. p:sub(#HOME + 1) or p end
+local function home_long(p) return p:sub(1, 1) == "~" and HOME .. p:sub(2) or p end
+
 function M.folder(s)
+  local trimmed = zwei.str.trim(s)
+  if trimmed:find("^[~/]") then return home_long(trimmed) end
   s = low(s):gsub("^the ", ""):gsub("^my ", ""):gsub(" folder$", ""):gsub(" directory$", "")
-  if s:find("^[~/]") then return s end
   local f = FOLDERS[s]
-  if f then return (f:gsub("^~", HOME)) end
+  if f then return home_long(f) end
 end
 
 local KINDS <const> = {
@@ -788,12 +794,10 @@ end, { max = 12, fmt = function(list)
   if #names <= 1 then return names[1] or "" end
   return table.concat(names, ", ", 1, #names - 1) .. " and " .. names[#names]
 end })
-M.slot("folder", function(l) return M.folder(l) end, { max = 4, fmt = function(p) return (p:gsub("^" .. HOME, "~")) end })
+M.slot("folder", function(l, orig) return M.folder(orig or l) end, { max = 4, fmt = home_short })
 M.slot("file", function(l, orig)
-  local f = M.folder(l)
-  if f then return f end
-  if l:find("^[~/]") then return (orig:gsub("^~", HOME)) end
-  return orig
+  if l:find("^[~/]") then return home_long(orig) end
+  return M.folder(l) or orig
 end, { max = 8, free = true, lazy = true })
 M.slot("contact", function(l, orig, w, i, j)
   for k = i, j do if STOP_NAME[w[k]] then return nil end end
@@ -1449,7 +1453,5 @@ function M.spell(text, cb)
   if zwei.headless then return cb and cb(nil) or nil end
   return task.call(function(done) N.host_async("nl.spell", { text = text }, done) end, cb)
 end
-
----Dates found anywhere in text by NSDataDetector: `{t, text, allday, duration?}` list (app only).
 
 return M

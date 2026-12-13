@@ -30,8 +30,6 @@ local KINDS <const> = {
 }
 local BUNDLES <const> = set "app appex framework bundle plugin kext prefPane saver xcodeproj xcworkspace playground pages numbers key rtfd photoslibrary"
 
-M.kinds = KINDS
-
 local function ext(p)
   local e = zwei.path.base(p):match("%.([^.]+)$")
   return e and e:lower() or ""
@@ -75,8 +73,6 @@ function M.unregister(spec)
   end
 end
 
-function M.registered() return registry end
-
 local function matches(a, types, p)
   for _, k in ipairs(a.types) do
     if types[k] then return not a.when or a.when(p) end
@@ -111,17 +107,12 @@ function M.typed(p, dir, paths)
           out[#out + 1] = g
         end
         g.items[#g.items + 1] = e
-        if a.key then out[#out + 1] = { a.title, key = a.key, hidden = true, run = e.run } end
       else
         out[#out + 1] = e
       end
     end
   end
-  local list = {}
-  for _, e in ipairs(out) do
-    if not e.hidden then list[#list + 1] = e end
-  end
-  return list
+  return out
 end
 
 -- MARK: progress
@@ -460,6 +451,5 @@ end
 function M.buffer_pop() table.remove(buffer) return #buffer end
 function M.buffer_clear() buffer = {} end
 
-zwei.on("zwei.reset", function() registry = {} end)
 
 return M

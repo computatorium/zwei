@@ -7,12 +7,7 @@ local function gh(args, o)
   return u.json(args, o or { timeout = 30 })
 end
 
-local function stamp(iso)
-  local y, mo, d, h, mi, s = (iso or ""):match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)")
-  if not y then return 0 end
-  local t = os.time { year = y, month = mo, day = d, hour = h, min = mi, sec = s }
-  return t + (os.time() - os.time(os.date("!*t")))
-end
+local function stamp(iso) return zwei.time.date(iso) or 0 end
 
 local function issue(x)
   local repo = type(x.repository) == "table" and (x.repository.nameWithOwner or x.repository.name) or ""

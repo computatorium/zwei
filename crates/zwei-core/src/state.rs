@@ -3,7 +3,7 @@ use crate::frecency::Frecency;
 use crate::options::Options;
 use crate::paths::Paths;
 use mlua::{Function, RegistryKey};
-use serde_json::{json, Value as JV};
+use serde_json::Value as JV;
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
@@ -221,7 +221,7 @@ pub struct State {
     pub errors: RefCell<Vec<String>>,
     pub log: RefCell<VecDeque<String>>,
     log_file: RefCell<Option<File>>,
-    last_report: RefCell<(String, Instant, u32)>,
+    last_report: RefCell<(String, Instant)>,
     pub reload_pending: Cell<bool>,
     pub ui_dirty: Cell<bool>,
     pub view_dirty: Cell<bool>,
@@ -292,7 +292,7 @@ impl State {
             owner: RefCell::default(),
             errors: RefCell::default(),
             log: RefCell::default(),
-            last_report: RefCell::new((String::new(), Instant::now(), 0)),
+            last_report: RefCell::new((String::new(), Instant::now())),
             reload_pending: Cell::new(false),
             ui_dirty: Cell::new(false),
             view_dirty: Cell::new(false),
@@ -415,10 +415,9 @@ impl State {
         {
             let mut last = self.last_report.borrow_mut();
             if last.0 == text && last.1.elapsed() < Duration::from_secs(5) {
-                last.2 += 1;
                 return;
             }
-            *last = (text.clone(), Instant::now(), 0);
+            *last = (text.clone(), Instant::now());
         }
         self.log("error", &text);
         {
@@ -428,7 +427,6 @@ impl State {
             }
         }
         self.ui_dirty.set(true);
-        let _ = json!(null);
     }
 }
 

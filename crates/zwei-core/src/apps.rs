@@ -213,10 +213,13 @@ fn start(c: &mut Cache) {
         .name("zwei-apps".into())
         .spawn(|| loop {
             let before = stamp();
-            let list = std::panic::catch_unwind(scan).unwrap_or_default();
-            save(&before, &list);
+            // A failed scan keeps the last good list rather than saving an empty one.
+            let list = std::panic::catch_unwind(scan).ok();
+            if let Some(list) = &list {
+                save(&before, list);
+            }
             let mut c = CACHE.lock().unwrap();
-            if c.list.as_deref() != Some(&list) {
+            if let Some(list) = list.filter(|l| c.list.as_deref() != Some(l)) {
                 c.list = Some(Arc::new(list));
                 c.gen += 1;
             }

@@ -111,11 +111,12 @@ extension Host {
         on("edit") { a in
             let path = a.str("path")
             let line = a.int("line", 0)
-            for (cli, arg) in [("zed", "\(path):\(max(line, 1))"), ("code", "-g")] {
+            let at = "\(path):\(max(line, 1))"
+            for (cli, args) in [("zed", [at]), ("code", ["-g", at])] {
                 if let bin = which(cli) {
                     let p = Process()
                     p.executableURL = URL(fileURLWithPath: bin)
-                    p.arguments = cli == "code" ? ["-g", "\(path):\(max(line, 1))"] : [arg]
+                    p.arguments = args
                     if (try? p.run()) != nil { return true }
                 }
             }
@@ -129,9 +130,10 @@ extension Host {
         }
     }
 
+    /// A command on PATH or in the usual install folders, which a GUI app's PATH leaves out.
     static func which(_ name: String) -> String? {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
-        return (path.split(separator: ":").map(String.init) + ["/opt/homebrew/bin", "/usr/local/bin"])
+        return (path.split(separator: ":").map(String.init) + ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.local/bin"])
             .map { "\($0)/\(name)" }.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
@@ -176,7 +178,7 @@ extension Host {
             !app.isTerminated
                 && (id.isEmpty || app.bundleIdentifier == id)
                 && (expectedURL == nil || app.bundleURL?.resolvingSymlinksInPath() == expectedURL)
-                && (started == nil || app.launchDate?.timeIntervalSince1970 == started)
+                && (started == nil || abs((app.launchDate?.timeIntervalSince1970 ?? 0) - started!) < 0.001)
         }
         if let number = a["pid"] as? NSNumber {
             guard let pid = pid_t(exactly: number.int64Value), pid > 0,
@@ -687,13 +689,15 @@ enum AX {
             return CGRect(x: v.minX, y: main - v.maxY, width: v.width, height: v.height)
         }
         let screens = NSScreen.screens
+        guard !screens.isEmpty else { return false }
         let center = CGPoint(x: cur.midX, y: cur.midY)
-        var idx = screens.firstIndex { flipped($0).contains(center) } ?? 0
+        let here = screens.firstIndex { flipped($0).contains(center) } ?? 0
+        var idx = here
         let gap = CGFloat(a.num("gap", 0))
         switch a.str("preset") {
         case "next", "prev":
-            idx = (idx + (a.str("preset") == "next" ? 1 : screens.count - 1)) % max(1, screens.count)
-            let from = flipped(screens[screens.firstIndex { flipped($0).contains(center) } ?? 0]), to = flipped(screens[idx])
+            idx = (idx + (a.str("preset") == "next" ? 1 : screens.count - 1)) % screens.count
+            let from = flipped(screens[here]), to = flipped(screens[idx])
             let rx = (cur.minX - from.minX) / from.width, ry = (cur.minY - from.minY) / from.height
             set(w, CGRect(x: to.minX + rx * to.width, y: to.minY + ry * to.height,
                           width: min(cur.width, to.width), height: min(cur.height, to.height)))
@@ -841,7 +845,17 @@ enum MenuCache {
 
 enum Notifier {
     nonisolated(unsafe) static var authorized = false
-    private static var delegate = NotificationDelegate()
+    private static let delegate = NotificationDelegate()
+
+    /// Routes clicks on notifications from earlier runs and reads the current permission, at launch.
+    static func start() {
+        guard let c = center else { return }
+        c.delegate = delegate
+        c.getNotificationSettings { s in
+            let ok = [.authorized, .provisional].contains(s.authorizationStatus)
+            DispatchQueue.main.async { authorized = ok }
+        }
+    }
 
     /// The notification center; nil in an unbundled dev run, where asking for it throws.
     static var center: UNUserNotificationCenter? { Bundle.main.bundleIdentifier == nil ? nil : .current() }

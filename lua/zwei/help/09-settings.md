@@ -10,7 +10,7 @@ Zwei keeps all its configuration in one Lua file, `~/.config/zwei/init.lua`. The
 
 Press ⌘, in the launcher, run **Settings** (alias `zs`), or choose **Settings…** from the Zwei menu bar icon.
 
-- The toolbar has one page per area: General, Search, Appearance, Keys, Switcher, Menu Bar, Files, Clipboard, Workflows, Updates, Advanced, and Packages. Pages with several tabs show them at the top.
+- The toolbar has one page per area: General, Search, Appearance, Keys, Switcher, Menu Bar, Files, Clipboard, Workflows, Packages, Updates and Advanced. Pages with several tabs show them at the top.
 - Use the search field in the toolbar to find a setting by name, key or section. Click **Show** on a result to jump to it.
 - Right-click any setting for **Reset to Default**, **Copy as Lua** and **Copy Key**.
 - Each package's settings are on its row in Settings › Packages.
@@ -54,7 +54,7 @@ Don't edit the block by hand while Zwei is running. Use Settings or `zwei config
 
 A value can come from four places. The first one that has it wins:
 
-1. **Code**: a value your Lua sets for the session, such as `zwei.opt.launcher.width = 800` in `init.lua`.
+1. **Code**: a value your Lua sets for the session, such as `zwei.opt.appearance.width = 800` in `init.lua`.
 2. **Settings**: the settings block.
 3. **Theme**: the current theme.
 4. **Default**.

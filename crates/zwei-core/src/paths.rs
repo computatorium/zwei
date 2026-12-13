@@ -14,10 +14,26 @@ pub struct Paths {
     pub log: PathBuf,
 }
 
+/// `$HOME`, or the account's home folder when it is unset or not absolute.
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .filter(|p| p.is_absolute())
+        .or_else(account_home)
+        .unwrap_or_else(|| PathBuf::from("/var/empty"))
+}
+
+fn account_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: getpwuid returns a pointer into static storage or NULL; it is read at once.
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if pw.is_null() || (*pw).pw_dir.is_null() {
+            return None;
+        }
+        let dir = std::ffi::CStr::from_ptr((*pw).pw_dir).to_bytes();
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir))).filter(|p| p.is_absolute())
+    }
 }
 
 fn dir(var: &str, xdg: &str, fallback: &str) -> PathBuf {

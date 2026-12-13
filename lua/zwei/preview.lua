@@ -97,6 +97,5 @@ function M.with(t, o)
   return t
 end
 
-zwei.on("zwei.reset", function() by_name, by_ext, by_kind = {}, {}, {} end)
 
 return M

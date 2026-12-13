@@ -132,8 +132,9 @@ function zwei.ui.progress(spec) end
 function zwei.ui.hotkey(spec) end
 function zwei.ui.color(spec) end
 ---@param key string any option key; renders the same native control as Settings
+---@param extra table? fields merged into the control spec
 ---@return table
-function zwei.ui.option(key) end
+function zwei.ui.option(key, extra) end
 ---@param spec {draw: fun(w: number, h: number), w: number?, h: number?, animate: boolean?, mousepressed: fun(x, y, button, e)?}
 function zwei.ui.canvas(spec) end
 ---@param spec {[1]: number, size: number?, label: string?, color: zwei.Color?}

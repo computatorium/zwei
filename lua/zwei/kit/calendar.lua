@@ -102,6 +102,6 @@ return {
       ttl = 120, run = function(p) return events(day(0), day(math.max(1, math.floor(p.days)))) end, item = event },
     { "calendars", "Calendars", returns = "{name, writable}", ttl = 300,
       run = function() return u.jxa(CALENDARS) or {} end,
-      item = function(c) return { title = c.name, subtitle = c.writable and nil or "read only", icon = "symbol:calendar" } end },
+      item = function(c) return { title = c.name, subtitle = not c.writable and "read only" or nil, icon = "symbol:calendar" } end },
   },
 }

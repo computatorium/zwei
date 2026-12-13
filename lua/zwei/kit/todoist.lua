@@ -34,7 +34,7 @@ local function task(t)
     run = function() zwei.open("todoist://task?id=" .. t.id) end, action = "Open",
     actions = {
       { "Complete", key = "cmd+enter", icon = "symbol:checkmark.circle", run = function()
-        zwei.go(function() api("POST", "tasks/" .. t.id .. "/close") zwei.refresh() end)
+        api("POST", "tasks/" .. t.id .. "/close") zwei.refresh()
       end },
       { "Copy", key = "cmd+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(t.content) end },
     },

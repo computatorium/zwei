@@ -144,7 +144,7 @@ class SpanTextView: NSTextView {
 final class QueryField: NSTextField {
     private final class Cell: NSTextFieldCell {
         static let editor: SpanTextView = {
-            let t = SpanTextView()
+            let t = SpanTextView(usingTextLayoutManager: false)
             t.isFieldEditor = true
             t.isRichText = false
             t.importsGraphics = false

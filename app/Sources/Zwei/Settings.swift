@@ -295,6 +295,8 @@ final class SettingsModel: ObservableObject {
     func reload() {
         source?.refresh()
         sources = nil
+        Commands.cached = nil
+        OpenIn.cached = nil
         Looks.invalidate()
         Trace.span("Settings schema") { reloadOptions() }
         packages = Trace.span("Settings packages") {
@@ -618,7 +620,6 @@ final class InitSource: ObservableObject {
 }
 
 private struct InitCodeEditor: View {
-    @ObservedObject var model: SettingsModel
     @ObservedObject var source: InitSource
 
     var body: some View {
@@ -680,7 +681,7 @@ struct SettingsView: View {
                 if !model.search.trimmingCharacters(in: .whitespaces).isEmpty {
                     SearchResults(model: model)
                 } else if model.showsCode, let source = model.source {
-                    InitCodeEditor(model: model, source: source)
+                    InitCodeEditor(source: source)
                 } else if model.tab == "packages" {
                     PackagesView(model: model)
                 } else {
@@ -946,16 +947,7 @@ private struct CategoryForm: View {
                     OptionRow(opt: option, set: { [weak model] in _ = model?.set(option.key, $0) },
                               reset: { [weak model] in model?.reset(option.key) }, drafts: model)
                 }
-                if option.key == "launcher.aliases", !model.aliasConflicts.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("Shared Aliases", systemImage: "exclamationmark.triangle")
-                            .font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                        ForEach(model.aliasConflicts) { conflict in
-                            LabeledContent(conflict.id) { Text(conflict.owners.joined(separator: ", ")) }
-                        }
-                    }
-                    .padding(.top, 6)
-                }
+                if option.key == "launcher.aliases" { AliasConflicts(model: model).padding(.top, 6) }
             }
             .id(model.rowID(option.key))
             .task(id: option.key == "launcher.aliases" ? model.aliasRevision : nil) {
@@ -1045,19 +1037,7 @@ struct OptionsForm: View {
                             .id(model.rowID(o.key))
                             .listRowInsets(insets)
                             .listRowBackground(model.focus == o.key ? Color.accentColor.opacity(0.12) : nil)
-                        if o.key == "launcher.aliases", !model.aliasConflicts.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Label("Shared Aliases", systemImage: "exclamationmark.triangle")
-                                    .font(.subheadline.weight(.semibold))
-                                    .accessibilityAddTraits(.isHeader)
-                                ForEach(model.aliasConflicts) { conflict in
-                                    LabeledContent(conflict.id) {
-                                        Text(conflict.owners.joined(separator: ", "))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
+                        if o.key == "launcher.aliases" { AliasConflicts(model: model) }
                     }
                 }
             } header: {
@@ -1137,6 +1117,23 @@ struct SearchResults: View {
     }
 }
 
+/// Aliases more than one source claims, under the aliases option.
+private struct AliasConflicts: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        if !model.aliasConflicts.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Shared Aliases", systemImage: "exclamationmark.triangle")
+                    .font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                ForEach(model.aliasConflicts) { conflict in
+                    LabeledContent(conflict.id) { Text(conflict.owners.joined(separator: ", ")).foregroundStyle(.secondary) }
+                }
+            }
+        }
+    }
+}
+
 struct OptionRow: View {
     let opt: Opt
     let set: (Any) -> Void
@@ -1165,6 +1162,10 @@ struct OptionRow: View {
             if opt.key == "windows.switcher.layout", opt.value as? String == "previews", previewNeedsScreenRecording {
                 SwitcherPreviewSetup()
             }
+            if opt.key == "appearance.layout", Theme.topModes.contains(opt.value as? String ?? "") {
+                Text("Menu Bar, Island and Wings sit above menu bar managers. If Ice or Bartender opens its bar under Zwei, turn off its show-on-hover setting.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if opt.key == "launcher.aliases", let drafts {
                 Button("Check All Sources for Shared Aliases") { drafts.refreshAliasConflicts(allSources: true) }
                     .controlSize(.small)
@@ -1178,12 +1179,10 @@ struct OptionRow: View {
                 Button("Reset to Default", action: reset)
                     .disabled(opt.origin != "settings" && !(opt.origin == "code" && opt.editable))
                 Button("Copy as Lua") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString("zwei.opt.\(opt.key) = \(Lua.literal(opt.value))", forType: .string)
+                    NSPasteboard.copy("zwei.opt.\(opt.key) = \(Lua.literal(opt.value))")
                 }
                 Button("Copy Key") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(opt.key, forType: .string)
+                    NSPasteboard.copy(opt.key)
                 }
             }
     }
@@ -1561,7 +1560,7 @@ struct TextRow: View {
                 .onSubmit(save)
                 .focused($focused)
                 .onChange(of: focused) { _, f in if !f { save() } }
-                .onChange(of: source) { _, v in if !focused { text = v; submitted = nil } }
+                .onChange(of: source) { _, v in text = v; submitted = nil }
                 .onDisappear(perform: save)
         }
     }
@@ -1663,7 +1662,7 @@ struct ListField: View {
             }
         }
         .onAppear(perform: load)
-        .onChange(of: items) { if focused == nil, $1 != values { load() } }
+        .onChange(of: items) { if $1 != values { load() } }
         .onChange(of: focused) { save() }
         .onDisappear(perform: save)
     }
@@ -2335,7 +2334,6 @@ private struct SettingsSidebar: View {
 
     private func select(_ row: Row) {
         Settings.shared.clearSearch()
-        if !model.search.isEmpty { model.search = "" }
         Trace.span("Settings select \(row.id)") {
             model.open(row.page, package: row.packageDestination, sub: row.sub, focus: row.key, group: row.group, subgroup: row.subgroup)
         }
@@ -2579,7 +2577,7 @@ extension String {
 enum OpenIn {
     struct Target { let name: String; let icon: String; let ok: Bool }
 
-    nonisolated(unsafe) private static var cached: [Target]?
+    nonisolated(unsafe) static var cached: [Target]?
 
     static var targets: [Target] {
         if let cached { return cached }

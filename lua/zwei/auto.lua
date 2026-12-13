@@ -139,8 +139,9 @@ function M.tab(app)
 end
 
 function M.shortcuts()
-  local r = N.proc_run_sync({ "shortcuts", "list" }, { timeout = 5 })
-  return zwei.str.split(r.stdout:gsub("\n$", ""), "\n", true)
+  local out = {}
+  for name in N.proc_run_sync({ "shortcuts", "list" }, { timeout = 5 }).stdout:gmatch("[^\n]+") do out[#out + 1] = name end
+  return out
 end
 
 return M

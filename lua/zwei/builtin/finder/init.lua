@@ -1,5 +1,5 @@
-local K = require "zwei.kit"
-local fd = K.finder
+local K <const> = require "zwei.kit"
+local fd <const> = K.finder
 local B <const> = require "zwei.builtin.files.browse"
 local path <const> = zwei.path
 
@@ -105,7 +105,7 @@ return {
       run = function() zwei.edit(fd.dir()) end, drill = folder_options, drill_title = "Folder Actions" },
     { "Finder: Open Folder in Terminal", icon = "symbol:terminal", keywords = { "shell", "cd" },
       run = function() zwei.term(nil, { dir = fd.dir() }) end, drill = folder_options, drill_title = "Folder Actions" },
-    { "Finder: Browse Front Folder", icon = ICON, keywords = { "files", "list" }, keep_open = true,
+    { "Finder: Browse Front Folder", icon = ICON, keywords = { "files", "list" }, keep_open = true, needs = "pkg:files",
       run = function() B.open(fd.dir()) end, drill = folder_options, drill_title = "Folder Actions" },
     { "Finder: Get Info", icon = "symbol:info.circle",
       run = function() fd.info(selection()[1]) end, drill = selection_options, drill_title = "Selection Actions" },

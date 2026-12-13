@@ -6,7 +6,7 @@ local function sh(argv)
   if zwei._task.current() then return zwei.proc.run(argv, { timeout = 5 }) end
   return N.proc_run_sync(argv, { timeout = 5 })
 end
-local function osa(script) return sh { "osascript", "-e", script } end
+local function osa(script) return zwei.auto.osa(script, { timeout = 5 }) end
 
 local bin
 ---Path of the zwei command: the app's bundled helper, else PATH.
@@ -18,12 +18,24 @@ function M.cli()
   return bin
 end
 
+---Run the zwei command with `args`: its stdout, or nil and the error. `o` goes to `zwei.proc.run` (60 s timeout).
+function M.zwei(args, o)
+  local b = M.cli()
+  if not b then return nil, "Needs the zwei command" end
+  local argv = { b }
+  for _, a in ipairs(args) do argv[#argv + 1] = a end
+  local r = zwei.proc.run(argv, zwei.tbl.merge({ timeout = 60 }, o or {}))
+  if r.ok then return r.stdout end
+  local err = zwei.str.trim(r.stderr)
+  return nil, err ~= "" and err or ("zwei " .. tostring(args[1]) .. " failed")
+end
+
 function M.dark(on)
   if on == nil then
     return sh({ "defaults", "read", "-g", "AppleInterfaceStyle" }).stdout:find("Dark") ~= nil
   end
-  osa("tell application \"System Events\" to tell appearance preferences to set dark mode to " .. tostring(on))
-  return on
+  osa("tell application \"System Events\" to tell appearance preferences to set dark mode to " .. (on and "true" or "false"))
+  return on and true or false
 end
 
 function M.battery()
@@ -37,12 +49,10 @@ function M.battery()
   }
 end
 
-local has_lid
 function M.lid()
   local out = sh({ "ioreg", "-r", "-k", "AppleClamshellState", "-d", "1" }).stdout
   local state = out:match('"AppleClamshellState" = (%a+)')
   if not state then return nil end
-  has_lid = true
   return state == "Yes" and "closed" or "open"
 end
 

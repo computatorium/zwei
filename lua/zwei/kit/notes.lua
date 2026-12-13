@@ -77,7 +77,7 @@ local function note(n)
     preview = function() return { text = u.osa(READ, n.id) } end,
     actions = {
       { "Copy Text", key = "cmd+c", icon = "symbol:doc.on.doc", run = function()
-        zwei.go(function() zwei.clip.set(u.osa(READ, n.id)) end)
+        zwei.clip.set(u.osa(READ, n.id))
       end },
     },
   }

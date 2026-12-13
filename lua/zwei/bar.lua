@@ -461,7 +461,6 @@ zwei.on("sys.wake", function()
   flush()
 end)
 
-zwei.on("zwei.reset", function() items, queue, buckets, dirty = {}, {}, {}, {} end)
 
 M.Item, M._flush = Item, flush
 return M

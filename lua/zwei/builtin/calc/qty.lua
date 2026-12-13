@@ -7,7 +7,8 @@ local RATES <const> = { rates = true }
 local function fail() error(false, 0) end
 
 -- Quantities: n in the units u (a list of { d = unit, p = power }), pct for percentages.
-local function Q(n, u, pct) return { n = n, u = u, pct = pct or nil } end
+-- Values are floats, so integer results (floor, gcd, bitwise…) can't wrap around in later arithmetic.
+local function Q(n, u, pct) return { n = math.type(n) == "integer" and n + 0.0 or n, u = u, pct = pct or nil } end
 
 local function dim(u)
   local v = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
@@ -155,7 +156,9 @@ local function pow(a, b)
     if p ~= math.floor(p) then
       error({ dim = true, title = "Can't raise " .. U.name(a.u) .. " to " .. e, subtitle = "Use whole powers of units" }, 0)
     end
-    u[i] = { d = t.d, p = math.tointeger(p) }
+    local ip = math.tointeger(p)
+    if not ip then error({ dim = true, title = "Can't raise " .. U.name(a.u) .. " to " .. e }, 0) end
+    u[i] = { d = t.d, p = ip }
   end
   return Q(a.n ^ e, u)
 end
@@ -190,8 +193,9 @@ end
 local function num(f, name) return function(a) return Q(f(plain(a, name))) end end
 local function trig(f, name)
   return function(a)
-    local r = f(angle(a, name))
-    return Q(math.abs(r) < 1e-15 and 0 or r)
+    local x = angle(a, name)
+    local r = f(x)
+    return Q(math.abs(r) < 1e-15 and math.abs(x) > 1e-9 and 0 or r)
   end
 end
 local function keep(f) return function(a) return Q(f(a.n), a.u, a.pct) end end
@@ -231,8 +235,12 @@ end
 local function perm(a, b, choose)
   local n, k = int(a, choose and "nCr" or "nPr"), int(b, choose and "nCr" or "nPr")
   if k < 0 or k > n then return Q(0) end
-  local r = 1
-  for i = 1, k do r = choose and r * (n - k + i) / i or r * (n - k + i) end
+  if choose then k = math.min(k, n - k) end
+  local r = 1.0
+  for i = 1, k do
+    r = choose and r * (n - k + i) / i or r * (n - k + i)
+    if r == math.huge then break end
+  end
   return Q(math.floor(r + 0.5))
 end
 

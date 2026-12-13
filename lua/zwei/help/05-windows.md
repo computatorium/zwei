@@ -59,6 +59,6 @@ for _, w in ipairs(zwei.win.list()) do
 end
 ```
 
-`move` takes a layout name (`left`, `right`, `top`, `bottom`, `max`, `center`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, `left-third`, `center-third`, `right-third`, `left-two-thirds`, `right-two-thirds`, `next-screen`, `prev-screen`) or a frame `{ x, y, w, h }`. Windows also have `focus`, `close`, `minimize` and `fullscreen`. See [Lua API Reference](api.md).
+`move` takes a layout name (`left`, `right`, `top`, `bottom`, `max`, `center`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, `left-third`, `center-third`, `right-third`, `left-two-thirds`, `right-two-thirds`, `next-screen`, `prev-screen`) or four numbers `{ x, y, width, height }` in points. Windows also have `focus`, `close`, `minimize` and `fullscreen`. See [Lua API Reference](api.md).
 
-In a workflow, the **Window** block does the same. See [Workflows](workflows.md).
+In a workflow, the **Move Window** block does the same. See [Workflows](workflows.md).

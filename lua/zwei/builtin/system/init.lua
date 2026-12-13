@@ -20,19 +20,15 @@ local function toggle(get, set, on, off)
 end
 
 local function kill(p, force)
-  local r = zwei.proc.run(force and { "kill", "-9", tostring(p.pid) } or { "kill", tostring(p.pid) })
-  if not r.ok then
-    return zwei.toast("Can't quit " .. p.name .. ". It may belong to another user or to macOS.", { kind = "error" })
-  end
+  local ok, why = zwei.proc.kill(p.pid, force)
+  if not ok then zwei.fail("Can't quit " .. p.name .. ". " .. why .. ".") end
   zwei.toast((force and "Force quit " or "Quit ") .. p.name)
   zwei.refresh()
 end
 
 local function processes()
   local out = {}
-  local list = zwei.proc.list()
-  table.sort(list, function(a, b) return a.cpu > b.cpu end)
-  for _, p in ipairs(list) do
+  for _, p in ipairs(zwei.proc.top()) do
     out[#out + 1] = { title = p.name, subtitle = string.format("%d · %.1f%% CPU · %s", p.pid, p.cpu, zwei.str.bytes(p.mem)),
                       icon = "symbol:gearshape.2", id = "pid." .. p.pid, action = "Quit", keep_open = true,
                       run = function() kill(p) return false end,
@@ -85,7 +81,7 @@ end
 local function tool_actions(cmd, path)
   local a = actions(cmd)
   table.insert(a, 1, { "Open Manual", key = "cmd+m", icon = "symbol:book",
-                       run = function() zwei.open("x-man-page://" .. cmd) end })
+                       run = function() zwei.open("x-man-page://" .. zwei.url.encode(cmd)) end })
   a[#a + 1] = { "Reveal in Finder", icon = "symbol:folder", run = function() zwei.open(path, { reveal = true }) end }
   return a
 end
@@ -105,7 +101,7 @@ local function scan()
 end
 
 -- Command-line tools on the login shell's PATH, rescanned at most once a minute.
-local function tools() return zwei.store.cache("system.tools", 60, scan, { mem = true }) or {} end
+local function tools() return zwei.store.cache("system.tools", 60, scan, { mem = true, stale = true }) or {} end
 
 local function shell(text)
   if text == "" then return {} end
@@ -157,13 +153,12 @@ return {
       run = toggle(sys.bluetooth, sys.bluetooth, "Bluetooth on", "Bluetooth off") },
     { "Toggle Hidden Files", icon = "symbol:eye", keywords = { "finder", "dotfiles" }, run = function()
       local on = zwei.sh({ "defaults", "read", "com.apple.finder", "AppleShowAllFiles" }) == "1"
-      zwei.sh { "defaults", "write", "com.apple.finder", "AppleShowAllFiles", on and "0" or "1" }
-      zwei.sh { "killall", "Finder" }
-      zwei.toast(on and "Hidden files hidden" or "Hidden files shown")
+      zwei.kit.run("finder", "hidden", { on = not on })
+      zwei.toast(on and "Finder hides hidden files" or "Finder shows hidden files")
     end },
     { "Eject All Disks", icon = "symbol:eject", run = function()
-      local out, err = zwei.auto.tell("Finder", "eject (every disk whose ejectable is true)")
-      zwei.toast(out and "Ejected" or err or "Could not eject all disks")
+      local n = zwei.kit.run("finder", "eject") or 0
+      zwei.toast(n == 0 and "No disks to eject" or ("Ejected " .. zwei.str.plural(n, "disk")))
     end },
     { "Quit Process", icon = "symbol:xmark.octagon", keywords = { "kill", "activity" },
       run = function() zwei.push { title = "Processes", placeholder = "Search processes", items = processes } end },

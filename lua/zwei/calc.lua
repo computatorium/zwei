@@ -2,11 +2,7 @@
 
 local M = {}
 
-local function opt(key, default)
-  local ok, v = pcall(zwei.option.get, "calc." .. key)
-  if ok and v ~= nil then return v end
-  return default
-end
+local function opt(key, default) return zwei.option.get("calc." .. key, default) end
 
 ---Options for the engine from the calc settings.
 function M.options()
@@ -27,7 +23,7 @@ function M.eval(expr, opts)
   if not r then return nil, err and (err.title or err.rates and "No exchange rates yet") or nil end
   if r.def then return { title = r.def, plain = r.def, short = r.def, kind = "function" } end
   local rec = F.result(r, o)
-  if not rec then return nil end
+  if not rec then return nil, "Not a finite number" end
   return { value = rec.value, unit = rec.unit, title = rec.title, plain = rec.plain, short = rec.short,
            subtitle = rec.subtitle, kind = rec.kind }
 end

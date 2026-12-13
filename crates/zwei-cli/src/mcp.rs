@@ -185,9 +185,8 @@ impl Srv {
                 &self.paths,
                 "reload",
                 JV::Null,
-                Some(Duration::from_secs(10)),
+                Some(Duration::from_secs(30)),
             )?;
-            std::thread::sleep(Duration::from_millis(400));
         } else {
             self.drop_core();
         }
@@ -338,14 +337,14 @@ fn tools() -> Vec<JV> {
         tool("pkg_enable", "Enable package", "Changes state: enables a package (saved in packages.disabled) and reloads.", json!({ "name": s("package name") }), &["name"], false, false),
         tool("pkg_disable", "Disable package", "Changes state: disables a package (saved in packages.disabled) and reloads.", json!({ "name": s("package name") }), &["name"], false, false),
         tool("pkg_install", "Install package", "Changes state: installs a package from user/repo or a git URL, or links a local folder, then reloads. Downloads with git.", json!({ "source": s("user/repo, git URL, or folder path") }), &["source"], false, false),
-        tool("pkg_new", "Scaffold package", "Changes state: creates <data>/plugins/<name>/init.lua (a package with an option, a command and a ui panel) plus .luarc.json, reloads, and returns the path and the file. Edit that file, then call reload.", json!({ "name": s("package name (lowercase, underscores)") }), &["name"], false, false),
+        tool("pkg_new", "Scaffold package", "Changes state: creates <data>/plugins/<name>/init.lua (a package with an option and a command) plus .luarc.json, reloads, and returns the path and the file. Edit that file, then call reload.", json!({ "name": s("package name (lowercase, underscores)") }), &["name"], false, false),
         tool("pkg_remove", "Remove package", "Changes state, destructive: deletes an installed package's folder (a linked folder is only unlinked) and reloads.", json!({ "name": s("package name") }), &["name"], false, true),
         tool("reload", "Reload", "Changes state: reloads init.lua, packages and workflows, then returns the script errors (empty when clean).", none.clone(), &[], false, false),
         tool("log", "Read log", "Read-only. The last lines of the Zwei log (print/zwei.log output, errors, reloads).", json!({ "lines": n("default 80"), "grep": s("only lines containing this") }), &[], true, false),
         tool("problems", "Script errors", "Read-only. Script errors collected since the last reload, each as `origin: message` with a traceback.", none.clone(), &[], true, false),
         tool("flow_list", "List workflows", "Read-only. Workflow files in <config>/flows with name, path, node and wire counts.", none.clone(), &[], true, false),
         tool("flow_check", "Check workflows", "Executes the top-level Lua in each selected workflow and can change state. Check only trusted workflows. Reports Lua errors, invalid nodes or connections, and formatting problems.", json!({ "path": s("file path or name in <config>/flows; all when omitted") }), &[], false, true),
-        tool("flow_fmt", "Format workflows", "Changes state unless write=false: rewrites workflow files in the canonical form the visual editor writes. With write=false, returns the formatted source instead.", json!({ "path": s("file path or name; all when omitted"), "write": { "type": "boolean", "description": "default true" } }), &[], false, false),
+        tool("flow_fmt", "Format workflows", "Changes state unless write=false: rewrites workflow files in the canonical form the visual editor writes. With write=false, returns each file's formatted source instead.", json!({ "path": s("file path or name; all when omitted"), "write": { "type": "boolean", "description": "default true" } }), &[], false, false),
         tool("flow_run", "Run workflow", "Changes state: fires every trigger of a workflow with an optional input, as if triggered, and runs its actions.", json!({ "path": s("file path or name"), "input": { "description": "value passed to the first nodes" }, "wait": n("seconds to let it run, default 1") }), &["path"], false, false),
         tool("flow_trace", "Trace workflow", "Changes state (runs the workflow): runs it like flow_run and returns each node's run/done/error event with node id, kind and value. Stops when idle or after `timeout` seconds.", json!({ "path": s("file path or name"), "input": { "description": "value passed to the first nodes" }, "timeout": n("seconds, default 5") }), &["path"], false, false),
         tool("types_search", "Search API", "Read-only. Searches the LuaLS annotations (zwei, gfx, ui, flow, options). Returns signatures with file:line and the annotation block. Every word must match.", json!({ "query": s("e.g. `toast`, `fs read`, `Package`, `gfx text`"), "limit": n("default 10") }), &["query"], true, false),
@@ -550,10 +549,11 @@ impl Srv {
                 let mut rows = Vec::new();
                 for p in self.flows(arg(a, "path")) {
                     let src = read(&p)?;
-                    let out = flow::formatted(&flow::parse(&src))
-                        .map_err(|err| format!("{}: {err}", p.display()))?;
+                    let out =
+                        flow::format(&src).map_err(|err| format!("{}: {err}", p.display()))?;
                     if !write {
-                        return Ok(out);
+                        rows.push(json!({ "path": p, "source": out }));
+                        continue;
                     }
                     let changed = out != src;
                     if changed {
@@ -670,7 +670,9 @@ impl Srv {
         let mut last = (u64::MAX, 0);
         while res.is_ok() && start.elapsed() < limit {
             self.settle(0.15);
-            let v = self.lua_json(TRACE_POLL)?;
+            let Ok(v) = self.lua_json(TRACE_POLL) else {
+                break;
+            };
             let now = (
                 v["n"].as_u64().unwrap_or(0),
                 v["open"].as_i64().unwrap_or(0),
@@ -711,10 +713,9 @@ impl Srv {
                     .collect();
             }
         } else {
-            let c = self.core();
             if let Ok(s) = std::fs::read_to_string(&self.paths.log) {
                 lines.extend(s.lines().map(String::from));
-            } else if let Ok(v) = c.call(Client::Remote, "log", JV::Null) {
+            } else if let Ok(v) = self.core().call(Client::Remote, "log", JV::Null) {
                 lines.extend(v.into_json().as_array().into_iter().flatten().map(|l| {
                     l.as_str()
                         .map(String::from)
@@ -1171,7 +1172,6 @@ fn message(srv: &mut Srv, line: &str) -> Option<JV> {
 /// Write the embedded `zwei/**` runtime under `dir`, read-only, with a
 /// `.luarc.json` so editors resolve the types.
 pub fn source(paths: &Paths, dir: &Path) -> Result<usize, String> {
-    use std::os::unix::fs::PermissionsExt;
     let mut n = 0;
     for name in runtime::runtime_files()
         .into_iter()
@@ -1179,17 +1179,11 @@ pub fn source(paths: &Paths, dir: &Path) -> Result<usize, String> {
     {
         let target = dir.join(name);
         let text = runtime::file(name).unwrap_or_default();
-        if std::fs::read_to_string(&target).ok().as_deref() == Some(text.as_ref()) {
-            continue;
+        if runtime::write_readonly(&target, &text)
+            .map_err(|e| format!("{}: {e}", target.display()))?
+        {
+            n += 1;
         }
-        if let Some(d) = target.parent() {
-            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-        }
-        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644));
-        std::fs::write(&target, text.as_bytes())
-            .map_err(|e| format!("{}: {e}", target.display()))?;
-        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444));
-        n += 1;
     }
     runtime::editor_luarc(paths, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(n)

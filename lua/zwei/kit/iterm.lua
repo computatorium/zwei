@@ -129,7 +129,7 @@ return {
         return { title = pr.name, badge = pr.default and "default" or nil, icon = "symbol:person.crop.square",
                  run = function() u.osa(NEW, "", pr.name, "false") end,
                  actions = { { "New Tab", key = "cmd+enter", icon = "symbol:plus.square", run = function()
-                   zwei.go(function() u.osa(NEW, "", pr.name, "true") end)
+                   u.osa(NEW, "", pr.name, "true")
                  end } } }
       end },
   },

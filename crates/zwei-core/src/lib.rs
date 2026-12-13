@@ -548,10 +548,8 @@ impl Core {
                 if method == "config.set" {
                     let value = args.get("value").cloned().unwrap_or(JV::Null);
                     st.options.borrow_mut().set(&key, value, true)?;
-                } else {
-                    if st.options.borrow_mut().unset(&key)? {
-                        st.reload_pending.set(true);
-                    }
+                } else if st.options.borrow_mut().unset(&key)? {
+                    st.reload_pending.set(true);
                 }
                 engine::option_changed(st, &key);
                 let _ = self.lua_rpc("option.changed", json!({ "key": key }));
@@ -663,6 +661,12 @@ impl Core {
                 Ok(j(json!({ "name": name, "enabled": enable })))
             }
             "reload" => {
+                // The CLI and agents read errors next, so they get the reload done first.
+                if matches!(client, Client::Remote) {
+                    st.reload_pending.set(false);
+                    self.reload();
+                    return Ok(j(json!({ "reloaded": true })));
+                }
                 st.reload_pending.set(true);
                 Ok(j(json!({ "reloading": true })))
             }
@@ -754,9 +758,7 @@ impl Core {
                 .map(|src| j(JV::String(src))),
             "flow.parse" => {
                 let src = match args.get("path").and_then(|p| p.as_str()) {
-                    Some(p) => {
-                        std::fs::read_to_string(paths::expand(p)).map_err(|e| e.to_string())?
-                    }
+                    Some(p) => flow_file::read(&flow_file::path(p)?)?.0,
                     None => s("source"),
                 };
                 Ok(j(flow::parse(&src)))
@@ -773,21 +775,8 @@ impl Core {
                 let dir = st.paths.data.join("source").join(&name);
                 for (rel, src) in &files {
                     let path = dir.join(rel);
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Ok(m) = std::fs::metadata(&path) {
-                        let mut perm = m.permissions();
-                        #[allow(clippy::permissions_set_readonly_false)]
-                        perm.set_readonly(false);
-                        let _ = std::fs::set_permissions(&path, perm);
-                    }
-                    std::fs::write(&path, src).map_err(|e| e.to_string())?;
-                    if let Ok(m) = std::fs::metadata(&path) {
-                        let mut perm = m.permissions();
-                        perm.set_readonly(true);
-                        let _ = std::fs::set_permissions(&path, perm);
-                    }
+                    runtime::write_readonly(&path, src)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 Ok(j(json!({ "dir": dir, "main": dir.join("init.lua") })))
             }

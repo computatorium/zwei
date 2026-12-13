@@ -42,7 +42,7 @@ end
 local function ask(text)
   local first = text:lower():match("^(%a+)")
   local question = text:find("?", 1, true) or (first and QUESTION[first])
-  if #text < 4 or (not question and not text:find(" ")) then return {} end
+  if not question and not text:find(" ") then return {} end
   local hs = help.search(text, question and 3 or 2)
   local out = {}
   for i, h in ipairs(hs) do
@@ -71,8 +71,4 @@ return {
     { "Lua API Reference", icon = "symbol:book", keywords = { "docs", "api", "lua", "reference" },
       run = function() help.open("api") end },
   },
-  setup = function()
-    if zwei.headless then return end
-    zwei.timer.after(8, function() help.fetch_cli() end)
-  end,
 }

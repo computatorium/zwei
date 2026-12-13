@@ -45,7 +45,7 @@ return {
     { "hidden", "Show Hidden Files", params = { { "on", "bool", "Show" } },
       run = function(p)
         u.sh { "defaults", "write", "com.apple.finder", "AppleShowAllFiles", "-bool", tostring(p.on) }
-        u.sh { "killall", "Finder" }
+        zwei.sh { "killall", "Finder" }
       end },
     { "eject", "Eject All Disks", returns = "number of disks ejected",
       run = function() return tonumber(u.osa(EJECT)) end },

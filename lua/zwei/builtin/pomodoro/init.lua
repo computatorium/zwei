@@ -70,8 +70,7 @@ end
 local function render()
   zwei.refresh("pomodoro")
   panel_clock()
-  local panel = next(panels)
-  if panel then panel:redraw() end
+  for panel in pairs(panels) do panel:redraw() end
 end
 
 local function drop()
@@ -85,7 +84,12 @@ end
 
 local function awake(on)
   if hold then hold:release() end
-  hold = on and zwei.power.hold("display", "Zwei Pomodoro") or nil
+  hold = nil
+  if on then
+    local err
+    hold, err = zwei.power.hold("display", "Zwei Pomodoro")
+    if not hold then zwei.log.warn("pomodoro: can't keep the display awake: " .. tostring(err)) end
+  end
 end
 
 function M.start(phase)

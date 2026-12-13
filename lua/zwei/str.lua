@@ -187,6 +187,15 @@ function M.shell(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 ---`s` as an AppleScript string literal.
 function M.applescript(s) return '"' .. tostring(s):gsub('[\\"]', "\\%0") .. '"' end
 
+---A random version 4 UUID, from /dev/urandom.
+function M.uuid()
+  local f <close> = assert(io.open("/dev/urandom", "rb"))
+  local r = { f:read(16):byte(1, 16) }
+  r[7] = (r[7] & 0x0f) | 0x40
+  r[9] = (r[9] & 0x3f) | 0x80
+  return string.format("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", table.unpack(r))
+end
+
 function M.hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 function M.unhex(s) return (s:gsub("%X", ""):gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end
 
@@ -269,7 +278,7 @@ function M.tocsv(rows, o)
   local sep = o.sep or ","
   local function cell(v)
     v = v == nil and "" or tostring(v)
-    if v:find('[' .. sep .. '"\n\r]') then return '"' .. v:gsub('"', '""') .. '"' end
+    if v:find(sep, 1, true) or v:find('["\n\r]') then return '"' .. v:gsub('"', '""') .. '"' end
     return v
   end
   local out, keys = {}, nil

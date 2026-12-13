@@ -83,7 +83,7 @@ Updating runs `git pull --ff-only`. Removing a linked folder only removes the li
    zwei pkg new hello
    ```
 
-   This writes `~/.local/share/zwei/plugins/hello/init.lua`, with a command, a small panel, a source, an action and a menu bar item to start from, and a `.luarc.json` so your editor completes the Zwei API. **New Package…** in Settings › Packages does the same.
+   This writes `~/.local/share/zwei/plugins/hello/init.lua`, with one option and one command to start from, and a `.luarc.json` so your editor completes the Zwei API. **New Package…** in Settings › Packages does the same.
 
 2. Open the folder in your editor. Run `zwei editor install vscode` (or `nvim`, `zed`) once for completion and type checking.
 
@@ -112,7 +112,7 @@ The option appears in Settings automatically, as `hello.greeting`.
 
 You don't need a package for small things. The same table works in `init.lua` with `zwei.package { … }`, and single commands with `zwei.command { … }`.
 
-The [Lua Guide](lua.md) explains every part of a package, and the [Lua API Reference](api.md) lists every function.
+The [Lua Guide](lua.md) gives an overview, and the [Lua API Reference](api.md) lists every function.
 
 ## Requirements
 

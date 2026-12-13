@@ -8,7 +8,7 @@ return {
   name = "teams", title = "Microsoft Teams", app = { ID, "com.microsoft.teams" },
   url = "https://www.microsoft.com/microsoft-teams/download-app", summary = "Chats, calls and meeting links",
   actions = {
-    { "open", "Open Teams", run = function() u.open(ID) end },
+    { "open", "Open Teams", run = function() u.open(zwei.has("app:" .. ID) and ID or "com.microsoft.teams") end },
     { "chat", "Open Chat", params = { { "users", "string", hint = "emails, comma separated" }, { "message", "string", opt = true } },
       summary = "Opens a draft; nothing is sent",
       run = function(p)

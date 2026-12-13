@@ -5,7 +5,7 @@ local DIR <const> = { "dir", "file", "Project", dir = true }
 local function manager(dir)
   if zwei.fs.exists(zwei.path.join(dir, "pnpm-lock.yaml")) and zwei.proc.which("pnpm") then return "pnpm" end
   if zwei.fs.exists(zwei.path.join(dir, "yarn.lock")) and zwei.proc.which("yarn") then return "yarn" end
-  if zwei.fs.exists(zwei.path.join(dir, "bun.lockb")) and zwei.proc.which("bun") then return "bun" end
+  if (zwei.fs.exists(zwei.path.join(dir, "bun.lock")) or zwei.fs.exists(zwei.path.join(dir, "bun.lockb"))) and zwei.proc.which("bun") then return "bun" end
   return "npm"
 end
 

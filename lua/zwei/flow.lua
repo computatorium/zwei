@@ -179,7 +179,7 @@ local exprs <const> = {}
 local function compile(src)
   local c = exprs[src]
   if c == nil then
-    local fn, err = load("local _ENV = ...\nreturn " .. src, "=" .. src, "t")
+    local fn, err = load("local _ENV = ...\nreturn " .. src, "=expression", "t")
     c = fn or err
     exprs[src] = c
   end
@@ -354,7 +354,7 @@ function Flow:_start(strict, defer_emits)
       if not ok then
         live = false
         if strict then return nil, message(stop) or tostring(stop) end
-        N.report("flow " .. (self.meta.name or "?"), stop)
+        N.report("flow " .. (self.meta.name or "?"), message(stop) or tostring(stop))
       end
     end
   end
@@ -394,11 +394,9 @@ local function entries(f)
   return #starts > 0 and starts or all
 end
 
+-- A manual run starts at the Start blocks, else at every trigger.
 function Flow:_run(v)
-  for _, node in ipairs(self.nodes) do
-    local k = M.kinds[rawget(node, "kind")]
-    if k and k.trigger then self:_emit(node, v) end
-  end
+  for _, node in ipairs(entries(self)) do self:_emit(node, v) end
 end
 
 local depths <const> = setmetatable({}, { __mode = "k" })
@@ -896,8 +894,7 @@ K("len", { title = "Length", icon = "ruler", group = "Lists", keywords = "count 
   run = function(input)
     if type(input) == "table" then return #input end
     if input == nil then return 0 end
-    local s = tostring(input)
-    return utf8.len(s) or #s
+    return zwei.str.len(tostring(input))
   end })
 K("nth", { title = "Item at Index", icon = "number.square", group = "Lists", keywords = "element position index get",
   summary = "One item by position; negative counts from the end", fields = { { "index", 1, type = "number" } },
@@ -980,11 +977,7 @@ K("unique", { title = "Unique", icon = "rectangle.on.rectangle.slash", group = "
 K("reverse", { title = "Reverse", icon = "arrow.left.arrow.right", group = "Lists", keywords = "backwards flip invert",
   summary = "Reverses a list or text",
   run = function(input)
-    if type(input) == "string" then
-      local cs, i = {}, assert(utf8.len(input), "Invalid UTF-8 text")
-      for _, c in utf8.codes(input) do cs[i], i = utf8.char(c), i - 1 end
-      return table.concat(cs)
-    end
+    if type(input) == "string" then return zwei.str.reverse(input) end
     return zwei.tbl.reverse(list(input))
   end })
 K("flatten", { title = "Flatten", icon = "square.stack.3d.down.right", group = "Lists", keywords = "nested merge concat",
@@ -1235,8 +1228,10 @@ K("number", { title = "Format Number", icon = "number", group = "Data", keywords
              { "decimals", 2, key = "decimals", type = "number" }, { "symbol", "$", key = "symbol" } },
   run = function(input, cfg)
     local n = tonumber(input)
-    if not n then error("not a number: " .. show(input), 0) end
-    return NUMBER[cfg[1] or "decimal"](n, math.floor(tonumber(cfg.decimals) or 2), cfg.symbol or "$")
+    if not n then error("Format Number needs a number, got " .. show(input), 0) end
+    local style = NUMBER[cfg[1] or "decimal"]
+    if not style then error("Unknown number style " .. tostring(cfg[1]), 0) end
+    return style(n, math.max(0, math.min(20, math.floor(tonumber(cfg.decimals) or 2))), cfg.symbol or "$")
   end })
 K("now", { title = "Current Date", icon = "calendar", group = "Data", keywords = "today time timestamp clock",
   summary = "The current time: unix seconds, or text with a format", fields = { { "format", "", hint = "iso, date, %H:%M…" } },
@@ -1279,11 +1274,7 @@ K("random", { title = "Random", icon = "dice", group = "Data", keywords = "pick 
   presets = { { title = "UUID", icon = "number", args = { "uuid" } } },
   run = function(input, cfg)
     if cfg[1] == "number" then return math.random(math.floor(cfg.min or 1), math.floor(cfg.max or 100)) end
-    if cfg[1] == "uuid" then
-      return (("xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"):gsub("[xy]", function(c)
-        return string.format("%x", c == "x" and math.random(0, 15) or math.random(8, 11))
-      end))
-    end
+    if cfg[1] == "uuid" then return zwei.str.uuid() end
     local t = list(input)
     if #t > 0 then return t[math.random(#t)] end
   end })
@@ -1532,9 +1523,7 @@ K("frontapp", { title = "Front App", icon = "app.badge.checkmark", group = "Apps
   summary = "The name of the app in front",
   run = function() local a = zwei.app.front() return a and a.name end })
 
-local SPOTS <const> = { "left", "right", "top", "bottom", "max", "center", "top-left", "top-right", "bottom-left",
-                        "bottom-right", "left-third", "center-third", "right-third", "left-two-thirds",
-                        "right-two-thirds", "next-screen", "prev-screen" }
+local SPOTS <const> = zwei.win.positions
 
 K("window", { title = "Move Window", icon = "macwindow", group = "Apps", keywords = "resize snap tile layout half third maximize",
   summary = "Moves the front window (or an app's) to a position",
@@ -1542,14 +1531,20 @@ K("window", { title = "Move Window", icon = "macwindow", group = "Apps", keyword
   presets = { { title = "Maximize Window", icon = "macwindow.badge.plus", args = { "max" }, keywords = "fill full" },
               { title = "Window to Next Screen", icon = "display.2", args = { "next-screen" }, keywords = "monitor display" } },
   run = pass(function(_, cfg)
-    local w
-    if (cfg.app or "") ~= "" then
-      local a = zwei.app.find(cfg.app)
-      w = a and a.pid and a:windows()[1]
-    else
-      w = zwei.win.front()
+    local name, w = cfg.app or "", nil
+    -- A just-opened app takes a moment to show its first window.
+    for _ = 1, name ~= "" and 30 or 1 do
+      if name ~= "" then
+        local a = zwei.app.find(name)
+        w = a and a.pid and a:windows()[1]
+      else
+        w = zwei.win.front()
+      end
+      if w then break end
+      zwei.wait(0.1)
     end
-    if w then w:move(cfg[1] or "left", { gap = zwei.option.get("windows.gap", 0) }) end
+    if not w then error(name ~= "" and ("No window for " .. name .. ". Open the app first.") or "No window to move", 0) end
+    w:move(cfg[1] or "left", { gap = zwei.option.get("windows.gap", 0) })
   end) })
 K("windows", { title = "Window List", icon = "rectangle.stack", group = "Apps", keywords = "titles open windows",
   summary = "Titles of open windows (of one app when set)", fields = { { "app", "", type = "app", suggest = "apps" } },
@@ -1826,7 +1821,7 @@ K("download", { title = "Download", icon = "arrow.down.circle", group = "Web", k
     if not st and not cfg[1] then error("Choose an existing download folder", 0) end
     if st and st.dir then
       local leaf = parsed.path:match("^[^#]*") or ""
-      local name = zwei.url.decode((leaf:match("([^/]+)$") or "download"):gsub("%+", "%%2B"))
+      local name = zwei.url.unescape(leaf:match("([^/]+)$") or "download")
       if name == "." or name == ".." or name:find("[/\\%c]") then error("Choose a URL with a single filename", 0) end
       dest = zwei.path.join(dest, name)
     end
@@ -2096,7 +2091,7 @@ function M._run_saved(path, source, input)
     f, err = checked_flow(path, source)
     if not f then error(err, 0) end
   end
-  M.results[path] = nil
+  M.results[path], run_errors[path] = nil, nil
   f:_run(input)
 end
 
@@ -2240,7 +2235,9 @@ function M.types()
     "---@field value fun(s: any, input: any?): any like text, but a lone `\"{input}\"` keeps the raw value",
     "local Ctx = {}", "---Runs the blocks wired to an output and returns their result", "---@return any",
     "function Ctx:follow(port, value) end", "---@return boolean", "function Ctx:has(port) end", "---@return any",
-    "function Ctx:eval(expr, input) end", "",
+    "function Ctx:eval(expr, input) end",
+    "---A predicate from a function, an expression, a value to compare, or nil for truthy",
+    "---@return fun(x: any): boolean", "function Ctx:test(t) end", "",
     "---@class zwei.Flow", "---@field meta {name: string?, icon: string?, disabled: boolean?}", "local Flow = {}",
     "---Chains blocks left to right; `node.no`, `node.done`, `node.err`… pick another output",
     "---@param ... zwei.FlowNode|zwei.FlowPort", "---@return zwei.Flow", "function Flow:wire(...) end", "",
@@ -2308,7 +2305,7 @@ zwei._rpc["flow.groups"] = function()
 end
 
 zwei._rpc["flow.suggest"] = function(a)
-  local fn = SUGGEST[a.name or ""]
+  local fn = SUGGEST[(a or {}).name or ""]
   if not fn then return {} end
   local ok, r = pcall(fn)
   return ok and r or {}
@@ -2327,8 +2324,8 @@ zwei._rpc["flow.check"] = function(a)
 end
 
 zwei._rpc["flow.busy"] = function() return M.busy end
-zwei._rpc["flow.run_error"] = function(a) return run_errors[a.path or ""] end
-zwei._rpc["flow.result"] = function(a) return plain(M.results[a.path or ""]) end
+zwei._rpc["flow.run_error"] = function(a) return run_errors[(a or {}).path or ""] end
+zwei._rpc["flow.result"] = function(a) return plain(M.results[(a or {}).path or ""]) end
 
 zwei._rpc["flow.reload"] = function(a)
   if not zwei.fs.exists(a.path) then

@@ -27,7 +27,7 @@ local function check(manual, install)
   end
   if not manual then seen.checked = os.time() end
   if not info.available then
-    if manual then zwei.toast("Zwei " .. info.current .. " is up to date") end
+    if manual then zwei.toast("Zwei " .. tostring(info.current or zwei.version) .. " is up to date") end
     return
   end
   local auto <const> = not manual and zwei.opt.updates.auto and not info.unavailable
@@ -81,17 +81,21 @@ local function packages()
 end
 
 -- Typed Lua runs on Return. While typing, only side-effect-free code previews, with a step limit.
-local PURE <const> = { math = math, string = string, table = table, utf8 = utf8, tostring = tostring,
+local S <const> = string
+local PURE <const> = { math = math, table = table, utf8 = utf8,
+                       string = { format = S.format, sub = S.sub, upper = S.upper, lower = S.lower, len = S.len,
+                                  byte = S.byte, char = S.char, reverse = S.reverse }, tostring = tostring,
                        tonumber = tonumber, type = type, pairs = pairs, ipairs = ipairs, select = select,
                        os = { date = os.date, time = os.time, clock = os.clock } }
 
 local function compile(text, env)
+  env = env or _ENV
   return load("return " .. text, "=console", "t", env) or load(text, "=console", "t", env)
 end
 
 local function shown(ok, v)
   local s = ok and zwei.inspect(v, 3) or tostring(v)
-  return s, zwei.str.truncate(s:gsub("%s+", " "), 160)
+  return s, zwei.str.truncate((s:gsub("%s+", " ")), 160)
 end
 
 local function console(text)

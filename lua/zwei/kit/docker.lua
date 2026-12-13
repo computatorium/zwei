@@ -15,11 +15,8 @@ local NAME <const> = { "container", "string", hint = "name or id" }
 local function container(c)
   local up = c.State == "running"
   local function op(cmd) return function()
-    zwei.go(function()
-      local ok, err = pcall(docker, { cmd, c.ID }, 60)
-      if not ok then zwei.toast(tostring(err), { kind = "error" }) end
-      zwei.refresh()
-    end)
+    docker({ cmd, c.ID }, 60)
+    zwei.refresh()
   end end
   return {
     title = c.Names, subtitle = c.Image .. " · " .. c.Status .. (c.Ports ~= "" and (" · " .. c.Ports) or ""),
@@ -28,10 +25,10 @@ local function container(c)
     actions = {
       { "Restart", key = "cmd+r", icon = "symbol:arrow.clockwise", run = op("restart") },
       { "Logs", key = "cmd+l", icon = "symbol:text.alignleft", run = function()
-        zwei.go(function() u.term("docker logs -f --tail 200 " .. zwei.str.shell(c.Names)) end)
+        u.term("docker logs -f --tail 200 " .. zwei.str.shell(c.Names))
       end },
       { "Shell", key = "cmd+t", icon = "symbol:terminal", disabled = not up and "Not running", run = function()
-        zwei.go(function() u.term("docker exec -it " .. zwei.str.shell(c.Names) .. " sh -c 'command -v bash >/dev/null && exec bash || exec sh'") end)
+        u.term("docker exec -it " .. zwei.str.shell(c.Names) .. " sh -c 'command -v bash >/dev/null && exec bash || exec sh'")
       end },
       { "Copy ID", key = "cmd+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(c.ID) end },
     },

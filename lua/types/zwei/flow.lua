@@ -20,6 +20,9 @@ function Ctx:follow(port, value) end
 function Ctx:has(port) end
 ---@return any
 function Ctx:eval(expr, input) end
+---A predicate from a function, an expression, a value to compare, or nil for truthy
+---@return fun(x: any): boolean
+function Ctx:test(t) end
 
 ---@class zwei.Flow
 ---@field meta {name: string?, icon: string?, disabled: boolean?}

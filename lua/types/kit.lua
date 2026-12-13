@@ -192,6 +192,18 @@ function kit.get(name) end
 ---Every kit with its availability on this Mac, grouped.
 ---@return zwei.KitInfo[]
 function kit.list() end
+---Names of the kits in a group ("Browsers", "Editors", "Terminals"…), loading only those.
+---@return string[]
+function kit.members(group) end
+---The kit for the user's editor or terminal: the setting, else the first installed one.
+---nil and the chosen app when it has no kit; nil, nil and a reason when there is none.
+---@param kind "editor"|"terminal"
+---@return string?, string?, string?
+function kit.choose(kind, want) end
+---Run a command (argv is quoted) in the user's terminal, or open a window at `o.dir`; see `zwei.term`.
+function kit.term(cmd, o) end
+---Open a file in the user's editor, at `line` when it can; see `zwei.edit`.
+function kit.edit(path, line) end
 ---Available kits, or whether one kit is available.
 ---@overload fun(name: string): boolean, string?
 ---@return zwei.KitInfo[]
@@ -225,19 +237,20 @@ function kit.view(name) end
 ---@return string
 function kit.types() end
 
----Helpers for writing kits.
+---Helpers for writing kits: the library calls with `check = true`, so they raise on failure.
 ---@class zwei.kit.util
 kit.util = {}
 ---@param script string AppleScript; extra args reach `on run argv`
 ---@return string
 function kit.util.osa(script, ...) end
 ---@param script string JXA function body; extra args are `argv`
+---@return any
 function kit.util.jxa(script, ...) end
----@return string stdout; raises on failure
+---@return string stdout
 function kit.util.sh(argv, o) end
----@return string stdout and stderr combined; raises on failure
+---@return string stdout and stderr combined
 function kit.util.exec(argv, o) end
----@return any decoded JSON stdout
+---@return any decoded JSON stdout; {} when empty
 function kit.util.json(argv, o) end
 ---@return any[] one decoded value per line
 function kit.util.jsonl(argv, o) end
@@ -245,20 +258,21 @@ function kit.util.jsonl(argv, o) end
 function kit.util.open(id, target) end
 ---@return boolean
 function kit.util.running(bundle_id) end
----@return integer unix time from "tomorrow 9am", "fri", "in 2h", "2026-12-24 14:30", "17:45"
-function kit.util.date(v) end
+---@generic T
+---@param v T?
+---@param msg string raised when `v` is nil or false
+---@return T
+function kit.util.need(v, msg) end
 ---@return string argument for the `mkdate` AppleScript handler in kit.util.DATE
 function kit.util.asdate(unix) end
 ---@param keys string[]
 ---@return table[] records split on \30 and \31
 function kit.util.rows(out, keys) end
----Keychain secret shared by kits (zwei.store.secret under "kit"); `secret:<key>` works in needs.
+---Keychain secret shared by kits (`zwei.store.secret(key, value, {ns = "kit"})`); `secret:<key>` works in needs.
 ---@return string?
 function kit.util.secret(key, value) end
----Run a command in the first available terminal kit (iTerm, Ghostty, Terminal).
+---`zwei.term(cmd, {dir, app})`.
 function kit.util.term(cmd, dir, app) end
----@return string single-quoted for the shell
-function kit.util.shq(s) end
 ---@return string a free path next to `path` with a new extension
 function kit.util.sibling(path, ext, tag) end
 ---@return string[] non-empty lines

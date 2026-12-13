@@ -49,7 +49,7 @@ end
 
 local function uri(s)
   local path = s:match("^file://(.*)$")
-  return path and zwei.url.decode(path) or nil
+  return path and zwei.url.unescape(path) or nil
 end
 
 -- VS Code and forks: Code, Cursor, Windsurf, …
@@ -104,7 +104,7 @@ function M.jetbrains(o)
     for _, f in ipairs(zwei.fs.glob(support("JetBrains/" .. o.dir .. "*/options/recentProjects.xml"))) do
       for key, body in (zwei.fs.read(f) or ""):gmatch('<entry key="([^"]+)">(.-)</entry>') do
         if not key:find("^%$APPLICATION") and not body:find('hidden="true"') then
-          local path = key:gsub("%$USER_HOME%$", home)
+          local path = key:gsub("%$USER_HOME%$", function() return home end)
           local time = tonumber(body:match('activationTimestamp" value="(%d+)')) or 0
           if not seen[path] or seen[path].time < time then
             if not seen[path] then out[#out + 1] = { path = path, dir = true } end

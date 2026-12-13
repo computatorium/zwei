@@ -6,7 +6,7 @@ local link = f:lua {
   function(input, ctx)
     for _, e in ipairs(zwei.kit.calendar.events { days = 1 }) do
       local url = tostring(e.location or ""):match("https?://%S+")
-      if url then return url end
+      if url and (e.stop or math.huge) > os.time() then return url end
     end
     return ""
   end,

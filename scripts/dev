@@ -28,10 +28,10 @@ export ZWEI_LIB_DIR
 
 # ZWEI_* keys from release.env, unless already set.
 load_env() {
-  [ -f "$root/release.env" ] && while IFS='=' read -r k v || [ -n "$k" ]; do
+  [ -f "$root/release.env" ] || return 0
+  while IFS='=' read -r k v || [ -n "$k" ]; do
     case $k in *[!A-Za-z0-9_]*) ;; ZWEI_*) eval "[ -n \"\${$k:-}\" ] || $k=\$v"; export "$k" ;; esac
   done < "$root/release.env"
-  if [ -n "${ZWEI_UPDATE_URL:-}" ]; then export ZWEI_UPDATE_URL; else unset ZWEI_UPDATE_URL; fi
 }
 
 # C builds (mlua-sys) need the macOS SDK; site/install.sh sets the same for older tags.

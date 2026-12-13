@@ -347,6 +347,11 @@ fn run(c: &mut Conn, sql: &str, p: &Params, mode: Mode) -> Result<Out, String> {
                         return Err(errmsg(c.db));
                     }
                     if s.is_null() {
+                        // A stray `;` prepares to nothing; carry on with the rest.
+                        if !tail.is_null() && tail != rest && *tail != 0 {
+                            rest = tail;
+                            continue;
+                        }
                         break;
                     }
                     let whole = rest == csql.as_ptr()

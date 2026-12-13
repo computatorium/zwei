@@ -12,8 +12,8 @@ local HARNESSES <const> = {
 local IDS <const> = {}
 for i, h in ipairs(HARNESSES) do IDS[i] = h.id end
 
-local M = {}
-local S = { card = nil, sessions = {}, plans = nil, at = 0, busy = false }
+local M <const> = {}
+local S <const> = { card = nil, sessions = {}, busy = false }
 
 local function opt() return zwei.opt.agents end
 
@@ -46,15 +46,7 @@ function M.prepare(dir)
   write_new(dir .. "/CLAUDE.md", "@AGENTS.md\n")
 end
 
-local function zwei_cmd(args)
-  local b = zwei.sys.cli()
-  if not b then return nil, "needs the zwei command" end
-  local argv = { b }
-  for _, a in ipairs(args) do argv[#argv + 1] = a end
-  local r = zwei.proc.run(argv)
-  if not r.ok then return nil, zwei.str.trim(r.stderr) end
-  return r.stdout
-end
+local zwei_cmd <const> = zwei.sys.zwei
 
 ---Whether the Zwei skill and MCP server are set up for a harness: true, false, or nil when it has none.
 ---@async
@@ -62,7 +54,8 @@ function M.registered(id)
   local h = harness(id)
   if not (h and h.setup) then return nil end
   local out = zwei_cmd { "editor", "install", h.setup, "--dry-run" }
-  return out ~= nil and not out:find("would", 1, true)
+  if out == nil then return nil end
+  return not out:find("would", 1, true)
 end
 
 ---Install the Zwei skill and register `zwei mcp` with a harness (`zwei editor install`).
@@ -145,14 +138,14 @@ local function short(p) return p and zwei.path.short(p) or "?" end
 
 ---Refresh today's usage and sessions in the background.
 function M.refresh()
-  if S.busy or not zwei.has("ax") then return end
+  zwei.has.reset("ax")
+  if S.busy or not opt().bar or not zwei.has("ax") then return end
   S.busy = true
   zwei.go(function()
     local r = zwei.all { function() return usage(nil, "today") end, function() return usage("sessions", "today") end }
     S.busy = false
     if r[1] then S.card = r[1] end
     if r[2] then S.sessions = r[2].session_list or {} end
-    S.at = os.time()
     zwei.bar.update("agents")
   end)
 end
@@ -167,11 +160,7 @@ function M.today()
            sessions = c.sessions or #S.sessions, burn = c.burn_per_hour }
 end
 
-local function open_menu(dir)
-  local ok, dev = pcall(require, "zwei.builtin.develop")
-  if ok and dev.menu then return dev.menu(dir) end
-  return M.menu(dir)
-end
+local function open_menu(dir) return require("zwei.builtin.develop").menu(dir) end
 
 local function session_item(s)
   local h = harness(s.harness)
@@ -179,7 +168,7 @@ local function session_item(s)
   local proj = s.project
   local function continue()
     if h and h.resume and s.id then
-      M.prepare(proj)
+      if proj then M.prepare(proj) end
       return zwei.term(string.format(h.resume, q(s.id)), { dir = proj })
     end
     M.launch(h and h.id or opt().harness, proj)
@@ -194,7 +183,8 @@ local function session_item(s)
       { "Continue Session", icon = "symbol:arrow.uturn.forward", run = continue },
       { "Open Project", icon = "symbol:folder", disabled = not proj and "No project" or nil,
         run = function() zwei.open(proj) end },
-      { "Open Project in", icon = "symbol:arrow.up.forward.app", items = function() return open_menu(proj) end },
+      { "Open Project in", icon = "symbol:arrow.up.forward.app", disabled = not proj and "No project" or nil,
+        items = function() return open_menu(proj) end },
       { "Copy Session ID", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(s.id) end },
     },
   }
@@ -216,9 +206,11 @@ local RANGES <const> = { today = "Today", ["7d"] = "Last 7 Days", ["30d"] = "Las
 
 local function usage_view(range)
   return { title = "Agent Usage · " .. RANGES[range], placeholder = "Search usage", items = function()
-    local r = zwei.all { function() return usage(nil, range) end, function() return usage("plans") end }
+    local err
+    local r = zwei.all { function() local v, e = usage(nil, range); err = e; return v end,
+                         function() return usage("plans") end }
     local c, plans = r[1], r[2]
-    if not c then zwei.fail("Couldn't read usage: ax usage failed") end
+    if not c then zwei.fail("Couldn't read usage: " .. tostring(err or "ax usage failed")) end
     if range == "today" then S.card = c end
     local switch = {}
     for _, k in ipairs { "today", "7d", "30d", "all" } do
@@ -277,7 +269,8 @@ end
 
 local function runs_items()
   local projects = {}
-  local p = usage("projects", "30d")
+  local p, err = usage("projects", "30d")
+  if not p then zwei.fail("Couldn't read runs: " .. tostring(err)) end
   for dir, v in pairs(p and p.projects or {}) do projects[#projects + 1] = { dir = dir, last = epoch(v.last) } end
   table.sort(projects, function(a, b) return a.last > b.last end)
   local jobs = {}

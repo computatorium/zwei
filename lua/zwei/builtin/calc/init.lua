@@ -38,7 +38,10 @@ local function dir() return zwei.paths.data .. "/pads" end
 local function file(name) return dir() .. "/" .. name .. ".txt" end
 local function current() return zwei.store("calc").pad or "Scratch" end
 local function read(name) return zwei.fs.read(file(name)) or "" end
-local function write(name, text) zwei.fs.write(file(name), text, { atomic = true }) end
+local function write(name, text)
+  local ok, err = zwei.fs.write(file(name), text, { atomic = true })
+  if not ok then zwei.toast("Can't save the pad: " .. tostring(err), { kind = "error" }) end
+end
 
 local unsaved
 local function flush()
@@ -89,7 +92,8 @@ local function pads()
             zwei.ask("New name for " .. name, { default = name, ok = "Rename" }, function(to)
               to = clean(to)
               if to == "" or to == name then return end
-              zwei.fs.move(file(name), file(to))
+              local moved, err = zwei.fs.move(file(name), file(to), { exclusive = true })
+              if not moved then return zwei.toast(err and ("Can't rename: " .. err) or ("A pad named " .. to .. " exists"), { kind = "error" }) end
               if current() == name then zwei.store("calc").pad = to end
               zwei.refresh()
             end)
@@ -121,8 +125,10 @@ local function open_pads()
   zwei.push { title = "Pads", icon = PAD_ICON, placeholder = "Search pads", items = pads }
 end
 
+local function uses_money(rec) return rec.kind == "currency" or (rec.r.src and rec.r.src.u and rec.r.src.u[1].d.cur) end
+
 local function item(rec, o, rates)
-  local money = rec.kind == "currency" or (rec.r.src and rec.r.src.u and rec.r.src.u[1].d.cur)
+  local money = uses_money(rec)
   local sub = rec.subtitle
   if money and rates then sub = (sub and sub .. " · " or "") .. "ECB rate of " .. tostring(rates.date) end
   local it = row("calc", rec.title, sub, rec.plain, money and CURRENCY_ICON or rec.q.u and CONVERT_ICON or ICON)
@@ -173,14 +179,21 @@ local function evaluate(text, ctx, o)
     if ctx then ctx.set { LOADING } end
     rates = Rates.get()
     if not rates then return nil, OFFLINE end
-    r, err = P.run(text, o)
+    ok, r, err = pcall(P.run, text, o)
+    if not ok then return nil end
   end
   if not r then
     if err and err.dim then return nil, { title = err.title, subtitle = err.subtitle, icon = ICON, disabled = "Incompatible units" } end
     return nil
   end
-  if o.money and rates then Rates.get() end
-  return F.result(r, o), nil, rates
+  local fine, rec = pcall(F.result, r, o)
+  if not fine then
+    zwei.log.warn("calc: " .. tostring(rec))
+    return nil
+  end
+  -- Only a currency result refreshes stale rates, so plain sums never touch the network.
+  if rec and rates and uses_money(rec) then Rates.get() end
+  return rec, nil, rates
 end
 
 -- The last query and whether it showed a result, so highlighting needs no second evaluation.
@@ -241,6 +254,7 @@ return {
   },
   spans = spans,
   teardown = flush,
+  events = { ["zwei.quit"] = flush },
   commands = {
     { "Calculator", icon = PAD_ICON, subtitle = "A pad that works out each line as you type",
       keywords = { "pad", "notepad", "soulver", "numi", "math" }, run = function() open_pad() end,

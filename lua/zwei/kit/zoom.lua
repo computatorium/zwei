@@ -24,5 +24,4 @@ return {
         zwei.open(zwei.url.build("zoommtg://" .. host .. "/join", { action = "join", confno = id, pwd = p.password or pwd }))
       end },
   },
-  parse = parse,
 }

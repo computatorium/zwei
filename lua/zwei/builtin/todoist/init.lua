@@ -1,11 +1,11 @@
-local K = require "zwei.kit"
-local td = K.todoist
+local K <const> = require "zwei.kit"
+local td <const> = K.todoist
 
 local ICON <const> = "symbol:checklist"
 
 local function store(token)
   token = zwei.str.trim(token or "")
-  if token == "" or not zwei.store.secret("todoist", token, { ns = "kit" }) then return false end
+  if token == "" or not K.util.secret("todoist", token) then return false end
   zwei.refresh()
   zwei.toast("Todoist token saved to the Keychain", { icon = ICON })
   return true

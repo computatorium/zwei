@@ -646,7 +646,7 @@ pub fn query(
                 Ok(LV::Table(a)) => a
                     .sequence_values::<String>()
                     .flatten()
-                    .min_by_key(|w| (w.len(), w.clone()))
+                    .min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
                     .unwrap_or_default(),
                 _ => String::new(),
             };

@@ -28,7 +28,10 @@ fn runtime_root() -> Option<PathBuf> {
 }
 
 fn source_file(root: Option<&Path>, rel: &str) -> Option<Cow<'static, str>> {
-    if let Some(root) = root {
+    let inside = Path::new(rel)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if let Some(root) = root.filter(|_| inside) {
         if let Ok(s) = std::fs::read_to_string(root.join(rel)) {
             return Some(Cow::Owned(s));
         }
@@ -119,6 +122,21 @@ fn overlay_files(dir: &Path, prefix: &str, files: &mut BTreeMap<String, String>)
             }
         }
     }
+}
+
+/// Writes a read-only copy of runtime source, creating parent folders; unchanged files are left alone.
+pub fn write_readonly(path: &Path, text: &str) -> std::io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(false);
+    }
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+    std::fs::write(path, text)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444))?;
+    Ok(true)
 }
 
 pub fn builtin_packages() -> Vec<String> {

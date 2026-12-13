@@ -9,9 +9,9 @@ return {
       run = function(p) u.sh { "open", "-n", "-b", ID, "--args", "--working-directory=" .. p.dir } end },
     { "run", "Run Command", params = { { "cmd", "string", "Command" }, { "dir", "file", "Folder", dir = true, default = "~" } },
       run = function(p)
-        local shell = os.getenv("SHELL") or "/bin/zsh"
+        local shell = zwei.str.shell(os.getenv("SHELL") or "/bin/zsh")
         local script = p.cmd ~= "" and (p.cmd .. "; exec " .. shell) or ("exec " .. shell)
-        u.sh { "open", "-n", "-b", ID, "--args", "--working-directory=" .. p.dir, "-e", shell, "-lc", script }
+        u.sh { "open", "-n", "-b", ID, "--args", "--working-directory=" .. p.dir, "-e", "/bin/sh", "-lc", script }
       end },
   },
 }

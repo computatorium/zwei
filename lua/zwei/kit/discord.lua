@@ -14,7 +14,7 @@ end
 
 local function keys(chord)
   if not u.running(ID) then error("Discord isn't running", 0) end
-  zwei.app.keys(ID, chord)
+  if not zwei.app.keys(ID, chord) then error("Couldn't bring Discord to the front", 0) end
 end
 
 return {
@@ -25,12 +25,11 @@ return {
     { "go", "Open Link", params = { { "url", "string", "Link", hint = "discord.com/channels/… or invite" } },
       run = function(p) zwei.open(u.need(link(p.url), "not a Discord link: " .. p.url)) end },
     { "channel", "Open Channel", params = { { "server", "string", "Server ID" }, { "channel", "string", "Channel ID", opt = true } },
-      run = function(p) zwei.open("discord://-/channels/" .. p.server .. (p.channel and ("/" .. p.channel) or "")) end },
+      run = function(p) zwei.open("discord://-/channels/" .. zwei.url.encode(p.server) .. (p.channel and ("/" .. zwei.url.encode(p.channel)) or "")) end },
     { "dms", "Direct Messages", run = function() zwei.open("discord://-/channels/@me") end },
     { "mute", "Toggle Mute", needs = "perm:accessibility", summary = "Sends ⌘⇧M to Discord",
       run = function() keys("cmd+shift+m") end },
     { "deafen", "Toggle Deafen", needs = "perm:accessibility", summary = "Sends ⌘⇧D to Discord",
       run = function() keys("cmd+shift+d") end },
   },
-  link = link,
 }

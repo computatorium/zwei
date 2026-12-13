@@ -60,10 +60,6 @@ enum AliasMatch {
 }
 
 impl Pattern {
-    pub fn new(text: &str) -> Option<Pattern> {
-        Pattern::tuned(text, &Tuning::default())
-    }
-
     pub fn tuned(text: &str, t: &Tuning) -> Option<Pattern> {
         let case = match t.case.as_str() {
             "smart" => CaseMatching::Smart,

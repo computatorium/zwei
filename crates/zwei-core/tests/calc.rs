@@ -1,22 +1,34 @@
 use std::{fs, path::PathBuf, process::Command};
 use zwei_core::Core;
 
-struct Scratch(PathBuf);
+/// A scratch root, holding the env lock for as long as the test uses it:
+/// tests run in parallel and every core reads its paths from the environment.
+struct Scratch {
+    dir: PathBuf,
+    _env: std::sync::MutexGuard<'static, ()>,
+}
+
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 fn boot() -> (Scratch, std::rc::Rc<Core>) {
     let temp = Command::new("/usr/bin/mktemp").arg("-d").output().unwrap();
-    let root = Scratch(PathBuf::from(
-        std::str::from_utf8(&temp.stdout).unwrap().trim(),
-    ));
-    fs::create_dir_all(root.0.join("config")).unwrap();
-    std::env::set_var("ZWEI_CONFIG_DIR", root.0.join("config"));
-    std::env::set_var("ZWEI_DATA_DIR", root.0.join("data"));
-    std::env::set_var("HOME", &root.0);
+    let root = Scratch {
+        dir: PathBuf::from(std::str::from_utf8(&temp.stdout).unwrap().trim()),
+        _env: env_lock(),
+    };
+    fs::create_dir_all(root.dir.join("config")).unwrap();
+    std::env::set_var("ZWEI_CONFIG_DIR", root.dir.join("config"));
+    std::env::set_var("ZWEI_DATA_DIR", root.dir.join("data"));
+    std::env::set_var("HOME", &root.dir);
     let core = Core::new(None);
     core.boot();
     (root, core)

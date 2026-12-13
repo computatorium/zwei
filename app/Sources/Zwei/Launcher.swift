@@ -1,6 +1,5 @@
 import AppKit
 import CoreText
-import Quartz
 
 final class LauncherPanel: NSPanel {
     var keyable = true
@@ -137,7 +136,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         panel = LauncherPanel(contentRect: startupFrame,
                               styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
                               backing: .buffered, defer: true)
-        backdrop = Backdrop(frame: startupFrame, stabilizesGlass: true)
+        backdrop = Backdrop(frame: startupFrame, theme: Theme.launcher)
         super.init()
         Theme.launcherWindow = panel
         panel.isOpaque = false
@@ -226,7 +225,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     func show(query: String? = nil, keep: Bool = false) {
         let t0 = CACurrentMediaTime()
         Trace.key(t0)
-        defer { if Self.trace { Trace.log(String(format: "show %.2f ms", (CACurrentMediaTime() - t0) * 1000)) } }
+        defer { if Trace.on { Trace.log(String(format: "show %.2f ms", (CACurrentMediaTime() - t0) * 1000)) } }
         finish()
         collect?.cancel()
         if actionNavigation != nil, query != nil || keep { _ = closeActions() }
@@ -250,7 +249,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         if fresh { panel.alphaValue = 1 }
         requery(animated: false, viewPrepared: true)
-        if fresh, Self.trace { traceGeometry("before order") }
+        if fresh, Trace.on { traceGeometry("before order") }
         restoreWindowLevel()
         if fresh { grow() }
         panel.makeKeyAndOrderFront(nil)
@@ -457,12 +456,11 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
     }
 
-    private static let trace = ProcessInfo.processInfo.environment["ZWEI_TRACE"] != nil
 
     func requery(animated: Bool = true, viewPrepared: Bool = false) {
         let t0 = CACurrentMediaTime()
         defer {
-            if Self.trace { Trace.log(String(format: "requery %.2f ms (%d rows) '%@'", (CACurrentMediaTime() - t0) * 1000, rows.count, header.field.stringValue)) }
+            if Trace.on { Trace.log(String(format: "requery %.2f ms (%d rows) '%@'", (CACurrentMediaTime() - t0) * 1000, rows.count, header.field.stringValue)) }
         }
         let visibleRows = Theme.launcher.maxResults
         let text = header.field.stringValue
@@ -512,7 +510,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         lastText = text
         let td = CACurrentMediaTime()
-        if Self.trace { Trace.log(String(format: "  core %.2f  reload %.2f  detail %.2f  engine %@us", (tq - t0) * 1000, (tr - tq) * 1000, (td - tr) * 1000, "\(reply.int("took_us"))")) }
+        if Trace.on { Trace.log(String(format: "  core %.2f  reload %.2f  detail %.2f  engine %@us", (tq - t0) * 1000, (tr - tq) * 1000, (td - tr) * 1000, "\(reply.int("took_us"))")) }
         if inApp { stage.show(view: view) } else { stage.clear() }
         layout(animated: animated && visible)
         if !metrics.bar, let restored, let target { restoreScroll(to: target, offset: restored.rowOffset) }
@@ -1346,7 +1344,7 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         stage.frame = m.app ? NSRect(x: body.minX + ((body.width - sw) / 2).rounded(), y: body.minY + 12, width: sw, height: max(0, body.height - 24)) : body
         empty.frame = NSRect(x: scroll.frame.minX, y: body.minY, width: scroll.frame.width, height: body.height)
         if table.selectedRow >= 0, pill.alphaValue == 0 || pill.frame.width != list.width - LauncherLayout.pillInset * 2 { pin(animated: false) }
-        if Self.trace, !tracedSelection, pill.alphaValue > 0 {
+        if Trace.on, !tracedSelection, pill.alphaValue > 0 {
             tracedSelection = true
             traceGeometry("first selection")
         }
@@ -1581,7 +1579,7 @@ enum LauncherLayout {
 }
 
 /// The matches of a bar layout side by side, paged as dmenu pages them.
-final class BarStrip: NSView {
+final class BarStrip: DrawnView {
     var previewTheme: Theme? { didSet { needsDisplay = true } }
     var items: [[String: Any]] = [] { didSet { first = 0; needsDisplay = true } }
     var selected = -1 { didSet { if selected != oldValue { needsDisplay = true } } }
@@ -1672,16 +1670,14 @@ final class BarStrip: NSView {
     }
 }
 
-final class Hairline: NSView {
+final class Hairline: DrawnView {
     var previewTheme: Theme? { didSet { needsDisplay = true } }
 
     /// One device pixel along the long side, at the top or the leading edge.
     override func draw(_ dirtyRect: NSRect) {
-        (previewTheme ?? Theme.launcher).hair.setFill()
-        let px = 1 / (window?.backingScaleFactor ?? 2)
-        let r = bounds.width >= bounds.height ? NSRect(x: 0, y: bounds.maxY - px, width: bounds.width, height: px)
-            : NSRect(x: 0, y: 0, width: px, height: bounds.height)
-        r.fill(using: .sourceOver)
+        let r = bounds.width >= bounds.height ? NSRect(x: 0, y: bounds.maxY - px, width: bounds.width, height: 0)
+            : NSRect(x: 0, y: 0, width: 0, height: bounds.height)
+        UI.hairline(r, in: self, theme: previewTheme ?? Theme.launcher)
     }
 
     override func viewDidChangeBackingProperties() {
@@ -1707,7 +1703,7 @@ final class RowView: NSTableRowView {
     override func drawBackground(in dirtyRect: NSRect) {}
 }
 
-final class SectionCell: NSView {
+final class SectionCell: DrawnView {
     var previewTheme: Theme? { didSet { needsDisplay = true } }
     var title = "" {
         didSet {
@@ -1751,7 +1747,7 @@ private struct AliasBadge {
     var title: String { match == .ambiguous ? "Shared · \(text)" : text }
 }
 
-final class ItemCell: NSView {
+final class ItemCell: DrawnView {
     var previewTheme: Theme? { didSet { needsDisplay = true } }
     var previewSelected: Bool? { didSet { needsDisplay = true } }
     var onPress: (() -> Bool)?
@@ -1846,7 +1842,7 @@ final class ItemCell: NSView {
             if fitsInline || (alias.match != nil && right - x > cw + 50) {
                 let chipX = fitsInline ? x + tw + 8 : right - cw
                 let chip = NSRect(x: chipX, y: ((h - ch) / 2).rounded(), width: cw, height: ch)
-                let accent = onAccent ? ink : (alias.match == .ambiguous ? NSColor.systemOrange : t.accent)
+                let accent = onAccent ? ink : (alias.match == .ambiguous ? t.color("warn") : t.accent)
                 let fill = onAccent ? NSColor.clear : (alias.match == .exact ? accent.withAlphaComponent(0.24) : t.text.withAlphaComponent(0.07))
                 fill.setFill()
                 NSBezierPath(roundedRect: chip, xRadius: 5, yRadius: 5).fill()
@@ -1905,7 +1901,7 @@ final class HeaderView: NSView {
         field.lineBreakMode = .byTruncatingTail
         field.setAccessibilityLabel("Search Zwei")
         icon.imageScaling = .scaleProportionallyDown
-        icon.contentTintColor = .secondaryLabelColor
+        icon.contentTintColor = theme.dim
         problemButton.isBordered = false
         problemButton.imagePosition = .imageLeading
         problemButton.target = self
@@ -1921,8 +1917,8 @@ final class HeaderView: NSView {
         guard problems > 0 else { needsLayout = true; return }
         let text = problems == 1 ? "1 problem" : "\(problems) problems"
         problemButton.image = Icons.image("symbol:exclamationmark.triangle.fill", size: 13)
-        problemButton.contentTintColor = .systemOrange
-        problemButton.attributedTitle = NSAttributedString(string: text, attributes: [.font: theme.font(12), .foregroundColor: NSColor.systemOrange])
+        problemButton.contentTintColor = theme.color("warn")
+        problemButton.attributedTitle = NSAttributedString(string: text, attributes: [.font: theme.font(12), .foregroundColor: theme.color("warn")])
         problemButton.setAccessibilityLabel(text)
         needsLayout = true
     }
@@ -1960,7 +1956,7 @@ final class HeaderView: NSView {
         let fallback = theme.placeholder
         let placeholder = view.str("placeholder").isEmpty ? (depth > 0 ? "" : fallback) : view.str("placeholder")
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
-            .font: field.font ?? .systemFont(ofSize: 21), .foregroundColor: theme.dim,
+            .font: field.font ?? theme.font(theme.querySize), .foregroundColor: theme.dim,
         ])
         field.isHidden = data.str("kind") == "app" && !data.bool("input")
         needsLayout = true
@@ -1990,7 +1986,7 @@ final class HeaderView: NSView {
     }
 }
 
-final class CrumbView: NSView {
+final class CrumbView: DrawnView {
     var title = "" {
         didSet {
             setAccessibilityElement(!title.isEmpty)
@@ -2019,7 +2015,7 @@ final class CrumbView: NSView {
     }
 }
 
-final class FooterView: NSView {
+final class FooterView: DrawnView {
     var previewTheme: Theme? { didSet { needsDisplay = true } }
     var problems = 0 { didSet { if problems != oldValue { needsDisplay = true } } }
     var onProblems: (() -> Void)?
@@ -2057,9 +2053,8 @@ final class FooterView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let t = previewTheme ?? Theme.launcher
-        t.hair.setFill()
-        NSRect(x: 0, y: bounds.height - px, width: bounds.width, height: px).fill(using: .sourceOver)
-        let row = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - 1)
+        UI.hairline(NSRect(x: 0, y: bounds.height - px, width: bounds.width, height: 0), in: self, theme: t)
+        let row = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - px)
         let label = t.font(UI.Size.footnote), keyFont = t.font(UI.Size.caption, .medium)
         var right = bounds.width - UI.Space.l
         var spoken: [String] = []

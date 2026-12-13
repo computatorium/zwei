@@ -84,12 +84,12 @@ enum UI {
              font: font, color: color, align: align, truncate: truncate)
     }
 
-    /// A separator: one point thick, as the launcher's dividers are, on whole device pixels, in the theme's hairline colour.
+    /// A separator one device pixel thick, starting at `r`'s origin along its long side, in the theme's hairline colour.
     static func hairline(_ r: NSRect, in v: NSView, theme t: Theme = .current) {
         let s = scale(v)
         let rule = r.width >= r.height
-            ? NSRect(x: snap(r.minX, s), y: snap(r.minY, s), width: snap(r.width, s), height: 1)
-            : NSRect(x: snap(r.minX, s), y: snap(r.minY, s), width: 1, height: snap(r.height, s))
+            ? NSRect(x: snap(r.minX, s), y: snap(r.minY, s), width: snap(r.width, s), height: 1 / s)
+            : NSRect(x: snap(r.minX, s), y: snap(r.minY, s), width: 1 / s, height: snap(r.height, s))
         t.hair.setFill()
         rule.fill(using: .sourceOver)
     }
@@ -163,6 +163,30 @@ struct HeaderMetrics {
         pad = t.padding
         gap = UI.Space.m
         query = t.font(t.querySize)
+    }
+}
+
+/// A custom-drawn view that repaints whole when its size changes, so a growing panel never shows a stale strip.
+class DrawnView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed { needsDisplay = true }
+    }
+}
+
+extension NSPasteboard {
+    /// Puts plain text on the general pasteboard.
+    static func copy(_ s: String) {
+        general.clearContents()
+        general.setString(s, forType: .string)
     }
 }
 

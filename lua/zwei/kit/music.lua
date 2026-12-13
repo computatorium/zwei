@@ -85,7 +85,7 @@ return {
         return u.rows(u.osa(SEARCH, p.query), { "title", "artist", "album", "id" })
       end,
       item = function(t)
-        return { title = t.title, subtitle = t.artist .. " · " .. t.album, icon = "symbol:music.note",
+        return { title = t.title, subtitle = zwei.str.join(" · ", t.artist, t.album), icon = "symbol:music.note",
                  run = function() u.osa(TRACK, t.id) end }
       end },
   },

@@ -22,7 +22,7 @@ Zwei comes with these themes:
 | Glass and blur | `glass` (the default), `clear`, `tinted`, `frost`, `aqua`, `spotlight`, `mono`, `aurora` (violet clear glass), `popover` (a small menu at the pointer), `hud` (a dense dark blur), `zen` (text only, centered) |
 | Solid | `graphite`, `paper`, `ink`, `newsprint` (serif, inverted selection), `phosphor` (green terminal), `high_contrast` |
 | Editor palettes | `catppuccin_latte`, `catppuccin_frappe`, `catppuccin_macchiato`, `catppuccin_mocha`, `nord`, `dracula`, `solarized_light`, `solarized_dark`, `gruvbox_light`, `gruvbox_dark`, `tokyo_day`, `tokyo_night`, `rose_pine_dawn`, `rose_pine`, `one_light`, `one_dark`, `github_light`, `github_dark`, `everforest_light`, `everforest`, `kanagawa_lotus`, `kanagawa` |
-| Top edge | `island` (grows out of the notch), `wings` (beside the notch), `menubar` (in the menu bar) |
+| Top edge | `island` (grows out of the notch), `wings` (beside the notch), `menu_bar` (in the menu bar) |
 | Classic | `rofi` (a centered list), `dmenu` (a bar across the top of the screen) |
 
 Glass themes follow the macOS appearance unless they set a scheme. Editor palettes are solid, so their colors look as they do in the editor.
@@ -73,12 +73,12 @@ Three layouts use the menu bar and the notch. Each one reads the notch and the m
 | Layout | With a notch | Without a notch |
 | --- | --- | --- |
 | `menubar` | Covers the menu bar. The query is left of the notch; results run to the right and continue past the notch. ←/→ move, Return runs. | One strip across the menu bar |
-| `island` | Grows down out of the notch and retracts into it, leaving the menu bar beside it uncovered. Everything works here, previews included. | Hangs from the menu bar at the top centre |
-| `wings` | The query on the left of the notch, the top result or answer on the right. ↓ drops the list from under the notch. | One centred line |
+| `island` | Grows down out of the notch and retracts into it, leaving the menu bar beside it uncovered. Everything works here, previews included. | Hangs from the menu bar at the top center |
+| `wings` | The query on the left of the notch, the top result or answer on the right. ↓ drops the list from under the notch. | One centered line |
 
-These layouts turn the launcher black; toasts and the switcher keep the theme. Being black, on OLED and mini-LED displays they join the notch without a seam. Below the menu bar a thin edge keeps them visible on other displays. They keep the theme's font, accent and selection; colors that would not read on black use the system colors. Views that need room, such as forms and games, open as a normal panel in `menubar` and `wings`. With **Reduce Motion** on, they fade in and out instead of growing.
+These layouts turn the launcher black; toasts and the switcher keep the theme. On OLED and mini-LED displays the black joins the notch without a seam. Below the menu bar a thin edge keeps them visible on other displays. They keep the theme's font, accent and selection; colors that would not read on black use the system colors. Views that need room, such as forms and games, open as a normal panel in `menubar` and `wings`. With **Reduce Motion** on, they fade in and out instead of growing.
 
-They sit above the menu bar and above menu bar managers such as Ice and Bartender, and take the clicks in the strip while open. A manager set to show its items on hover can still open them under Zwei, because it watches the pointer rather than the windows; turn off Show on Hover in Ice (Settings ▸ General) or the hover trigger in Bartender. Zwei says this once when it finds one running.
+They sit above the menu bar and above menu bar managers such as Ice and Bartender, and take the clicks in the strip while open. A manager set to show its items on hover can still open them under Zwei, because it watches the pointer rather than the windows; turn off Show on Hover in Ice (Settings › General) or the hover trigger in Bartender. Zwei says this once when it finds one running.
 
 ## Results
 

@@ -21,10 +21,15 @@ function M.fresh()
   return M.current ~= nil and os.time() - (M.current.at or 0) < TTL
 end
 
+local failed = -math.huge
+
 local function fetch()
   local res = zwei.http.get(URL, { timeout = 6 })
   local j = res and res.ok and res:json()
-  if type(j) ~= "table" or type(j.rates) ~= "table" then return nil end
+  if type(j) ~= "table" or type(j.rates) ~= "table" then
+    failed = os.time()
+    return nil
+  end
   j.rates.EUR = 1
   return { at = os.time(), date = j.date, rates = j.rates }
 end
@@ -32,6 +37,8 @@ end
 ---Cached rates; waits for the network only when there are none at all, otherwise refreshes in the background.
 function M.get()
   if M.fresh() then return M.current end
+  -- After a failed fetch (offline), wait a minute before trying again instead of fetching per keystroke.
+  if os.time() - failed < 60 then return M.current end
   return adopt(zwei.store.cache("calc.rates", TTL, fetch, { stale = true }))
 end
 

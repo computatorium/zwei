@@ -41,7 +41,11 @@ enum Keys {
         guard Thread.isMainThread else { return }
         if !layoutLoaded {
             DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
-                                                                object: nil, queue: .main) { _ in loadLayout() }
+                                                                object: nil, queue: .main) { _ in
+                loadLayout()
+                Hotkeys.rebind()
+                Switcher.shared.reload(apply: false)
+            }
         }
         var map: [Int: String] = [:]
         if let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
@@ -119,7 +123,7 @@ enum Keys {
     }
 
     static func display(_ chord: String) -> String {
-        let (mods, key) = split(chord)
+        let (mods, key) = split(canon(chord))
         return (mods + [key]).map { glyphs[$0] ?? $0.uppercased() }.joined()
     }
 
@@ -157,6 +161,8 @@ enum Hotkeys {
     nonisolated(unsafe) static var suspended = false
     private struct Binding {
         let id: String
+        let chord: String
+        let exclusive: Bool
         let code: UInt32
         let mods: UInt32
         let ref: EventHotKeyRef
@@ -226,7 +232,7 @@ enum Hotkeys {
         guard RegisterEventHotKey(combo.code, combo.mods, hkID, GetApplicationEventTarget(), options, &ref) == noErr,
               let ref else { return false }
         unbind(id)
-        refs[next] = Binding(id: id, code: combo.code, mods: combo.mods, ref: ref)
+        refs[next] = Binding(id: id, chord: chord, exclusive: exclusive, code: combo.code, mods: combo.mods, ref: ref)
         next += 1
         return true
     }
@@ -235,6 +241,13 @@ enum Hotkeys {
         for (n, entry) in refs where entry.id == id {
             UnregisterEventHotKey(entry.ref)
             refs[n] = nil
+        }
+    }
+
+    /// Binds again the chords whose key moved with a keyboard layout switch.
+    static func rebind() {
+        for entry in refs.values where combination(entry.chord).map({ $0.code != entry.code }) ?? false {
+            _ = bind(entry.id, entry.chord, exclusive: entry.exclusive)
         }
     }
 

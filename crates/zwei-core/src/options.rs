@@ -608,8 +608,9 @@ impl Options {
         }
         let old = read_config(&path)?;
         let out = edit(&old)?;
+        let bak = path.with_extension("lua.bak");
         if !self.backed_up && !old.is_empty() {
-            self.backed_up = std::fs::copy(&path, path.with_extension("lua.bak")).is_ok();
+            self.backed_up = std::fs::copy(&path, bak).is_ok();
         }
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1473,7 +1474,7 @@ impl Block<'_> {
         let field = |indent: &str, inline: bool| {
             format!("{} = {}", lua_key(key), render(v, indent, unit, inline))
         };
-        if !multi {
+        if !multi && !self.commented(t, &(0..0)) {
             if t.entries.is_empty() {
                 let inner = format!("{outer}{unit}");
                 return vec![(

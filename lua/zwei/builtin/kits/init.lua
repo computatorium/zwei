@@ -25,7 +25,7 @@ end
 local function clip(pattern)
   return function()
     local c = zwei.clip.get() or ""
-    return c:find(pattern) and c or nil
+    return c:lower():find(pattern) and c or nil
   end
 end
 
@@ -71,7 +71,7 @@ return {
         return string.format("%s%d°%s, %s", w.place and (w.place .. ": ") or "", w.temp, w.unit, w.desc)
       end) },
 
-    C("zoom", "join", { icon = "symbol:video", title = "Join Zoom Meeting", defaults = { meeting = clip("zoom") } }),
+    C("zoom", "join", { icon = "symbol:video", title = "Join Zoom Meeting", defaults = { meeting = clip("zoom%.us/") } }),
     C("teams", "join", { title = "Join Teams Meeting", defaults = { url = clip("teams%.microsoft") } }),
     C("things", "add", { title = "New Things To-Do", ask = { "when" } }),
     C("things", "todos", { title = "Things Today", params = { list = "today" } }),

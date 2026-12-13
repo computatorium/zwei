@@ -392,7 +392,7 @@ private final class DesignerModel: ObservableObject {
             error = nil
             previewTimer?.invalidate()
             let app = reply.int("app")
-            previewTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
+            let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
                 guard let self else { timer.invalidate(); return }
                 let result = Core.dict("designer.result", ["app": app])
                 switch result.str("status") {
@@ -405,6 +405,8 @@ private final class DesignerModel: ObservableObject {
                 }
                 timer.invalidate()
             }
+            RunLoop.main.add(timer, forMode: .common)
+            previewTimer = timer
         } catch { self.error = error.localizedDescription }
     }
 }
@@ -620,8 +622,9 @@ private struct DesignerWorkspace: View {
                 ForEach(property.choices ?? [], id: \.self) { Text($0.capitalized).tag($0) }
             }
         case "number":
-            DesignerPropertyField(title: property.title, value: (read()?.number ?? 0).formatted(.number.grouping(.never))) { text in
-                guard let n = (try? Double(text, format: .number)) ?? Double(text), n.isFinite else { return false }
+            let style = FloatingPointFormatStyle<Double>.number.grouping(.never)
+            DesignerPropertyField(title: property.title, value: (read()?.number ?? 0).formatted(style)) { text in
+                guard let n = Double(text) ?? (try? Double(text, format: style)), n.isFinite else { return false }
                 write(.number(min(property.max ?? .infinity, max(property.min ?? -.infinity, n))))
                 return true
             }
@@ -666,8 +669,10 @@ private struct DesignerPropertyField: View {
             .onSubmit { finish() }
     }
 
+    /// Shows the stored value afterwards, so a clamped or rejected entry doesn't linger.
     private func finish() {
-        if text != value, !commit(text) { text = value }
+        if text != value { _ = commit(text) }
+        text = value
     }
 }
 

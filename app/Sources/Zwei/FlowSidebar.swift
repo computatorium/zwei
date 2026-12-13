@@ -226,8 +226,7 @@ struct FlowSidebar: View {
             Core.call("eval", ["code": "zwei.edit(\(Lua.literal(p)))"])
         }
         Button("Copy Path", systemImage: "doc.on.doc") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(p, forType: .string)
+            NSPasteboard.copy(p)
         }
         Divider()
         Button("Delete…", systemImage: "trash", role: .destructive) { list.editor?.deleteFlow(p) }
@@ -415,7 +414,6 @@ final class StageHost: NSHostingView<StagePlaceholder> {
 final class MiniMap: NSView {
     static let size = CGSize(width: 168, height: 104)
     weak var canvas: FlowCanvas?
-    var blocked = false
     private let glass = HoverGlass()
     private let plot = Plot()
 
@@ -451,7 +449,7 @@ final class MiniMap: NSView {
     func update() {
         guard let c = canvas else { return }
         let w = world
-        let hide = blocked || c.isHidden || c.graph.nodes.count < 2 || w.isNull || seen.contains(w)
+        let hide = c.isHidden || c.graph.nodes.count < 2 || w.isNull || seen.contains(w)
         if isHidden != hide { isHidden = hide }
         if !hide { plot.needsDisplay = true }
     }
@@ -469,7 +467,7 @@ final class MiniMap: NSView {
         canvas?.center(on: CGPoint(x: (p.x - t.1.x) / t.0, y: (p.y - t.1.y) / t.0))
     }
 
-    private final class Plot: NSView {
+    private final class Plot: DrawnView {
         weak var map: MiniMap?
         override var isFlipped: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

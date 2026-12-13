@@ -63,8 +63,8 @@ end
 
 local function load()
   if not loaded then
+    for _, name in ipairs(K.members("Browsers")) do K.meta(name) end
     loaded = true
-    K.meta()
   end
   return apps
 end
@@ -160,12 +160,10 @@ function M.tab(t)
   it.tab = t
   it.badge = t.incognito and "incognito" or (t.active and "active" or nil)
   it.run = function() M.focus(t) end
-  it.actions[#it.actions + 1] = { "Close Tab", key = "cmd+w", icon = "symbol:xmark", run = function()
-    zwei.go(function()
-      M.close(t)
-      M.closed = M.closed + 1
-      zwei.refresh()
-    end)
+  it.actions[#it.actions + 1] = { "Close Tab", key = "cmd+w", icon = "symbol:xmark", keep_open = true, run = function()
+    M.close(t)
+    M.closed = M.closed + 1
+    zwei.refresh()
   end }
   return it
 end
@@ -312,9 +310,9 @@ function M.chromium(o)
   s[#s + 1] = { "bookmarks", "Bookmarks", params = { PROFILE }, returns = "{title, url, folder}", ttl = 60,
     run = function(p)
       local raw = zwei.fs.read(folder(root(), p.profile) .. "/Bookmarks")
-      local out = {}
-      for _, r in pairs(raw and ((zwei.json.decode(raw) or {}).roots or {}) or {}) do
-        if type(r) == "table" then walk(r, "", out) end
+      local out, roots = {}, raw and (zwei.json.decode(raw) or {}).roots or {}
+      for _, k in ipairs { "bookmark_bar", "other", "synced" } do
+        if type(roots[k]) == "table" then walk(roots[k], "", out) end
       end
       return out
     end,

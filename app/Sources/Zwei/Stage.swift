@@ -645,7 +645,7 @@ final class FieldNode: NSTextField, Node, NSTextFieldDelegate {
 final class EditorNode: NSScrollView, Node, NSTextViewDelegate {
     let kind = "editor"
     weak var stage: StageView?
-    private let text = NSTextView()
+    private let text = NSTextView(usingTextLayoutManager: false)
 
     init() {
         super.init(frame: .zero)

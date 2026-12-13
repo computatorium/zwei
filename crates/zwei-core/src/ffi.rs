@@ -48,14 +48,17 @@ pub extern "C" fn zwei_init(host: Option<HostFn>) -> i32 {
         }
     }));
     catch_unwind(|| {
+        use crate::ipc::{self, ServeError};
+        // A second copy stops here, before it rotates the log or rescans apps.
+        let lock = match ipc::lock(&crate::paths::Paths::discover()) {
+            Ok(lock) => lock,
+            Err(ServeError::Running) => return 1,
+            Err(ServeError::Io(_)) => return 2,
+        };
         let core = Core::new(host);
-        match crate::ipc::serve(&core.st.paths, core.st.spawner.clone()) {
-            Ok(()) => {}
-            Err(crate::ipc::ServeError::Running) => return 1,
-            Err(crate::ipc::ServeError::Io(e)) => {
-                core.st.log("error", &format!("control socket: {e}"));
-                return 2;
-            }
+        if let Err(e) = ipc::serve(&core.st.paths, lock, core.st.spawner.clone()) {
+            core.st.log("error", &format!("control socket: {e}"));
+            return 2;
         }
         CORE.with(|c| *c.borrow_mut() = Some(core.clone()));
         core.boot();
@@ -110,7 +113,10 @@ pub unsafe extern "C" fn zwei_free(p: *mut c_char) {
 #[no_mangle]
 pub extern "C" fn zwei_pump() {
     if let Some(core) = core() {
-        let _ = catch_unwind(AssertUnwindSafe(|| core.pump()));
+        if catch_unwind(AssertUnwindSafe(|| core.pump())).is_err() {
+            // The jobs behind the failed one still need a turn.
+            core.st.spawner.wake();
+        }
     }
 }
 

@@ -67,6 +67,7 @@ local function restore()
 end
 
 local function timer(secs)
+  -- Stop the old countdown before the new one saves itself: both persist in the same store.
   if S.cd then S.cd:stop() end
   S.cd = nil
   replace { mode = "timer", cd = time.countdown { secs = secs, on_done = finish, persist = "countdown" } }

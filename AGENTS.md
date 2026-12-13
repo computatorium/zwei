@@ -17,11 +17,13 @@ Zwei is a keyboard launcher for macOS 26. A Rust engine embeds Lua 5.4. A Swift 
 | `crates/zwei-core/src/ipc.rs` | Unix socket `<data>/zwei.sock`, newline-delimited JSON `{method, args}` |
 | `crates/zwei-core/src/ffi.rs` | C ABI for the Swift app (main thread only) |
 | `crates/zwei-core/src/{state,index,apps,sqlite,writer,paths,…}.rs` | Engine state, file index, app list, read-only snapshots of other apps' databases, the ordered background writer (`writer::sync` before exit), path helpers |
-| `crates/zwei-core/tests/` | Integration tests on a scratch engine: `url_links` (links always ask), `games`, `cold_scope`, `workflow_input` |
+| `crates/zwei-core/tests/` | Integration tests on a scratch engine: `url_links` (links always ask), `flow_roundtrip`, `workflow_input`, `calc`, `games`, `library`, `cold_scope` |
+| `crates/zwei-core/examples/bench.rs` | Query latency benchmark |
 | `crates/zwei-core/build.rs` | Embeds `lua/**` (`FILES`) and `editors/**` (`EDITORS`) into the binary |
 | `crates/zwei-cli/src/main.rs` | The `zwei` CLI. It talks to the app over IPC, or boots a headless `Core` |
 | `crates/zwei-cli/src/install.rs` | Installing, updating and uninstalling the app |
 | `crates/zwei-cli/src/mcp.rs` | `zwei mcp` (stdio MCP server) and MCP registration for `zwei editor install` |
+| `crates/zwei-cli/tests/` | `cold_open`: `zwei show` with no app running opens the bundle the CLI lives in |
 | `app/Sources/Zwei/` | Swift UI: `Bridge.swift` (FFI), `HostOps.swift` (host calls from Lua), `Launcher`, `Settings`, `FlowEditor`, `Canvas`… |
 | `lua/zwei/` | Lua library: `init.lua` (the `zwei` table, lazy modules), `pkg.lua`, `launcher.lua`, `view.lua`, `ui.lua`, `flow.lua`, `task.lua`, `kit/` |
 | `lua/zwei/builtin/<name>/` | Builtin packages, each an `init.lua` returning a package spec |

@@ -2,7 +2,7 @@ local N <const> = _zwei_native
 
 local M = {}
 
-local function osa(s) return zwei.sh({ "osascript", "-e", s }, { timeout = 5 }) or "" end
+local function osa(s) return zwei.auto.osa(s, { timeout = 5 }) or "" end
 
 function M.volume(v)
   if v ~= nil then osa("set volume output volume " .. math.floor(math.max(0, math.min(100, v * 100)) + 0.5)) end
@@ -11,7 +11,7 @@ function M.volume(v)
 end
 
 function M.mute(on)
-  if on ~= nil then osa("set volume output muted " .. tostring(on)) end
+  if on ~= nil then osa("set volume output muted " .. (on and "true" or "false")) end
   return osa("output muted of (get volume settings)") == "true"
 end
 

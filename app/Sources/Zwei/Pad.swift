@@ -4,7 +4,7 @@ import AppKit
 final class PadNode: NSScrollView, Node, NSTextViewDelegate {
     let kind = "pad"
     weak var stage: StageView?
-    private let text = PadTextView()
+    private let text = PadTextView(usingTextLayoutManager: false)
     private var focused = false
     /// Changes go to Lua at most once per `gap`: each one evaluates the whole pad and saves it.
     private var pending: DispatchWorkItem?
@@ -113,8 +113,7 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
 
     fileprivate func copy(_ s: String, toast: String? = nil) {
         guard !s.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(s, forType: .string)
+        NSPasteboard.copy(s)
         Toast.show(toast ?? "Copied \(s)")
     }
 }
@@ -132,6 +131,7 @@ final class PadTextView: SpanTextView {
         if let tc = textContainer, tc.containerSize.width != w {
             tc.containerSize = NSSize(width: w, height: .greatestFiniteMagnitude)
         }
+        needsDisplay = true
     }
 
     /// Where each source line starts, in UTF-16 offsets.
@@ -197,7 +197,7 @@ final class PadTextView: SpanTextView {
         box.size.height += 1
         let chars = lm.characterRange(forGlyphRange: lm.glyphRange(forBoundingRect: box, in: tc), actualGlyphRange: nil)
         let first = max(0, (starts.lastIndex { $0 <= chars.location }) ?? 0)
-        for i in first..<min(answers.count, starts.count) {
+        for i in first..<max(first, min(answers.count, starts.count)) {
             if starts[i] > NSMaxRange(chars) { break }
             let a = answers[i], err = a.str("err")
             let shown = err.isEmpty ? a.str("text") : err

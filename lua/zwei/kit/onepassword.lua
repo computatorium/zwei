@@ -72,8 +72,8 @@ return {
         if p.vault then args[#args + 1] = "--vault=" .. p.vault end
         local ok, out = pcall(op, args)
         if not ok then
-          error("1Password CLI can't read your vaults. In 1Password, turn on Settings › Developer › "
-                .. "Integrate with 1Password CLI, then try again.", 0)
+          error("1Password CLI can't read your vaults (" .. zwei._task.plain(out) .. "). In 1Password, turn on "
+                .. "Settings › Developer › Integrate with 1Password CLI, then try again.", 0)
         end
         return zwei.json.decode(out) or {}
       end,

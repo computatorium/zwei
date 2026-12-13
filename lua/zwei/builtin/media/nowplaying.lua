@@ -2,24 +2,26 @@ local gfx, ui, media = zwei.gfx, zwei.ui, zwei.media
 local T, art, panel = {}, {}, nil
 
 local function playing() return T.title and T.title ~= "" end
-local function line() return T.artist ~= "" and (T.title .. " — " .. T.artist) or T.title end
+local function line() return (T.artist or "") ~= "" and (T.title .. " — " .. T.artist) or T.title end
 
 local function fetch()
-  if not T.id then return end
-  local key = zwei.str.join("|", T.id, T.title, T.artist, T.album)
+  if not playing() then return end
+  local key = zwei.str.join("|", T.app, T.title, T.artist, T.album)
   if art.key == key then return end
   if art.file then zwei.fs.rm(art.file) end
   art = { key = key }
-  local file = zwei.paths.data .. "/nowplaying-" .. zwei.str.slug(key):sub(1, 80) .. ".img"
+  local file = zwei.fs.tmp("zwei-nowplaying-" .. zwei.str.slug(key):sub(1, 80) .. ".img")
   if T.app == "Spotify" then
-    local url = zwei.sh { "osascript", "-e", 'tell application "Spotify" to artwork url of current track' }
-    if url and url:match("^https://") then zwei.sh { "curl", "-sL", "-m", "10", "--proto", "=https", "-o", file, (url:gsub("%s+$", "")) } end
+    local url = zwei.auto.tell("com.spotify.client", "artwork url of current track", { timeout = 4 })
+    if url and url:match("^https://") then zwei.http.download(url, file) end
   else
-    zwei.sh { "osascript", "-e", ([[tell application "Music" to set d to raw data of artwork 1 of current track
-set f to open for access POSIX file %s with write permission
+    zwei.auto.osa([[on run argv
+tell application id "com.apple.Music" to set d to raw data of artwork 1 of current track
+set f to open for access POSIX file (item 1 of argv) with write permission
 set eof f to 0
 write d to f
-close access f]]):format(zwei.str.applescript(file)) }
+close access f
+end run]], { args = { file }, timeout = 4 })
   end
   if zwei.fs.exists(file) then art.file = file end
 end
@@ -120,7 +122,7 @@ return {
         { "Next Track", icon = "symbol:forward.fill", run = media.next },
         { "Previous Track", icon = "symbol:backward.fill", run = media.prev },
         "-",
-        { "Open " .. T.app, run = function() zwei.app.open(T.id) end },
+        { "Open " .. T.app, run = function() zwei.app.open((media.player() or {}).id or T.app) end },
       }
     end,
   },

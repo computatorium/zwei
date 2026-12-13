@@ -14,7 +14,7 @@ A workflow is a chain of blocks: a trigger that starts it, then steps that pass 
 
 Changes to the graph and Lua code save automatically. When you edit a form, click **Save Design** to save it.
 
-To open the editor later, run **Workflows** (alias `wf`) or **Workflow Editor** from the launcher, or choose **Workflows** from the Zwei menu bar icon.
+To open the editor later, run **Workflow Editor**, or run **Workflows** (alias `wf`) and pick a workflow. You can also choose **Workflows** from the Zwei menu bar icon.
 
 ## The editor
 
@@ -28,7 +28,7 @@ In Graph, use the toolbox to find blocks and the inspector to edit the selected 
 
 - Double-click a block in the toolbox, or drag it onto the canvas.
 - Type in **Search Blocks**, use ↑ and ↓, then press Return.
-- Pick a category beside the blocks, or choose **List** in **Toolbox Options**. Right-click a block to add it to **Favorites**. Favorites also appear in the canvas’s **Add Step** menu.
+- Pick a category beside the blocks, or choose **List** in **View Options**. Right-click a block to add it to **Favorites**. Favorites also appear in the canvas's **Add Step** menu.
 - Double-click empty canvas, or press Space or Return, to search for a block.
 - Drag from a block's output and drop on empty canvas to add a block that's already connected.
 
@@ -40,7 +40,7 @@ For a workflow named **Say Hello**, set the **Command** title to `Say Hello`, co
 
 Open the launcher, type `Say Hello Ada`, select **Say Hello**, and press Return. The toast reads **Hello from Ada**. To enter text separately, select the command, press →, type `Ada`, then press Return. Escape cancels. Pressing Return on the command title alone runs it with empty input.
 
-For a shorter invocation, set the Command block’s **Alias** to `hi` and type `hi Ada`. Aliases in Settings → Search can also target the command.
+For a shorter invocation, set the Command block's **Alias** to `hi` and type `hi Ada`. Aliases in Settings › Search can also target the command.
 
 The Lua view shows the same connection:
 
@@ -178,7 +178,7 @@ return f
 - Any other code, such as a helper function, is kept as it is. Editing in the graph rewrites only the lines it changes, so your comments and formatting stay. Settings computed in Lua, such as `flow.new(opts)`, are left alone; change them in Lua.
 - Zwei keeps block positions in a `--[[ zwei:layout … ]]` comment at the end. Leave it alone.
 
-`zwei flow fmt <file>` rewrites a file in the canonical form the editor writes; `zwei flow check <file>` executes the file’s top-level Lua to check its blocks and connections. Check only files you trust. It exits with an error if it finds a problem.
+`zwei flow fmt <file>` rewrites a file in the canonical form the editor writes; `zwei flow check <file>` executes the file's top-level Lua to check its blocks and connections. Check only files you trust. It exits with an error if it finds a problem.
 
 For custom blocks, see [Lua Guide](lua.md#workflows-in-lua).
 

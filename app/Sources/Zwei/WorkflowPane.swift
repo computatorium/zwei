@@ -1,7 +1,7 @@
 import AppKit
 
 final class WorkflowPane: NSObject, NSWindowDelegate {
-    enum Position: String, CaseIterable {
+    enum Position: String {
         case left, right, floating, hidden
 
         var symbol: String {

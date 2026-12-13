@@ -90,7 +90,6 @@ function probes.os(v)
 end
 
 function probes.host() return not zwei.headless, "Only available in the Zwei app" end
-function probes.net() return true end
 
 function probes.pkg(v)
   return require("zwei.pkg").enabled(v), "Needs the " .. v .. " package"
@@ -104,7 +103,7 @@ end
 function probes.shortcut(v)
   if not shortcuts or os.time() - shortcuts_at >= 60 then
     shortcuts, shortcuts_at = {}, os.time()
-    for name in N.proc_run_sync({ "shortcuts", "list" }, {}).stdout:gmatch("[^\n]+") do shortcuts[name] = true end
+    for _, name in ipairs(zwei.auto.shortcuts()) do shortcuts[name] = true end
   end
   if shortcuts[v] then return true end
   return false, "Needs a Shortcut named “" .. v .. "”", { "Open Shortcuts", function()

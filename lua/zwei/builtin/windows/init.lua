@@ -33,7 +33,7 @@ for _, l in ipairs(LAYOUTS) do
                                 zwei.hide()
                                 go()
                               end }
-  hotkeys[#hotkeys + 1] = { l[2]:gsub("-", "_"), l[4], title = l[1], group = "Layout Hotkeys", run = go }
+  hotkeys[#hotkeys + 1] = { (l[2]:gsub("%-", "_")), l[4], title = l[1], group = "Layout Hotkeys", run = go }
 end
 
 -- Browser windows drill into their tabs. Tab reads are shared for a few seconds and never awaited for long.

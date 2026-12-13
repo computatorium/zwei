@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 
 private let flowKind = NSPasteboard.PasteboardType("net.computatorium.zwei.flow-kind")
-private let legacyFlowKind = NSPasteboard.PasteboardType("dev.zwei.kind")
 
 final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     static var shared: FlowEditor?
@@ -19,7 +18,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var mainItem = NSSplitViewItem()
     private var codeItem = NSSplitViewItem()
     private let workspace = NSView()
-    private let backdrop = Backdrop(frame: .zero, stabilizesGlass: true)
+    private let backdrop = Backdrop(frame: .zero)
     private var designing = false
     private lazy var designer = WorkflowDesigner(
         source: { [weak self] in self?.code.string ?? "" },
@@ -414,6 +413,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard !writing, path != nil else { return }
         if parseWork == nil {
             undo.append((graph, committed))
+            if undo.count > 200 { undo.removeFirst() }
             redo.removeAll()
         }
         code.highlight()
@@ -865,6 +865,8 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
                 self.load(first.str("path"))
             } else {
                 self.graph = Graph()
+                self.undo.removeAll()
+                self.redo.removeAll()
                 self.canvas.reload()
                 self.code.setSource("")
                 self.window.subtitle = ""
@@ -945,10 +947,6 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     private static func export(_ data: Data, from source: URL, to destination: URL) throws {
         if !sameFile(source, destination) { try data.write(to: destination, options: .atomic) }
-    }
-
-    static func export(from source: URL, to destination: URL) throws {
-        try export(Data(contentsOf: source), from: source, to: destination)
     }
 
     /// Opens the Lua tab at the first line of `raw`.
@@ -1083,7 +1081,6 @@ final class StageArea: NSView {
         }
         let m = NSRect(x: bounds.width - MiniMap.size.width - pad, y: pad, width: MiniMap.size.width, height: MiniMap.size.height)
         map.frame = m
-        map.blocked = false
         map.update()
     }
 }
@@ -1118,7 +1115,7 @@ enum FlowPrefs {
     }
 }
 
-final class FlowCanvas: NSView {
+final class FlowCanvas: DrawnView {
     weak var editor: FlowEditor?
     var selected: Selection = .none { didSet { if selected != oldValue { refresh() } } }
     /// Every selected node, in selection order; the last is the one the inspector shows.
@@ -1160,7 +1157,7 @@ final class FlowCanvas: NSView {
         wantsLayer = true
         ports.canvas = self
         addSubview(ports)
-        registerForDraggedTypes([flowKind, legacyFlowKind])
+        registerForDraggedTypes([flowKind])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Workflow canvas")
@@ -1504,9 +1501,9 @@ final class FlowCanvas: NSView {
         link?.add(to: .main, forMode: .common)
     }
 
-    @objc private func step() {
+    @objc private func step(_ l: CADisplayLink) {
         var busy = !pulses.isEmpty
-        let dt: CGFloat = 1 / 60
+        let dt = CGFloat(min(1 / 30, max(1 / 240, l.targetTimestamp - l.timestamp)))
         if let tw = tween {
             let t = min(1, CGFloat((CACurrentMediaTime() - tw.t0) / 0.3))
             let e = 1 - pow(1 - t, 3)
@@ -2076,21 +2073,11 @@ final class FlowCanvas: NSView {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard let kind = sender.draggingPasteboard.string(forType: flowKind) ?? sender.draggingPasteboard.string(forType: legacyFlowKind) else { return false }
+        guard let kind = sender.draggingPasteboard.string(forType: flowKind), kind.hasPrefix("block:"),
+              let entry = editor?.entries.first(where: { $0.toolboxID == String(kind.dropFirst(6)) }),
+              entry.disabled.isEmpty else { return false }
         let w = toWorld(convert(sender.draggingLocation, from: nil))
-        let at = CGPoint(x: w.x - Self.size.width / 2, y: w.y - Self.size.height / 2)
-        if kind.hasPrefix("block:") {
-            guard let entry = editor?.entries.first(where: { $0.toolboxID == String(kind.dropFirst(6)) }),
-                  entry.disabled.isEmpty else { return false }
-            editor?.add(entry, at: at)
-        } else if kind.hasPrefix("entry:") {
-            guard let i = Int(kind.dropFirst(6)), let entry = editor?.entries[safe: i],
-                  entry.disabled.isEmpty else { return false }
-            editor?.add(entry, at: at)
-        } else {
-            guard editor?.kinds[kind]?.disabled.isEmpty == true else { return false }
-            editor?.addNode(kind: kind, at: at)
-        }
+        editor?.add(entry, at: CGPoint(x: w.x - Self.size.width / 2, y: w.y - Self.size.height / 2))
         return true
     }
 }
@@ -2107,7 +2094,7 @@ extension FlowCanvas: NSMenuItemValidation {
     }
 }
 
-final class PortLayer: NSView {
+final class PortLayer: DrawnView {
     weak var canvas: FlowCanvas?
 
     override var isFlipped: Bool { true }
@@ -2181,19 +2168,25 @@ final class NodeView: NSView {
         body.frame = bounds
     }
 
+    private var flashes = 0
+
+    /// Errors and running nodes keep their ring; other states fade after a moment unless a newer one replaced them.
     func flash(state: String, value: String) {
         body.state = state
         toolTip = value.isEmpty ? nil : value
         body.needsDisplay = true
-        guard state != "error" else { return }
+        flashes += 1
+        guard state != "error", state != "run" else { return }
+        let n = flashes
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-            self?.body.state = ""
-            self?.body.needsDisplay = true
+            guard let self, self.flashes == n else { return }
+            self.body.state = ""
+            self.body.needsDisplay = true
         }
     }
 }
 
-final class NodeBody: NSView {
+final class NodeBody: DrawnView {
     var node = FNode(id: "", kind: "", args: [], comment: "", pos: .zero)
     var kind: Kind? {
         didSet {
@@ -2350,13 +2343,12 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
     private let content = NSView()
     private let search = NSSearchField()
-    private let options = NSButton(image: NSImage(systemSymbolName: "line.3.horizontal.decrease",
-                                                       accessibilityDescription: "View Options")!,
+    private let options = NSButton(image: UI.symbol("line.3.horizontal.decrease", "View Options") ?? NSImage(),
                                    target: nil, action: nil)
     private let table = ToolboxTable()
     private let scroll = NSScrollView()
     private let empty = NSTextField(labelWithString: "")
-    private let trash = NSImageView(image: NSImage(systemSymbolName: "trash", accessibilityDescription: "Remove")!)
+    private let trash = NSImageView(image: UI.symbol("trash", "Remove") ?? NSImage())
     private enum Row {
         case group(String)
         case sub(String, String, Int, String)
@@ -2579,8 +2571,7 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
                 if let live = self.entries.first(where: { $0.toolboxID == entry.toolboxID }) { self.place(live) }
             case 1: self.toggleFavorite(entry)
             case 2:
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(entry.title, forType: .string)
+                NSPasteboard.copy(entry.title)
             default: break
             }
         }

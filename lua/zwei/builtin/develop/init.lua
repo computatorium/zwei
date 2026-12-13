@@ -47,10 +47,9 @@ local function open(name, dir, project)
   local why = editor_reason(t)
   if why then zwei.toast(why, { kind = "warn" }) return false end
   if t.lua and (project or dir == zwei.paths.config or dir:find(zwei.paths.plugins .. "/", 1, true) == 1) then
-    local b = zwei.sys.cli()
-    if b then
-      local r = zwei.proc.run { b, "editor", "setup", dir }
-      if not r.ok then zwei.toast(zwei.str.trim(r.stderr), { kind = "warn" }) end
+    if zwei.sys.cli() then
+      local _, err = zwei.sys.zwei { "editor", "setup", dir }
+      if err then zwei.toast(err, { kind = "warn" }) end
     end
   end
   if t.term then return zwei.term(nil, { dir = dir, app = t.kit }) end
@@ -162,10 +161,9 @@ local function package_sources()
 end
 
 local function source()
-  local b = zwei.sys.cli()
-  if not b then error(NEEDS_ZWEI, 0) end
-  local r = zwei.proc.run { b, "editor", "source", zwei.paths.data .. "/source" }
-  if not r.ok then error(zwei.str.trim(r.stderr), 0) end
+  if not zwei.sys.cli() then error(NEEDS_ZWEI, 0) end
+  local _, err = zwei.sys.zwei { "editor", "source", zwei.paths.data .. "/source" }
+  if err then error(err, 0) end
 end
 
 local function builtins()
@@ -178,7 +176,7 @@ local function builtins()
         item.action = "View in Zwei"
         item.run = function()
           source()
-          require("zwei.builtin.develop.source")(dir)
+          open_source(dir)
         end
       end
       out[#out + 1] = item
@@ -228,7 +226,11 @@ M.spec = {
     { "Open Package Folder", icon = "symbol:shippingbox", keywords = { "develop", "plugin" },
       view = function() return { title = "Package Folders", placeholder = "Search packages", items = packages } end },
     { "Open Package in Zwei", icon = "symbol:doc.text", keywords = { "develop", "plugin", "edit", "source" }, needs = "host",
-      view = function() return { title = "Open Package in Zwei", placeholder = "Search installed packages", items = package_sources } end },
+      view = function()
+        return { title = "Open Package in Zwei", placeholder = "Search installed packages", items = package_sources,
+                 empty = { icon = "symbol:shippingbox", title = "No Installed Packages",
+                           subtitle = "Install a package or create one with New Package…" } }
+      end },
     { "View Builtin Source", icon = "symbol:chevron.left.forwardslash.chevron.right", keywords = { "develop", "example" },
       view = function() return { title = "Builtin Source", placeholder = "Search builtin packages", items = builtins } end },
     { "Browse Package Examples", icon = examples.icon, keywords = { "develop", "plugin templates", "scaffold" }, run = examples.browse },

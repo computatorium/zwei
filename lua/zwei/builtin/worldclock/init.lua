@@ -3,13 +3,15 @@ local ICON <const> = "symbol:globe"
 local VIEW <const> = "worldclock.world_clock"
 
 local B = {}
+local countries
 
 local function opt() return zwei.opt.worldclock end
 
 local function offset(z)
   if z.offset == 0 then return "Same time" end
   local h = math.abs(z.offset) / 3600
-  local s = (z.offset > 0 and "+" or "−") .. (h % 1 == 0 and math.floor(h) or string.format("%.1f", h)) .. "h"
+  local m = math.floor(h % 1 * 60 + 0.5)
+  local s = (z.offset > 0 and "+" or "−") .. (m == 0 and math.floor(h) .. "h" or string.format("%dh %02dm", math.floor(h), m))
   if z.day ~= 0 then s = s .. (z.day > 0 and " · Tomorrow" or " · Yesterday") end
   return s
 end
@@ -32,7 +34,8 @@ local function save(list)
 end
 
 local function add(id)
-  if zwei.option.toggle("worldclock.zones", id, true) then zwei.toast("Added " .. Z.city(id), { icon = ICON }) end
+  local had = zwei.tbl.index(opt().zones, id)
+  if zwei.option.toggle("worldclock.zones", id, true) and not had then zwei.toast("Added " .. Z.city(id), { icon = ICON }) end
   zwei.refresh()
 end
 
@@ -77,8 +80,11 @@ local function query(text)
   for i, z in ipairs(now(ids)) do out[#out + 1] = saved(z, i) end
   if text == "" then return out end
   out = zwei.str.rank(text, out)
-  local country = {}
-  for _, z in ipairs(Z.all()) do country[z.id] = z.country end
+  if not countries then
+    countries = {}
+    for _, z in ipairs(Z.all()) do countries[z.id] = z.country end
+  end
+  local country = countries
   local hits = Z.find(text, true)
   if #hits == 0 then
     for _, it in ipairs(zwei.str.rank(text, Z.all(), "city", 12)) do hits[#hits + 1] = it.id end

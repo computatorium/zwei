@@ -280,7 +280,7 @@ function M.ring(spec)
 end
 
 function M.key(chord)
-  return M.text { zwei.key.display and zwei.key.display(chord) or chord, style = "mono", color = "dim" }
+  return M.text { zwei.key.display(chord), style = "mono", color = "dim" }
 end
 
 function M.build(root)

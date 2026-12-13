@@ -7,9 +7,7 @@ local players <const> = {
   { id = "com.apple.Music", name = "Music" },
 }
 
-local function tell(p, body)
-  return zwei.sh({ "osascript", "-e", "tell application " .. zwei.str.applescript(p.name) .. " to " .. body }, { timeout = 4 })
-end
+local function tell(p, body) return zwei.auto.tell(p.id, body, { timeout = 4 }) end
 
 function M.player()
   local want = zwei.opt.media and zwei.opt.media.player or "auto"

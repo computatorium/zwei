@@ -2,13 +2,12 @@
   "name": "zwei-lua",
   "displayName": "Zwei",
   "description": "Write Zwei packages and workflows with completions, reload on save and inline eval.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "zwei",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages", "Snippets"],
-  "extensionDependencies": ["sumneko.lua"],
   "main": "./extension.js",
-  "activationEvents": ["onLanguage:lua", "onStartupFinished"],
+  "activationEvents": ["onStartupFinished"],
   "contributes": {
     "commands": [
       { "command": "zwei.reload", "title": "Zwei: Reload Config" },

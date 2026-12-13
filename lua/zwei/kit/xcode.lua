@@ -3,6 +3,11 @@ local E = require("zwei.kit.editor")
 
 local ID <const> = "com.apple.dt.Xcode"
 
+local function boot(udid, state)
+  if state ~= "Booted" then u.sh { "xcrun", "simctl", "boot", udid } end
+  u.sh { "open", "-a", "Simulator" }
+end
+
 local spec = E.simple({ name = "xcode", title = "Xcode", id = ID, summary = "Open projects, files at a line, simulators" },
   function(path) u.open(ID, path) end,
   function(path, line) u.sh { "xed", "-l", tostring(line), path } end, nil, {
@@ -18,10 +23,7 @@ local spec = E.simple({ name = "xcode", title = "Xcode", id = ID, summary = "Ope
         return tail
       end },
     { "boot", "Boot Simulator", params = { { "udid", "string", "Device" } },
-      run = function(p)
-        u.sh { "xcrun", "simctl", "boot", p.udid }
-        u.sh { "open", "-a", "Simulator" }
-      end },
+      run = function(p) boot(p.udid) end },
   })
 
 spec.sources = {
@@ -35,15 +37,12 @@ spec.sources = {
           out[#out + 1] = { name = d.name, udid = d.udid, state = d.state, runtime = rt:gsub("%-", " ", 1):gsub("%-", ".") }
         end
       end
-      table.sort(out, function(a, b) return a.name < b.name end)
+      table.sort(out, function(a, b) return a.name < b.name or (a.name == b.name and a.runtime < b.runtime) end)
       return out
     end,
     item = function(d)
       return { title = d.name, subtitle = d.runtime, badge = d.state == "Booted" and "booted" or nil,
-               icon = "symbol:iphone", run = function()
-                 u.sh { "xcrun", "simctl", "boot", d.udid }
-                 u.sh { "open", "-a", "Simulator" }
-               end }
+               icon = "symbol:iphone", run = function() boot(d.udid, d.state) end }
     end },
 }
 

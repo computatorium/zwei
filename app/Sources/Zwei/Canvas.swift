@@ -86,9 +86,9 @@ struct DisplayList {
         return p
     }
 
-    private static func font(_ size: CGFloat, _ w: UInt8, _ d: UInt8) -> NSFont {
+    private static func font(_ size: CGFloat, _ w: UInt8, _ d: UInt8, _ theme: Theme) -> NSFont {
         let weight: NSFont.Weight = [.regular, .medium, .semibold, .bold, .light, .heavy][min(Int(w), 5)]
-        let base = d != 0 ? NSFont.systemFont(ofSize: size, weight: weight) : Theme.current.font(size, weight)
+        let base = d != 0 ? NSFont.systemFont(ofSize: size, weight: weight) : theme.font(size, weight)
         let design: NSFontDescriptor.SystemDesign = d == 1 ? .monospaced : d == 2 ? .rounded : d == 3 ? .serif : .default
         guard d != 0, let desc = base.fontDescriptor.withDesign(design) else { return base }
         return NSFont(descriptor: desc, size: size) ?? base
@@ -200,7 +200,7 @@ struct DisplayList {
             case 9:
                 let size = f()
                 let (w, d) = (u8(), u8())
-                font = Self.font(size, w, d)
+                font = Self.font(size, w, d, theme)
             case 10: ctx.setLineWidth(f())
             case 11:
                 ctx.saveGState()
@@ -293,7 +293,7 @@ struct DisplayList {
     }
 
     nonisolated(unsafe) private static var symbols: [String: NSImage] = [:]
-    nonisolated(unsafe) private static var files = NSCache<NSString, NSImage>()
+    private static let files = NSCache<NSString, NSImage>()
     nonisolated(unsafe) private static var missing: [String: CFTimeInterval] = [:]
 
     static func symbol(_ name: String, _ size: CGFloat, _ w: UInt8, _ color: NSColor) -> NSImage? {
@@ -319,7 +319,10 @@ struct DisplayList {
         if let hit = files.object(forKey: src as NSString) { return hit }
         let now = CACurrentMediaTime()
         if let at = missing[src], now - at < 2 { return nil }
-        guard let img = NSImage(contentsOfFile: (src as NSString).expandingTildeInPath) else {
+        let path = (src as NSString).expandingTildeInPath
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        guard attrs?[.type] as? FileAttributeType == .typeRegular, (attrs?[.size] as? Int ?? 0) <= 64 << 20,
+              let img = NSImage(contentsOfFile: path) else {
             if missing.count > 200 { missing.removeAll() }
             missing[src] = now
             return nil
@@ -328,12 +331,12 @@ struct DisplayList {
         return img
     }
 
-    static func render(_ target: String, size: CGSize, dt: Double, in ctx: CGContext) -> (glass: [Glass], more: Bool) {
+    static func render(_ target: String, size: CGSize, dt: Double, theme: Theme, in ctx: CGContext) -> (glass: [Glass], more: Bool) {
         var len = 0
         var more = false
         guard let p = zwei_draw(target, size.width, size.height, dt, &len, &more), len > 0 else { return ([], more) }
         var list = DisplayList(UnsafeRawPointer(p), len)
-        return (list.draw(in: ctx, theme: Theme.current), more)
+        return (list.draw(in: ctx, theme: theme), more)
     }
 }
 
@@ -357,7 +360,7 @@ final class GlassPlates: NSView {
 
     func place(_ glass: [DisplayList.Glass]) {
         guard let host = container.contentView else { return }
-        let t = Theme.current
+        let t = Theme.of(window)
         let solid = t.material == "solid"
         let want = solid ? 0 : glass.count
         while panes.count > want { panes.removeLast().removeFromSuperview() }
@@ -436,6 +439,11 @@ final class CanvasView: NSView {
         if bounds.size != drawn { needsDisplay = true }
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         bitmap = nil
@@ -485,7 +493,7 @@ final class CanvasView: NSView {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            result = DisplayList.render(target, size: size, dt: dt, in: ctx)
+            result = DisplayList.render(target, size: size, dt: dt, theme: Theme.of(window), in: ctx)
         }
         NSGraphicsContext.restoreGraphicsState()
         ctx.restoreGState()

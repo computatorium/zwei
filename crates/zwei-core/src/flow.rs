@@ -52,7 +52,8 @@ fn long_end(b: &[u8], from: usize, level: usize) -> usize {
 pub(crate) fn lex(src: &str) -> Vec<Tok> {
     let b = src.as_bytes();
     let mut out = Vec::new();
-    let mut i = 0;
+    // A byte order mark is whitespace; offsets stay those of `src`.
+    let mut i = if src.starts_with('\u{feff}') { 3 } else { 0 };
     let mut fresh = true;
     while i < b.len() {
         let c = b[i];
@@ -333,15 +334,14 @@ fn literal(src: &str, toks: &[Tok]) -> Option<JV> {
 }
 
 pub(crate) fn comment_lines(src: &str) -> Vec<std::ops::Range<usize>> {
-    let body = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let bom = src.len() - body.len();
-    lex(body)
+    let bom = if src.starts_with('\u{feff}') { 3 } else { 0 };
+    lex(src)
         .into_iter()
         .filter(|t| t.kind == Tk::Comment && t.line_start)
         .map(|t| {
-            let start = body[..t.start].rfind('\n').map_or(0, |i| i + 1);
-            let end = t.end + usize::from(body.as_bytes().get(t.end) == Some(&b'\n'));
-            bom + start..bom + end
+            let start = src[..t.start].rfind('\n').map_or(bom, |i| i + 1);
+            let end = t.end + usize::from(src.as_bytes().get(t.end) == Some(&b'\n'));
+            start..end
         })
         .collect()
 }
@@ -1250,6 +1250,23 @@ pub fn formatted(g: &JV) -> Result<String, String> {
         );
     }
     Ok(out)
+}
+
+/// `formatted` for a file's source, refusing when the rewrite would lose one of its comments.
+pub fn format(src: &str) -> Result<String, String> {
+    let out = formatted(&parse(src))?;
+    let lost = lex(src)
+        .into_iter()
+        .filter(|t| t.kind == Tk::Comment)
+        .map(|t| src[t.start..t.end].trim_end())
+        .find(|c| !c.contains("zwei:layout") && !c.contains("zwei:designer") && !out.contains(c));
+    match lost {
+        Some(c) => Err(format!(
+            "Formatting would drop the comment `{}`. Move it or remove it, then format again.",
+            c.lines().next().unwrap_or(c)
+        )),
+        None => Ok(out),
+    }
 }
 
 /// Node and wire counts, and the file's problem if any; `fmt` names the formatter in the hint.

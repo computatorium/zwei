@@ -54,11 +54,11 @@ return {
           actions = {
             { "Copy DNS Name", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(h.dns) end },
             { "SSH", key = "cmd+t", icon = "symbol:terminal", run = function()
-              zwei.go(function() u.term("ssh " .. zwei.str.shell(h.dns)) end)
+              u.term("ssh " .. zwei.str.shell(h.dns))
             end },
             { h.exit and "Stop Using Exit Node" or "Use as Exit Node", icon = "symbol:arrow.up.forward.circle",
               disabled = not h.exitable and not h.exit and "Not an exit node", run = function()
-                zwei.go(function() ts { "set", "--exit-node=" .. (h.exit and "" or h.ip) } zwei.refresh() end)
+                ts { "set", "--exit-node=" .. (h.exit and "" or h.ip) } zwei.refresh()
               end },
           },
         }

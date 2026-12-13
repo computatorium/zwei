@@ -84,16 +84,22 @@ enum LargeType {
         p.restyle()
         let label = NSTextField(wrappingLabelWithString: "")
         label.attributedStringValue = attr
-        label.isSelectable = true
         let holder = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
-        label.frame = NSRect(x: 40, y: 32, width: w - 80, height: h - 64)
+        label.frame = NSRect(x: 38, y: 32, width: w - 76, height: h - 64)
         holder.addSubview(label)
         p.setFrame(NSRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h).integral, display: false)
         p.show(holder)
         let fresh = !p.isVisible
         if fresh { p.alphaValue = Motion.on ? 0 : 1 }
         p.makeKeyAndOrderFront(nil)
-        if fresh { Motion.present(p, p.surface?.layer, anchor: CGPoint(x: w / 2, y: h / 2)) } else { Fader.cancel(p); p.alphaValue = 1; p.ignoresMouseEvents = false }
+        if fresh {
+            Motion.present(p, p.surface?.layer, anchor: CGPoint(x: w / 2, y: h / 2))
+        } else {
+            Fader.cancel(p)
+            p.surface?.layer?.removeAnimation(forKey: "dismiss")
+            p.alphaValue = 1
+            p.ignoresMouseEvents = false
+        }
         NSApp.activate()
         shown += 1
         if t.largeSecs > 0 {
@@ -102,7 +108,7 @@ enum LargeType {
         }
         monitor.map(NSEvent.removeMonitor)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { e in
-            if e.type == .keyDown && e.modifierFlags.contains(.command) && Keys.chord(e) == "cmd+c" { return e }
+            if e.type == .keyDown && Keys.chord(e) == "cmd+c" { NSPasteboard.copy(attr.string) }
             hide()
             return nil
         }

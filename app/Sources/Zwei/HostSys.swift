@@ -99,7 +99,7 @@ enum Events {
                 let d: [String: Any] = ["online": p.status == .satisfied, "wifi": p.usesInterfaceType(.wifi), "wired": p.usesInterfaceType(.wiredEthernet),
                                         "expensive": p.isExpensive, "constrained": p.isConstrained,
                                         "interfaces": p.availableInterfaces.map(\.name)]
-                let sig = JSON.string(d) ?? ""
+                let sig = JSON.string(d, sorted: true) ?? ""
                 guard sig != last else { return }
                 last = sig
                 DispatchQueue.main.async { Host.emit("net.change", d) }

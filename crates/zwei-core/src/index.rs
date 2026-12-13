@@ -66,7 +66,8 @@ pub struct Options {
 #[derive(Default)]
 pub struct Index {
     tree: RwLock<Arc<Tree>>,
-    recent: Mutex<indexmap_lite::Recent>,
+    /// Shared with searches, which take a cheap snapshot; writers copy on write.
+    recent: Mutex<Arc<recents::Recent>>,
     scanning: AtomicBool,
     count: AtomicUsize,
     built: Mutex<Option<SystemTime>>,
@@ -339,7 +340,7 @@ impl Scope {
     }
 }
 
-mod indexmap_lite {
+mod recents {
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -684,7 +685,9 @@ impl Index {
     pub fn configure(self: &Arc<Self>, opts: Options) {
         {
             let mut cur = self.opts.lock().unwrap();
-            if cur.as_ref() == Some(&opts) && self.count.load(Ordering::Relaxed) > 0 {
+            if cur.as_ref() == Some(&opts)
+                && (self.count.load(Ordering::Relaxed) > 0 || self.scanning.load(Ordering::Acquire))
+            {
                 return;
             }
             if cur.as_ref().is_some_and(|old| old != &opts) {
@@ -705,7 +708,7 @@ impl Index {
     fn clear_recent(&self, version: u64) {
         let mut recent = self.recent.lock().unwrap();
         if recent.version == version {
-            recent.clear();
+            Arc::make_mut(&mut recent).clear();
         }
     }
 
@@ -802,7 +805,8 @@ impl Index {
             return false;
         };
         let rules = Rules::new(opts);
-        let mut r = self.recent.lock().unwrap();
+        let mut guard = self.recent.lock().unwrap();
+        let r = Arc::make_mut(&mut guard);
         let already_overflowed = r.evicted_deletion;
         let mut any = false;
         for p in paths {
@@ -829,7 +833,7 @@ impl Index {
             r.put(path, exists);
         }
         let rebuild = r.evicted_deletion && !already_overflowed;
-        drop(r);
+        drop(guard);
         drop(current);
         if rebuild {
             self.rebuild();
@@ -1352,7 +1356,8 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         assert!(!index.touch(&[deep.to_string_lossy().into_owned()]));
         {
-            let mut recent = index.recent.lock().unwrap();
+            let mut guard = index.recent.lock().unwrap();
+            let recent = Arc::make_mut(&mut guard);
             for n in 0..5001 {
                 recent.put(a.join(format!("unrelated-{n}")), true);
             }

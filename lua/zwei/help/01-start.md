@@ -79,7 +79,7 @@ Press **⌘1** to **⌘9** to run the first nine results directly.
 
 Some results open a list of their own, such as Clipboard History or Packages. Type to filter it, and press Escape to go back.
 
-Every shortcut in this table is a setting under **Keys** in Settings, so you can change it. The footer and menus show your shortcut.
+The navigation, actions, home, settings and close keys are settings under **Keys** in Settings. Tab, Page Up, Page Down, Escape and Delete are fixed. The footer and menus show your shortcut.
 
 ## Use aliases
 

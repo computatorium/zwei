@@ -195,16 +195,22 @@ local function bind(s, e, ...)
     if v == nil then v = d.default end
     if v == nil and not d.optional then error(owner .. ": missing " .. d.name, 0) end
     if v ~= nil then p[d.name] = coerce(d, v, owner) end
+    if p[d.name] == nil and not d.optional then error(owner .. ": missing " .. d.name, 0) end
   end
   return p
 end
 
 local function invoke(s, e, p)
   if task.current() then return e.run(p) end
-  local t = task.go(e.run, p)
-  if not t:done() then return t end
-  if t.err then error(t.err, 0) end
-  return table.unpack(t.result, 1, t.result.n)
+  local sync, res = true, nil
+  local t = task.go(function()
+    local r = table.pack(pcall(e.run, p))
+    if sync then res = r elseif not r[1] then error(r[2], 0) end
+  end)
+  sync = false
+  if not res then return t end
+  if not res[1] then error(res[2], 0) end
+  return table.unpack(res, 2, res.n)
 end
 
 local Kit = {}
@@ -279,7 +285,8 @@ function M.available(name)
 end
 
 local function plain(v)
-  if type(v) ~= "table" then return type(v) ~= "function" and v or nil end
+  if type(v) == "function" then return nil end
+  if type(v) ~= "table" then return v end
   local out = {}
   for k, x in pairs(v) do out[k] = plain(x) end
   return out
@@ -296,6 +303,17 @@ local function meta(s)
       name = e.name, title = e.title, kind = e.kind, summary = e.summary, returns = e.returns,
       needs = plain(e.needs), params = plain(e.params), list = e.kind == "source",
     }
+  end
+  return out
+end
+
+---Names of the kits in a group ("Browsers", "Editors"…), loading only those.
+function M.members(group)
+  local out = {}
+  for _, name in ipairs(order) do
+    if BUILTIN[name] == group or (not BUILTIN[name] and specs[name] and specs[name].group == group) then
+      out[#out + 1] = name
+    end
   end
   return out
 end
@@ -342,7 +360,7 @@ local function item(s, e, row)
 end
 
 local function failure(s, err)
-  local msg = tostring(err):gsub("^[^\n]-:%d+: ", ""):match("^[^\n]*")
+  local msg = task.plain(err):match("^[^\n]*")
   return { { title = msg, subtitle = s.title, icon = "symbol:exclamationmark.triangle", disabled = msg } }
 end
 
@@ -354,7 +372,10 @@ function M.items(name, src, params)
   end)
   if not ok then return failure(s, rows) end
   local out = {}
-  for i, row in ipairs(type(rows) == "table" and rows or {}) do out[i] = item(s, e, row) end
+  for _, row in ipairs(type(rows) == "table" and rows or {}) do
+    local good, it = pcall(item, s, e, row)
+    if good then out[#out + 1] = it end
+  end
   return out
 end
 
@@ -401,7 +422,7 @@ local function ask(s, e, p, o)
         if v == "" and d.optional then v = false end
       end
       if v == nil then return nil end
-      if v ~= false then p[d.name] = v end
+      if v ~= false or d.type == "bool" then p[d.name] = v end
     end
   end
   return p
@@ -477,7 +498,10 @@ end
 
 local function perform(s, e, given, o)
   local p = {}
-  for k, v in pairs(given or {}) do p[k] = type(v) == "function" and v() or v end
+  for k, v in pairs(given or {}) do
+    if type(v) == "function" then v = v() end
+    p[k] = v
+  end
   local q = e.kind == "source" and searchable(e)
   if q and p.query == nil then o = zwei.tbl.merge(zwei.tbl.copy(o), { skip = { query = true } }) end
   if not ask(s, e, p, o) then return end
@@ -499,7 +523,7 @@ function M.command(name, action, o)
     run = function(_, args)
       local given = zwei.tbl.merge(zwei.tbl.copy(o.params or {}), args or {})
       local ok, err = pcall(perform, s, e, given, o)
-      if not ok then zwei.toast(tostring(err):gsub("^[^\n]-:%d+: ", ""), { kind = "error", icon = s.icon }) end
+      if not ok then zwei.toast((task.plain(err)), { kind = "error", icon = s.icon }) end
     end,
   }
 end
@@ -521,7 +545,7 @@ local function actions_view(s, filter)
           run = function()
             if filter and not filter(s.name, s.group, BUILTIN[s.name]) then return false end
             local ok2, err = pcall(perform, s, e, {}, {})
-            if not ok2 then zwei.toast(tostring(err):gsub("^[^\n]-:%d+: ", ""), { kind = "error", icon = s.icon }) end
+            if not ok2 then zwei.toast((task.plain(err)), { kind = "error", icon = s.icon }) end
           end,
         }
       end
@@ -670,6 +694,18 @@ function kit.get(name) end
 ---Every kit with its availability on this Mac, grouped.
 ---@return zwei.KitInfo[]
 function kit.list() end
+---Names of the kits in a group ("Browsers", "Editors", "Terminals"…), loading only those.
+---@return string[]
+function kit.members(group) end
+---The kit for the user's editor or terminal: the setting, else the first installed one.
+---nil and the chosen app when it has no kit; nil, nil and a reason when there is none.
+---@param kind "editor"|"terminal"
+---@return string?, string?, string?
+function kit.choose(kind, want) end
+---Run a command (argv is quoted) in the user's terminal, or open a window at `o.dir`; see `zwei.term`.
+function kit.term(cmd, o) end
+---Open a file in the user's editor, at `line` when it can; see `zwei.edit`.
+function kit.edit(path, line) end
 ---Available kits, or whether one kit is available.
 ---@overload fun(name: string): boolean, string?
 ---@return zwei.KitInfo[]
@@ -846,7 +882,7 @@ local function role_kit(role, v)
   local low = v:lower()
   local a = zwei.app.find(v)
   for _, name in ipairs(order) do
-    local s = spec(name)
+    local s = (BUILTIN[name] == nil or BUILTIN[name] == role.group) and spec(name)
     if s and s.group == role.group and (name == low or s.title:lower() == low or (a and zwei.tbl.index(s.ids, a.id))) then
       return name
     end
@@ -869,7 +905,7 @@ function M.choose(kind, want)
     if ok then return name end
     return nil, nil, why
   end
-  if v ~= "" and v ~= "auto" and v ~= "background" and zwei.app.find(v) then return nil, v end
+  if type(v) == "string" and v ~= "" and v ~= "auto" and v ~= "background" and zwei.app.find(v) then return nil, v end
   for _, n in ipairs(role.auto) do
     if zwei.has("kit:" .. n) then return n end
   end
@@ -910,7 +946,7 @@ function M.edit(path, line)
     return zwei.app.open(s.ids[1], { files = { path } })
   end
   if app then return zwei.open(path, { with = app }) end
-  _zwei_native.host("edit", { path = path, line = line })
+  N.host("edit", { path = path, line = line })
 end
 
 function util.term(cmd, dir, app) return M.term(cmd, { dir = dir, app = app }) end

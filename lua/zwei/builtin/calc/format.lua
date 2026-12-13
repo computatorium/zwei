@@ -17,6 +17,7 @@ end
 
 ---Copyable text: no grouping, "." decimal, e-notation past 1e15 and below 1e-6.
 function M.plain(x, o)
+  if not finite(x) then return tostring(x) end
   local sig, places = o.sig or 15, o.places or 10
   local a = math.abs(x)
   if a ~= 0 and (a >= 1e15 or a < 1e-6) and not o.fixed then
@@ -169,7 +170,7 @@ end
 ---Display record for an evaluation: { title, plain, short, value, unit?, subtitle?, kind }.
 function M.result(r, o)
   local q = r.q
-  if not finite(q.n) then return nil end
+  if not finite(q.n) or (r.mixed and not finite(r.v)) then return nil end
   local src = r.src and M.quantity(r.src, o).title
   if r.radix == "sci" then
     local s = M.scientific(q.n, o)

@@ -33,7 +33,11 @@ local function why(r, err, expr, o)
     if err.dim then return err.title end
     if err.rates then return "No exchange rates yet" end
   end
-  if r then return expr:find("/", 1, true) and "Division by zero" or "Not a finite number" end
+  if r then
+    local n = r.q and r.q.n
+    if n and n == n and math.abs(n) ~= math.huge then return "Can't show this result that way" end
+    return expr:find("/", 1, true) and "Division by zero" or "Not a finite number"
+  end
   local _, unknown, ops = P.tokens(expr, o)
   if #unknown == 1 and ops > 0 then return "Unknown name " .. unknown[1] end
 end
@@ -77,11 +81,15 @@ function M.eval(text, o)
         L.kind = "comment"
       else
         local ok, r, err = pcall(P.run, expr, po)
-        if not ok then r, err = nil, nil end
+        if not ok then
+          zwei.log.warn("calc pad: " .. tostring(r))
+          r, err = nil, nil
+        end
         if r and r.def then
           L.kind = "def"
         elseif r and r.q then
-          local rec = F.result(r, o)
+          local fine, rec = pcall(F.result, r, o)
+          if not fine then rec = nil end
           if rec then
             L.kind, L.text, L.plain = "result", rec.title, rec.plain
             res[n], last = r.q, r.q

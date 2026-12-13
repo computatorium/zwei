@@ -21,6 +21,7 @@ return {
         if fav[f.name] then out[#out + 1] = item(f) else rest[#rest + 1] = item(f) end
       end
       if #out == 1 then out[1] = { header = "Workflows" } for _, r in ipairs(rest) do out[#out + 1] = r end rest = {} end
+      if #list == 0 then out[#out + 1] = { "No workflows yet", disabled = true } end
       if #rest > 0 then out[#out + 1] = { "All Workflows", items = rest } end
       local live = {}
       for _, s in ipairs(zwei.bar.list()) do

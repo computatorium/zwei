@@ -1562,7 +1562,7 @@ final class Switcher: NSObject, ObservableObject {
         view.empty = drill?.tabs != true ? "No windows" : tabsLoading.contains(drill?.pid ?? 0) ? "Loading tabs…" : "No tabs"
         let size = view.measure()
         let y = min(area.maxY - size.height, area.midY - size.height / 2 + min(area.height * 0.06, 60))
-        let frame = NSRect(x: area.midX - size.width / 2, y: y, width: size.width, height: size.height).integral
+        let frame = NSRect(x: (area.midX - size.width / 2).rounded(), y: y.rounded(), width: size.width, height: size.height)
         view.frame = NSRect(origin: .zero, size: size)
         if p.frame != frame { p.setFrame(frame, display: false) }
         _ = view.select(index)
@@ -1581,7 +1581,7 @@ final class Switcher: NSObject, ObservableObject {
         p.acceptsMouseMovedEvents = true
         p.animationBehavior = .none
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        let b = Backdrop(frame: .zero, stabilizesGlass: true)
+        let b = Backdrop(frame: .zero)
         b.autoresizingMask = [.width, .height]
         b.content.addSubview(view)
         backdrop = b
@@ -2278,7 +2278,7 @@ private final class SwitchAXItem: NSAccessibilityElement {
     override func accessibilityPerformPress() -> Bool { pick?() ?? false }
 }
 
-final class SwitcherView: NSView {
+final class SwitcherView: DrawnView {
     var items: [SwitchItem] = []
     private var selected = 0
     var onPick: ((Int) -> Void)?
@@ -2312,7 +2312,7 @@ final class SwitcherView: NSView {
     /// Gap around the body: the launcher's list inset for rows, a grid gutter for tiles.
     private var pad: CGFloat { kind == "list" ? Theme.current.listInset : UI.Space.m }
     private static let crumbHeight: CGFloat = 36
-    private var head: CGFloat { searching ? HeaderMetrics(Theme.current).height : crumb.isEmpty ? 0 : Self.crumbHeight }
+    private var head: CGFloat { searching ? Theme.current.headerHeight : crumb.isEmpty ? 0 : Self.crumbHeight }
     private var foot: CGFloat { hint == nil ? 0 : Theme.current.footerHeight }
     private var bodyRect: NSRect { NSRect(x: 0, y: head, width: bounds.width, height: bounds.height - head - foot) }
     private var rowH: CGFloat { Theme.current.rowHeight }
@@ -2520,7 +2520,7 @@ final class SwitcherView: NSView {
         let w = query.isEmpty ? 0 : ceil((query as NSString).size(withAttributes: [.font: m.query]).width)
         t.accent.setFill()
         snap(NSRect(x: min(tr.maxX - 2, tr.minX + w + 1), y: tr.minY + 2, width: 2, height: lh - 4)).fill()
-        UI.hairline(NSRect(x: 0, y: head - 1, width: bounds.width, height: 0), in: self)
+        UI.hairline(NSRect(x: 0, y: head - px, width: bounds.width, height: 0), in: self)
     }
 
     /// The level's path in a capsule, as the launcher shows a view's crumb; clicking it goes back.

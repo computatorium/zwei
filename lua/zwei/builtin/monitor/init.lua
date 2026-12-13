@@ -12,7 +12,13 @@ local function push(list, v)
   if #list > LEN then table.remove(list, 1) end
 end
 
+local last = -math.huge
+
+-- One history step per interval, however often the item redraws.
 local function sample()
+  local t = zwei.time.now()
+  if t - last < zwei.opt.monitor.interval * 0.8 then return end
+  last = t
   now = zwei.bar.stats()
   seq = seq + 1
   for k, list in pairs(H) do push(list, now[k]) end
@@ -80,16 +86,13 @@ local function chart(list, color, top, label)
 end
 
 local function kill(p, force)
-  local r = zwei.proc.run(force and { "kill", "-9", tostring(p.pid) } or { "kill", tostring(p.pid) })
-  if not r.ok then zwei.fail("Can't quit " .. p.name .. ". It may belong to macOS.") end
+  local ok, why = zwei.proc.kill(p.pid, force)
+  if not ok then zwei.fail("Can't quit " .. p.name .. ". " .. why .. ".") end
 end
 
 local function top()
-  local list = zwei.proc.list()
-  table.sort(list, function(a, b) return a.cpu > b.cpu end)
   local out = {}
-  for i = 1, math.min(8, #list) do
-    local p = list[i]
+  for i, p in ipairs(zwei.proc.top(8)) do
     out[i] = { p.name, detail = string.format("%.1f%% · %s", p.cpu, zwei.str.bytes(p.mem)), items = {
       { "Quit", icon = "symbol:xmark.circle", run = function() kill(p) end },
       { "Force Quit", icon = "symbol:bolt.circle", run = function() kill(p, true) end },
@@ -108,7 +111,7 @@ return {
     battery.option, focus.option,
   },
   bar = { {
-    id = "monitor", order = 20, default = false, draw = draw,
+    id = "monitor", name = "System Monitor", order = 20, default = false, draw = draw,
     every = function() return opt().interval end,
     state = function()
       sample()

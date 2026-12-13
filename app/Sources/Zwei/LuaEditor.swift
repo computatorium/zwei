@@ -62,7 +62,7 @@ enum LuaHighlight {
             }
             if c == 34 || c == 39 {
                 i += 1
-                var run = i
+                var run = s
                 while i < n, u[i] != c, u[i] != 10 {
                     if u[i] == 92 {
                         put(run, i, .string)
@@ -82,8 +82,7 @@ enum LuaHighlight {
                     } else { i += 1 }
                 }
                 if i < n, u[i] == c { i += 1 }
-                put(run == s + 1 ? s : run, i, .string)
-                if run != s + 1 { put(s, s + 1, .string) }
+                put(run, i, .string)
                 prevSym = 0; prevWord = ""
                 continue
             }
@@ -374,7 +373,7 @@ final class CodeView: LuaSemanticTextView {
     private static let pairs: [UInt16: UInt16] = [40: 41, 91: 93, 123: 125, 34: 34, 39: 39]
 
     private func char(_ i: Int) -> UInt16 {
-        let s = string as NSString
+        guard let s = textStorage?.mutableString else { return 0 }
         return i >= 0 && i < s.length ? s.character(at: i) : 0
     }
 
@@ -733,7 +732,7 @@ final class CodeView: LuaSemanticTextView {
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         let p = convert(event.locationInWindow, from: nil)
-        guard let lm = layoutManager, let tc = textContainer else { return }
+        guard let lm = layoutManager, let tc = textContainer, lm.numberOfGlyphs > 0 else { return }
         let local = NSPoint(x: p.x - textContainerOrigin.x, y: p.y - textContainerOrigin.y)
         var fraction: CGFloat = 0
         let g = lm.glyphIndex(for: local, in: tc, fractionOfDistanceThroughGlyph: &fraction)
@@ -851,7 +850,7 @@ final class LuaGutter: NSRulerView {
     }
 
     private func line(at event: NSEvent) -> Int? {
-        guard let code, let lm = code.layoutManager, let tc = code.textContainer else { return nil }
+        guard let code, let lm = code.layoutManager, let tc = code.textContainer, lm.numberOfGlyphs > 0 else { return nil }
         let p = code.convert(convert(event.locationInWindow, from: nil), from: self)
         let g = lm.glyphIndex(for: NSPoint(x: 0, y: p.y - code.textContainerOrigin.y), in: tc)
         return code.line(of: lm.characterIndexForGlyph(at: g))
@@ -1021,7 +1020,7 @@ final class CompletionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
         updateDoc()
         if before != doc.stringValue.isEmpty, let parent = panel.parent {
             let top = panel.frame.maxY
-            show(items, below: NSRect(x: panel.frame.minX + 22, y: top + 6 - 0, width: 0, height: 0), parent: parent, font: font)
+            show(items, below: NSRect(x: panel.frame.minX + 22, y: top + 6, width: 0, height: 0), parent: parent, font: font)
         }
     }
 
