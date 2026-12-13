@@ -7,6 +7,6 @@ return {
   actions = {
     { "open", "Open Stocks", run = function() u.open(ID) end },
     { "show", "Show Symbol", params = { { "symbol", "string", hint = "AAPL" } },
-      run = function(p) u.open(ID, "stocks://?symbol=" .. u.enc(p.symbol:upper())) end },
+      run = function(p) u.open(ID, "stocks://?symbol=" .. zwei.url.encode(p.symbol:upper())) end },
   },
 }

@@ -97,8 +97,11 @@ enum Markdown {
             guard line.hasPrefix("!["), let a = line.range(of: "]("), line.hasSuffix(")") else { return false }
             let src = String(line[a.upperBound..<line.index(before: line.endIndex)]).split(separator: " ").first.map(String.init) ?? ""
             guard !src.hasPrefix("http"), let base else { return false }
-            let url = src.hasPrefix("/") ? URL(fileURLWithPath: src) : base.appendingPathComponent(src)
-            guard let img = NSImage(contentsOf: url) else { return false }
+            // Only regular files beside the document, so a preview can't be pointed at devices or far-off paths.
+            let url = base.appendingPathComponent(src).standardizedFileURL
+            let size = (try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])).flatMap { $0.isRegularFile == true ? $0.fileSize : nil }
+            guard url.path.hasPrefix(base.standardizedFileURL.path + "/"), let size, size < 32 << 20,
+                  let img = NSImage(contentsOf: url) else { return false }
             let w = min(img.size.width, 320), h = img.size.height * w / max(img.size.width, 1)
             let att = NSTextAttachment()
             att.image = img

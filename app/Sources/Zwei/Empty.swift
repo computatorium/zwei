@@ -57,7 +57,7 @@ final class EmptyState: NSView {
     }
 
     func tint(text: NSColor, dim: NSColor) {
-        let t = Theme.current
+        let t = Theme.of(window)
         title.font = t.font(17, .semibold)
         sub.font = t.font(13)
         button.bezelStyle = t.material == "solid" ? .push : .glass

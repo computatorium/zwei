@@ -32,12 +32,7 @@ local function escape(text)
   return (text:gsub([=[[\"*?]]=], function(c) return "\\" .. c end))
 end
 
-local function mdfind(argv, limit)
-  return zwei._task.suspend(function(done)
-    local id = N.proc_run(argv, { timeout = 3, max_nul_records = limit }, done)
-    return function() N.proc_kill(id) end
-  end)
-end
+local function mdfind(argv, limit) return zwei.proc.run(argv, { timeout = 3, max_nul_records = limit }) end
 
 local function cold(text, limit, version)
   text = zwei.str.trim(text)
@@ -53,7 +48,7 @@ local function cold(text, limit, version)
   elseif folder then
     local relative = Scan.absolute("/" .. folder)
     if not relative then return {} end
-    if relative ~= "/" then scope = N.text_transform("lower", relative) .. "/" end
+    if relative ~= "/" then scope = zwei.str.case(relative, "lower") .. "/" end
   end
   local o = opts()
   if #o.roots == 0 then return {} end
@@ -147,7 +142,7 @@ end
 local function spotlight(text, roots, limit)
   local argv = { "/usr/bin/mdfind", "-0" }
   for _, root in ipairs(roots) do
-    local dir = N.expand(root)
+    local dir = path.expand(root)
     if dir:sub(1, 1) == "/" then argv[#argv + 1], argv[#argv + 2] = "-onlyin", dir end
   end
   if #argv == 2 then return { stdout = "" } end
@@ -156,16 +151,13 @@ local function spotlight(text, roots, limit)
 end
 
 local function search_contents()
-  local active
   zwei.push {
-    title = "File Contents", icon = "symbol:doc.text.magnifyingglass", placeholder = "Search Spotlight file contents",
+    title = "File Contents", debounce = 0.22, icon = "symbol:doc.text.magnifyingglass", placeholder = "Search Spotlight file contents",
     empty = { icon = "doc.text.magnifyingglass", title = "No Files to Show", subtitle = "Enter at least three characters." },
     query = function(text)
-      text = text:match("^%s*(.-)%s*$")
+      text = zwei.str.trim(text)
       local roots = opts().roots
       if #text < 3 or #roots == 0 or text:find("%c") then return {} end
-      active = zwei._task.current()
-      zwei.wait(0.22)
       local out, seen = {}, {}
       local res = spotlight(text, roots, zwei.opt.files.limit)
       for p in res.stdout:gmatch("[^%z]+") do
@@ -180,7 +172,6 @@ local function search_contents()
       end
       return out
     end,
-    close = function() if active then active:cancel() end end,
   }
   return false
 end
@@ -194,10 +185,10 @@ local function browse(text)
   local folder = dir == "/" and "/" or dir:gsub("/$", "")
   local entries = B.list(folder, zwei.opt.files.hidden or partial:sub(1, 1) == ".", partial, 120)
   local ctx = { dir = folder, text = partial,
-                into = function(p) zwei.query(B.short(p) .. "/") return false end,
+                into = function(p) zwei.query(path.short(p) .. "/") return false end,
                 up = function()
                   local up = B.parent(folder)
-                  zwei.query(up == "/" and "/" or (B.short(up) .. "/"))
+                  zwei.query(up == "/" and "/" or (path.short(up) .. "/"))
                   return false
                 end }
   local out = {}
@@ -235,7 +226,7 @@ return {
     { "preview.highlight", true, title = "Syntax Highlighting", group = "Previews" },
     { "preview.archives", true, title = "Archive Contents", group = "Previews" },
     { "preview.font", "", type = "font", title = "Code Font", group = "Previews" },
-    { "terminal", "Terminal", type = "app", group = "Actions" },
+    { "terminal", "Terminal", type = "app", group = "Actions", hidden = true },
   },
   sources = {
     { name = "files", title = "Files", icon = "symbol:doc", prefix = "'", root = true, min_query = 1, query = search, frecency = false },
@@ -249,7 +240,7 @@ return {
     { "Rebuild File Index", icon = "symbol:arrow.triangle.2.circlepath", keywords = { "files" },
       state = function()
         local s = N.index_status()
-        return s.scanning and "Indexing…" or (s.entries .. " files")
+        return s.scanning and "Indexing…" or zwei.str.plural(s.entries, "file")
       end,
       run = function()
         if configured then N.index_rebuild() else configure() end
@@ -258,32 +249,33 @@ return {
     { "Browse Folders", icon = "symbol:folder", keywords = { "recent folders", "locations", "finder", "favorites" },
       run = function() return B.locations_view() end },
     { "File Buffer", icon = "symbol:tray.full", keywords = { "files", "selection" }, when = function() return #F.buffer() > 0 end,
-      state = function() return #F.buffer() .. " files" end, run = function() return B.buffer() end },
+      state = function() return zwei.str.plural(#F.buffer(), "file") end, run = function() return B.buffer() end },
     { "Undo Move to Trash", icon = "symbol:arrow.uturn.backward", keywords = { "put back", "restore", "files" },
       when = F.can_untrash, run = function()
         local n, err = F.untrash()
-        local result = n > 0 and ("Put back " .. n .. " item" .. (n == 1 and "" or "s")) or nil
+        local result = n > 0 and ("Put back " .. zwei.str.plural(n, "item")) or nil
         zwei.toast(err and (result and (result .. ". " .. err) or err) or result or "Nothing to put back")
       end },
   },
   actions = {
     { "Reveal in Finder", accepts = { "files" }, icon = "symbol:folder", run = function(p) zwei.open(p.files[1], { reveal = true }) end },
-    { "Copy Paths", accepts = { "files" }, icon = "symbol:doc.on.doc", run = function(p) zwei.clip.set(table.concat(p.files, "\n")) end },
-    { "Move to Trash", accepts = { "files" }, icon = "symbol:trash", run = F.guarded(function(p)
+    { "Copy Paths", accepts = { "files" }, icon = "symbol:doc.on.doc",
+      run = function(p) zwei.clip.copy(table.concat(p.files, "\n"), { toast = zwei.str.plural(#p.files, "path") }) end },
+    { "Move to Trash", accepts = { "files" }, icon = "symbol:trash", run = function(p)
       local n = F.trash(p.files)
-      zwei.toast("Moved " .. n .. " item" .. (n == 1 and "" or "s") .. " to Trash")
-    end) },
-    { "Compress", accepts = { "files" }, icon = "symbol:doc.zipper", run = F.guarded(function(p)
+      zwei.toast("Moved " .. zwei.str.plural(n, "item") .. " to Trash")
+    end },
+    { "Compress", accepts = { "files" }, icon = "symbol:doc.zipper", run = function(p)
       local out = F.compress(p.files, "zip")
       if out then zwei.toast("Created " .. path.base(out), { icon = "file:" .. out }) end
-    end) },
+    end },
     { "Extract", accepts = { "files" }, icon = "symbol:arrow.up.bin",
-      when = function(p) return F.types(p.files[1], false).archive end, run = F.guarded(function(p)
+      when = function(p) return F.types(p.files[1], false).archive end, run = function(p)
         for _, f in ipairs(p.files) do
           local dest = F.extract(f)
           if dest then zwei.toast("Extracted " .. path.base(dest), { icon = "file:" .. dest }) end
         end
-      end) },
+      end },
     { "Combine into PDF", accepts = { "files" }, icon = "symbol:doc.on.doc", needs = "host",
       when = function(p)
         if #p.files < 2 then return false end
@@ -292,11 +284,11 @@ return {
           if not (t.pdf or t.image) then return false end
         end
         return true
-      end, run = F.guarded(function(p)
+      end, run = function(p)
         local r, err = F.native("files.pdf", { op = "combine", paths = p.files })
         if not r then error(err, 0) end
         zwei.toast("Created " .. path.base(r.path), { icon = "file:" .. r.path })
-      end) },
+      end },
   },
   setup = function()
     B.setup()

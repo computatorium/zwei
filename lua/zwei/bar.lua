@@ -239,6 +239,18 @@ end
 
 function M.get(id) return items[id] end
 
+---Redraw bar item `id`; nothing when it isn't there.
+function M.update(id)
+  local it = items[id]
+  if it then it:update() end
+end
+
+function M._refresh(pkg)
+  for _, it in pairs(items) do
+    if it.pkg == pkg then it:update() end
+  end
+end
+
 function M.list()
   local out = {}
   for id, it in pairs(items) do
@@ -335,7 +347,7 @@ local function touch(it)
 end
 
 local function run(it, fn, ...)
-  local t = task.go(fn, ...)
+  local t = task.act(fn, ...)
   if t:done() then touch(it) else t.waiters[#t.waiters + 1] = function() touch(it) end end
   return t
 end

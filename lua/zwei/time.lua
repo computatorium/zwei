@@ -1,41 +1,70 @@
 local N <const> = _zwei_native
 
 local M = {}
-local UNITS <const> = { s = 1, m = 60, h = 3600, d = 86400, w = 604800 }
+local UNITS <const> = { s = 1, sec = 1, secs = 1, second = 1, seconds = 1, m = 60, min = 60, mins = 60, minute = 60,
+                        minutes = 60, h = 3600, hr = 3600, hrs = 3600, hour = 3600, hours = 3600, d = 86400, day = 86400,
+                        days = 86400, w = 604800, wk = 604800, week = 604800, weeks = 604800 }
 
 M.now = N.now
 function M.unix() return os.time() end
 
-function M.parse(v)
+local function decimal(s)
+  if s:match("^%d+%.?%d*$") or s:match("^%.%d+$") then return tonumber(s) end
+end
+
+local function seconds(v)
   if type(v) == "number" then return v end
   if type(v) ~= "string" then return nil end
-  local plain = tonumber(v)
+  v = v:lower():match("^%s*(.-)%s*$")
+  local h, m, sec = v:match("^(%d+):(%d%d):(%d%d)$")
+  if h then return tonumber(m) < 60 and tonumber(sec) < 60 and h * 3600 + m * 60 + sec or nil end
+  m, sec = v:match("^(%d+):(%d%d)$")
+  if m then return tonumber(sec) < 60 and m * 60 + sec or nil end
+  local plain = decimal(v)
   if plain then return plain end
-  local mm, ss = v:match("^(%d+):(%d%d)$")
-  if mm then return mm * 60 + ss end
   local total, any = 0, false
-  for n, u in v:gmatch("([%d.]+)%s*(%a)") do
-    local mult = UNITS[u:lower()]
-    if not mult then return nil end
-    total, any = total + tonumber(n) * mult, true
+  while v ~= "" do
+    local num, unit, rest = v:match("^([%d.]+)%s*(%a+)[,%s]*(.*)$")
+    local n, mult = num and decimal(num), UNITS[unit or ""]
+    if not n or not mult then return nil end
+    total, any, v = total + n * mult, true, rest
   end
   return any and total or nil
 end
 
-function M.fmt(secs, style)
-  secs = math.max(0, math.floor(secs + 0.5))
+---Seconds from a number, `90`, `1:30`, `1:02:03`, `5m`, `1h 30m`, `2 hours`; nil and why when unreadable
+---or outside `min`/`max`.
+function M.parse(v, o)
+  local secs = seconds(v)
+  if not secs then return nil, "Use a duration like 5m, 1h 30m or 1:30" end
+  if o and o.min and secs < o.min then return nil, "Duration must be at least " .. M.fmt(o.min) end
+  if o and o.max and secs > o.max then return nil, "Duration must be at most " .. M.fmt(o.max) end
+  return secs
+end
+
+---`clock` 1:05 / 1:02:03 · `short` 1h5m · `hm` 1:05 above an hour, else 5m or 30s · `long` 1 hr 5 min (default
+---from an hour up). `sign = true` puts `+` before negative (overtime) values.
+function M.fmt(secs, style, o)
+  local over = secs < 0
+  secs = math.floor(math.abs(secs) + 0.5)
+  local sign = over and (o and o.sign and "+" or "-") or ""
   local h, m, s = secs // 3600, secs % 3600 // 60, secs % 60
   if style == "clock" or style == nil and secs < 3600 then
-    return h > 0 and string.format("%d:%02d:%02d", h, m, s) or string.format("%d:%02d", m, s)
+    return sign .. (h > 0 and string.format("%d:%02d:%02d", h, m, s) or string.format("%d:%02d", m, s))
+  end
+  if style == "hm" then
+    if h > 0 then return sign .. string.format("%d:%02d", h, m) end
+    if secs >= 60 then return sign .. math.ceil(secs / 60) .. "m" end
+    return sign .. s .. "s"
   end
   if style == "short" then
-    if h > 0 then return m > 0 and string.format("%dh%dm", h, m) or h .. "h" end
-    if m > 0 then return s > 0 and string.format("%dm%ds", m, s) or m .. "m" end
-    return s .. "s"
+    if h > 0 then return sign .. (m > 0 and string.format("%dh%dm", h, m) or h .. "h") end
+    if m > 0 then return sign .. (s > 0 and string.format("%dm%ds", m, s) or m .. "m") end
+    return sign .. s .. "s"
   end
-  if h > 0 then return m > 0 and string.format("%d hr %d min", h, m) or h .. " hr" end
-  if m > 0 then return m .. " min" end
-  return s .. " sec"
+  if h > 0 then return sign .. (m > 0 and string.format("%d hr %d min", h, m) or h .. " hr") end
+  if m > 0 then return sign .. m .. " min" end
+  return sign .. s .. " sec"
 end
 
 local WEEK <const> = { sun = 1, mon = 2, tue = 3, wed = 4, thu = 5, fri = 6, sat = 7 }
@@ -85,12 +114,12 @@ function M.date(v, hour)
   if s == "yesterday" then return at(shift(-1)) end
   local rel = s:match("^in%s+(.+)$") or s:match("^%+%s*(.+)$")
   if rel then
-    local secs = M.parse((rel:gsub("%s*(%a)%a*", "%1"):gsub("%s+", "")))
+    local secs = seconds(rel)
     if secs then return now + secs end
   end
   local back = s:match("^(.-)%s+ago$") or s:match("^%-%s*(.+)$")
   if back then
-    local secs = M.parse((back:gsub("%s*(%a)%a*", "%1"):gsub("%s+", "")))
+    local secs = seconds(back)
     if secs then return now - secs end
   end
   local y, mo, d, rest = s:match("^(%d%d%d%d)%-(%d%d?)%-(%d%d?)[t%s]?(.*)$")
@@ -115,8 +144,10 @@ function M.date(v, hour)
     end
     return days(y, mo, d) * 86400 + (h or 0) * 3600 + (m or 0) * 60 + (sec or 0) - delta
   end
-  local mname, day, year, tail = s:match("^(%a%a%a)%a*%.?%s+(%d%d?)%a*,?%s*(%d?%d?%d?%d?)%s*(.*)$")
-  if not mname then day, mname, year, tail = s:match("^(%d%d?)%a*%s+(%a%a%a)%a*,?%s*(%d?%d?%d?%d?)%s*(.*)$") end
+  local mname, day, tail = s:match("^(%a%a%a)%a*%.?%s+(%d%d?)%a*,?%s*(.*)$")
+  if not mname then day, mname, tail = s:match("^(%d%d?)%a*%s+(%a%a%a)%a*,?%s*(.*)$") end
+  local year = tail and tail:match("^(%d%d%d%d)%f[%D]")
+  if year then tail = tail:sub(5):match("^%s*(.*)$") end
   if mname and MONTH[mname] then
     local h, m, sec = clock(tail)
     return at({ year = tonumber(year) or today.year, month = MONTH[mname], day = tonumber(day) }, h, m, sec)
@@ -134,7 +165,7 @@ function M.date(v, hour)
       day2 = shift(ahead == 0 and 7 or ahead)
     end
     if day2 and (tail2 == "" or h) then
-      if not h then h, m = word == "tonight" and 20 or 9, 0 end
+      if not h then h, m = word == "tonight" and 20 or hour or 9, 0 end
       return at(day2, h, m, sec)
     end
   elseif h then
@@ -143,16 +174,122 @@ function M.date(v, hour)
   return nil
 end
 
-local STAMPS <const> = { iso = "!%Y-%m-%dT%H:%M:%SZ", date = "%Y-%m-%d", time = "%H:%M", datetime = "%Y-%m-%d %H:%M",
-                         long = "%A, %B %e, %Y", short = "%b %e", rfc = "!%a, %d %b %Y %H:%M:%S GMT",
+---Time zones from the system's TZif files: `offset`, `here`, `city`, `all`, `find`, `at`, `wall`.
+M.zone = setmetatable({}, { __index = function(t, k)
+  local Z = require "zwei.time.zone"
+  setmetatable(t, { __index = Z })
+  return Z[k]
+end })
+
+local Countdown = {}
+Countdown.__index = Countdown
+
+local function save(c)
+  if not c.store then return end
+  c.store.countdown = c.total and { total = c.total, ends = c.ends, rest = c.rest } or nil
+end
+
+---Seconds left (negative once overdue).
+function Countdown:left() return self.ends and self.ends - zwei.timer.wall() or self.rest or 0 end
+function Countdown:running() return self.ends ~= nil end
+
+function Countdown:pause()
+  if not self.ends then return end
+  self.rest, self.ends = self:left(), nil
+  if self.alarm then self.alarm:stop() end
+  save(self)
+end
+
+function Countdown:resume()
+  if self.ends or not self.rest then return end
+  self.ends, self.rest = zwei.timer.wall() + self.rest, nil
+  self.alarm = zwei.timer.at(self.ends, function() self:_finish() end)
+  save(self)
+end
+
+function Countdown:extend(secs)
+  self.total = self.total + secs
+  if self.ends then
+    self.ends = self.ends + secs
+    self.alarm:reset(self.ends)
+  else
+    self.rest = self.rest + secs
+  end
+  save(self)
+end
+
+function Countdown:stop()
+  if self.alarm then self.alarm:stop() end
+  self.total, self.ends, self.rest = nil, nil, nil
+  save(self)
+end
+
+function Countdown:_finish()
+  local total = self.total
+  if not self.keep then self:stop() end
+  if self.on_done then self.on_done(total) end
+end
+
+---A wall-clock countdown that keeps time through sleep. `persist = ns` saves it in `zwei.store(ns)` and resumes
+---it after a reload (then `secs` may be nil). `keep = true` lets it run into overtime instead of stopping.
+---nil when there is nothing to run.
+function M.countdown(o)
+  local c = setmetatable({ on_done = o.on_done, keep = o.keep, store = o.persist and zwei.store(o.persist) }, Countdown)
+  local s = c.store and c.store.countdown
+  if o.secs then
+    c.total, c.rest = o.secs, o.secs
+  elseif type(s) == "table" and tonumber(s.total) then
+    c.total, c.rest = s.total, tonumber(s.rest)
+    if tonumber(s.ends) then c.rest = s.ends - os.time() end
+    if not c.rest then return nil end
+    if not tonumber(s.ends) then
+      save(c)
+      return c
+    end
+  else
+    return nil
+  end
+  if o.paused then save(c) return c end
+  c:resume()
+  return c
+end
+
+local STAMPS <const> = { iso = "!%Y-%m-%dT%H:%M:%SZ", date = "%Y-%m-%d", datetime = "%Y-%m-%d %H:%M",
+                         long = "%A, %B %d, %Y", short = "%b %d", rfc = "!%a, %d %b %Y %H:%M:%S GMT",
                          stamp = "%Y%m%d-%H%M%S" }
 
----Format a unix time: a strftime pattern or iso, date, time, datetime, long, short, rfc, stamp, ago, unix.
+local h12 = false
+---True when the Mac shows a 12-hour clock (read once in the background; 24 h until known).
+function M.ampm() return h12 end
+if not zwei.headless then
+  zwei.go(function()
+    local f12 = zwei.proc.sh { "defaults", "read", "-g", "AppleICUForce12HourTime" }
+    local f24 = zwei.proc.sh { "defaults", "read", "-g", "AppleICUForce24HourTime" }
+    local locale = zwei.proc.sh { "defaults", "read", "-g", "AppleLocale" } or ""
+    h12 = f12 == "1" or (f24 ~= "1" and locale:find("_US") ~= nil)
+  end)
+end
+
+local function clock_of(unix)
+  if not M.ampm() then return os.date("%H:%M", unix) end
+  local t = os.date("*t", unix)
+  return string.format("%d:%02d %s", (t.hour + 11) % 12 + 1, t.min, t.hour < 12 and "AM" or "PM")
+end
+
+---Format a unix time: a strftime pattern or iso, date, time (the user's 12/24 h clock), datetime, long, short,
+---rfc, stamp, ago, unix, applescript (for `zwei.auto.DATE`'s `mkdate`).
 function M.stamp(unix, fmt)
   unix = M.date(unix) or os.time()
   if fmt == "ago" then return M.ago(unix) end
   if fmt == "unix" then return tostring(unix) end
-  return os.date(STAMPS[fmt or "datetime"] or fmt, unix)
+  if fmt == "time" then return clock_of(unix) end
+  if fmt == "applescript" then
+    local t = os.date("*t", unix)
+    return string.format("%d %d %d %d", t.year, t.month, t.day, t.hour * 3600 + t.min * 60 + t.sec)
+  end
+  local out = os.date(STAMPS[fmt or "datetime"] or fmt, unix)
+  if fmt == "long" or fmt == "short" then out = out:gsub(" 0(%d)", " %1") end
+  return out
 end
 
 function M.ago(unix)
@@ -162,13 +299,13 @@ function M.ago(unix)
     if d < 3600 then return "in " .. d // 60 .. "m" end
     if d < 86400 then return "in " .. d // 3600 .. "h" end
     if d < 604800 then return "in " .. d // 86400 .. "d" end
-    return os.date("%b %e", unix)
+    return M.stamp(unix, "short")
   end
   if d < 60 then return "now" end
   if d < 3600 then return d // 60 .. "m ago" end
   if d < 86400 then return d // 3600 .. "h ago" end
   if d < 604800 then return d // 86400 .. "d ago" end
-  return os.date("%b %e", unix)
+  return M.stamp(unix, "short")
 end
 
 return M

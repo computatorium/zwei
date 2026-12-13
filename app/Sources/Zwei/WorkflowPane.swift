@@ -149,7 +149,8 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
         guard let panel else { return }
         let origin = panel.frame.origin
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self, weak panel, weak owner] e in
-            guard let self, let panel, let owner else { return e }
+            guard let self else { return e }
+            guard let panel, let owner else { self.stopDrag(); return e }
             let pt = NSEvent.mouseLocation
             if e.type == .leftMouseUp {
                 self.stopDrag()
@@ -164,6 +165,8 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
             return nil
         }
     }
+
+    deinit { stopDrag() }
 
     func stopDrag() {
         if let monitor { NSEvent.removeMonitor(monitor) }

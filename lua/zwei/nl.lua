@@ -6,11 +6,7 @@ local floor <const> = math.floor
 
 -- words
 
-local function opt(key, def)
-  local ok, v = pcall(N.opt_get, "nl." .. key)
-  if ok and v ~= nil then return v end
-  return def
-end
+local function opt(key, def) return zwei.option.get("nl." .. key, def) end
 M.opt = opt
 
 local function low(s) return (s:lower():gsub("\226\128[\152\153]", "'"):gsub("\226\128[\156\157]", '"')) end
@@ -192,7 +188,6 @@ local function clock(t, nx)
   return h, m, used, (ap ~= "" and ap) or (h > 12 or (t:find("^0") ~= nil)) and "24" or nil
 end
 
-local function utcoff(t) return os.difftime(t, os.time(os.date("!*t", t))) end
 
 local loc
 local function location()
@@ -200,7 +195,7 @@ local function location()
   local o = opt("location", "")
   local la, lo = tostring(o):match("^%s*(%-?[%d.]+)%s*,%s*(%-?[%d.]+)")
   if la then return { tonumber(la), tonumber(lo), true } end
-  local off = utcoff(os.time()) / 3600
+  local off = zwei.time.zone.here() / 3600
   return { 40, off * 15, false }
 end
 function M.locate(lat, lon) loc = lat and { lat, lon, true } or nil end
@@ -222,7 +217,7 @@ local function sun(y, mo, d, rise)
   local hh = (rise and 360 - math.acos(ch) * deg or math.acos(ch) * deg) / 15
   local ut = (hh + ra - 0.06571 * t - 6.622 - lh) % 24
   local mid = mk(y, mo, d, 0)
-  local base = mid + utcoff(mid)
+  local base = mid + zwei.time.zone.here(mid)
   local r = base + floor(ut * 3600)
   if r < mid then r = r + 86400 elseif r >= mid + 86400 then r = r - 86400 end
   return r
@@ -1456,6 +1451,5 @@ function M.spell(text, cb)
 end
 
 ---Dates found anywhere in text by NSDataDetector: `{t, text, allday, duration?}` list (app only).
-function M.detect(text) return native_date(text) or {} end
 
 return M

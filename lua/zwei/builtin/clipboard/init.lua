@@ -1,19 +1,10 @@
 local str, time, clip = zwei.str, zwei.time, zwei.clip
 local HISTORY <const> = "clipboard.history"
-local store
 local menu = require "zwei.builtin.clipboard.menu"
-
-local function history()
-  if not store then
-    store = zwei.store("clipboard")
-    if not store.items then store.items = {} end
-    if not store.pinned then store.pinned = {} end
-  end
-  return store
-end
+local history <const> = menu.history
 
 local function trim()
-  local limit, keep = zwei.opt.clipboard.limit, time.parse(zwei.opt.clipboard.keep) or 0
+  local limit, keep = zwei.opt.clipboard.limit, zwei.opt.clipboard.keep or 0
   local h, out = history(), {}
   for _, e in ipairs(h.items) do
     if #out < limit and (keep == 0 or os.time() - e.at < keep) then out[#out + 1] = e end
@@ -28,10 +19,10 @@ local function same_files(a, b)
 end
 
 local function forget(items, e)
-  local files = clip._history_files(e)
+  local files = menu.files_of(e)
   for i = #items, 1, -1 do
     local item = items[i]
-    local previous = clip._history_files(item)
+    local previous = menu.files_of(item)
     if same_files(files, previous) or (not files and not previous and item.text == e.text) then
       table.remove(items, i)
     end
@@ -63,18 +54,10 @@ local function paste(text, plain, files)
   end
 end
 
-local function title(text)
-  local cut = #text > 1024 and utf8.len(text) and utf8.offset(text, 1025)
-  if cut then
-    local head = text:sub(1, cut - 1):gsub("%s+", " ")
-    if utf8.len(head) > 120 then return str.truncate(head, 120) end
-  end
-  return str.truncate((text:gsub("%s+", " ")), 120)
-end
-
 local function entry(e, pinned)
-  local files = clip._history_files(e)
-  local label = files and #files > 1 and (#files .. " files · " .. title(e.text)) or title(e.text)
+  local files = menu.files_of(e)
+  local label = str.oneline(e.text, 120)
+  if files and #files > 1 then label = str.plural(#files, "file") .. " · " .. label end
   return {
     title = label, subtitle = (e.app or "") .. " · " .. time.ago(e.at),
     icon = pinned and "symbol:pin.fill" or (files and "file:" .. files[1] or "symbol:doc.on.clipboard"),
@@ -83,7 +66,7 @@ local function entry(e, pinned)
     preview = { text = e.text, mono = e.text:find("\n") ~= nil },
     run = function() paste(e.text, false, files) end,
     actions = function() return {
-      { "Copy", key = "cmd+c", icon = "symbol:doc.on.doc", run = function() clip.set(files and { files = files } or e.text) end },
+      { "Copy", key = "cmd+c", icon = "symbol:doc.on.doc", run = function() clip.copy(files and { files = files } or e.text, { toast = files and "files" or nil }) end },
       { "Paste as Plain Text", key = "cmd+shift+enter", icon = "symbol:textformat", run = function() paste(e.text, true) end },
       { pinned and "Unpin" or "Pin", key = "cmd+p", icon = "symbol:pin", keep_open = true, run = function()
         local h = history()
@@ -129,12 +112,7 @@ local function clear()
   if not zwei.confirm("Clear pinned and recent clipboard history?", { ok = "Clear", danger = true }) then return end
   local h = history()
   h.items, h.pinned = {}, {}
-  zwei.refresh(HISTORY)
-  local menu = zwei.bar.get("clipmenu")
-  if menu then
-    menu.map = nil
-    menu:update()
-  end
+  zwei.refresh("clipboard")
   zwei.store.flush()
   local backup = zwei.path.join(zwei.paths.store, "clipboard.json.corrupt")
   if zwei.fs.exists(backup) then assert(zwei.fs.rm(backup)) end
@@ -151,11 +129,10 @@ local function snippets()
   local out = {}
   for name, text in pairs(zwei.opt.clipboard.snippets) do
     local function expand()
-      return (text:gsub("{(%w+)}", {
-        date = os.date("%Y-%m-%d"), time = os.date("%H:%M"), clip = zwei.clip.get() or "",
-      }))
+      local now = os.time()
+      return str.fmt(text, { date = time.stamp(now, "date"), time = time.stamp(now, "time"), clip = clip.get() or "" })
     end
-    out[#out + 1] = { title = name, subtitle = str.truncate(text:gsub("%s+", " "), 80), icon = "symbol:text.quote",
+    out[#out + 1] = { title = name, subtitle = str.oneline(text, 80), icon = "symbol:text.quote",
                       run = function() paste(expand()) end, preview = { text = text } }
   end
   table.sort(out, function(a, b) return a.title < b.title end)
@@ -180,7 +157,7 @@ return {
   },
   hotkeys = { { "history", "", title = "Clipboard History", run = function()
     zwei.show()
-    require("zwei.pkg").open("clipboard.clipboard_history")
+    zwei.pkg.open("clipboard.clipboard_history")
   end } },
   sources = { { name = HISTORY, title = "Clipboard History", root = false, frecency = false, query = items } },
   commands = {

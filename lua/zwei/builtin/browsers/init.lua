@@ -1,4 +1,3 @@
-local N <const> = _zwei_native
 local K <const> = require "zwei.kit"
 local B <const> = require "zwei.kit.browser"
 local pkg <const> = require "zwei.pkg"
@@ -20,7 +19,7 @@ for _, m in ipairs(K.meta()) do
 end
 
 local enabled = {}
-local epoch, cache, read, closed = 0, nil, 0, 0
+local epoch = 0
 
 local function on(p) return enabled[p.name] == true end
 local function with(cap) return zwei.tbl.filter(providers, function(p) return on(p) and (cap == "any" or p.can[cap]) end) end
@@ -52,7 +51,7 @@ end
 local function current(cap) return running(cap)[1] or with(cap)[1] end
 
 local function invalidate()
-  epoch, cache = epoch + 1, nil
+  epoch = epoch + 1
   zwei.refresh("kits.tabs")
   zwei.refresh("browsers.tabs")
 end
@@ -100,12 +99,10 @@ local function working(items) return zwei.tbl.filter(items, function(it) return 
 
 local function tabs()
   if not tabs_enabled() then return {} end
-  if cache and N.now() - read < 4 and closed == B.closed then return cache end
-  local at = epoch
-  local out = gather(running("tabs"), "tabs")
-  if at ~= epoch then return {} end
-  cache, read, closed = out, N.now(), B.closed
-  return out
+  local at <const> = epoch
+  local out = zwei.store.cache("browsers.tabs:" .. at .. ":" .. B.closed, 4,
+                              function() return gather(running("tabs"), "tabs") end, { mem = true })
+  return at == epoch and out or {}
 end
 
 local function bookmarks()
@@ -114,7 +111,6 @@ local function bookmarks()
 end
 
 local function history(text)
-  zwei.wait(0.15)
   local out = gather(with("history"), "history", { query = text ~= "" and text or nil, profile = profile() })
   table.sort(out, function(a, b) return (a.time or 0) > (b.time or 0) end)
   local seen = {}
@@ -125,23 +121,13 @@ local function history(text)
   end)
 end
 
--- Runs a command body; a failure becomes a toast instead of an error report.
-local function try(fn)
-  return function()
-    local ok, err = pcall(fn)
-    if not ok then zwei.toast(tostring(err):gsub("^[^\n]-:%d+: ", ""), { kind = "error", icon = ICON }) end
-  end
-end
-
 local function copy(fmt)
-  return try(function()
+  return function()
     local p = current("url")
     local t = p and { url = K.run(p.name, "url"), title = K.run(p.name, "title") }
     if not (t and t.url) then return zwei.toast("No browser tab is open", { kind = "warn", icon = ICON }) end
-    local text = fmt(t)
-    zwei.clip.set(text)
-    zwei.toast("Copied " .. zwei.str.truncate(text, 60), { icon = ICON })
-  end)
+    zwei.clip.copy(fmt(t), { icon = ICON })
+  end
 end
 
 local function elsewhere()
@@ -178,14 +164,13 @@ local function setup()
 end
 
 local function tabs_default()
-  local path = N.paths.store .. "/browsers-tabs-default"
-  local value = N.fs_read(path)
-  if value == "on" or value == "off" then return value == "on" end
-  -- Existing disabled App Kits also disabled the combined tab search.
-  local v = pkg.feature_enabled("kits")
-  local ok, err = N.fs_write(path, v and "on" or "off")
-  if not ok then N.report("browsers", err) end
-  return v
+  local st <const> = zwei.store "browsers"
+  if st.tabs_default == nil then
+    local old = zwei.fs.read(zwei.paths.store .. "/browsers-tabs-default")
+    -- Existing disabled App Kits also disabled the combined tab search.
+    if old == "on" or old == "off" then st.tabs_default = old == "on" else st.tabs_default = pkg.feature_enabled("kits") end
+  end
+  return st.tabs_default
 end
 
 local function cmd(title, cap, icon, keywords, o)
@@ -229,18 +214,18 @@ return {
         { _namespace = "kits", when = tabs_enabled,
           view = { title = "Browser Tabs", placeholder = "Search open tabs", source = "browsers.tabs" } }),
     cmd("Search Browser History", "history", "clock", { "browser", "visited", "chrome", "firefox" },
-        { view = function() return { title = "Browser History", icon = ICON, placeholder = "Search history", query = history } end }),
+        { view = function() return { title = "Browser History", icon = ICON, placeholder = "Search history", query = history, debounce = 0.15 } end }),
     cmd("Search Bookmarks", "bookmarks", "bookmark", { "browser", "favorites" },
         { view = function()
           return list("Bookmarks", function() return gather(with("bookmarks"), "bookmarks", { profile = profile() }) end)
         end }),
     cmd("Switch Browser Profile", "profiles", "person.crop.circle", { "browser", "person", "account" },
         { view = function() return list("Browser Profiles", function() return gather(with("profiles"), "profiles") end) end }),
-    cmd("New Private Window", "private", "eyeglasses", { "browser", "incognito" }, { run = try(private) }),
+    cmd("New Private Window", "private", "eyeglasses", { "browser", "incognito" }, { run = private }),
     cmd("Copy Tab URL", "url", "link", { "browser", "current", "address" }, { run = copy(function(t) return t.url end) }),
     cmd("Copy Tab as Markdown Link", "url", "link", { "browser", "md" },
-        { run = copy(function(t) return "[" .. (t.title or t.url):gsub("[%[%]]", "") .. "](" .. t.url .. ")" end) }),
+        { run = copy(function(t) return zwei.str.mdlink(t.title or t.url, t.url) end) }),
     cmd("Open Tab in Another Browser", "url", "arrow.up.forward.app", { "browser", "safari", "chrome" },
-        { run = try(elsewhere), when = function() return #with("url") > 0 and #with("any") > 1 end }),
+        { run = elsewhere, when = function() return #with("url") > 0 and #with("any") > 1 end }),
   },
 }

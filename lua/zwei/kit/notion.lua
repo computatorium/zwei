@@ -9,8 +9,7 @@ return {
     { "page", "Open Page", params = { { "url", "url", hint = "notion.so link" } },
       run = function(p) zwei.open((p.url:gsub("^https?://", "notion://"))) end },
     { "search", "Search", run = function()
-      u.open(ID)
-      zwei.wait(0.6)
+      zwei.app.open(ID, { wait = 2 })
       zwei.key.tap("cmd+p")
     end, needs = "perm:accessibility" },
   },

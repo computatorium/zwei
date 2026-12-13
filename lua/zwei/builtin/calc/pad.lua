@@ -81,7 +81,6 @@ function M.eval(text, o)
         if r and r.def then
           L.kind = "def"
         elseif r and r.q then
-          r.alone = nil
           local rec = F.result(r, o)
           if rec then
             L.kind, L.text, L.plain = "result", rec.title, rec.plain

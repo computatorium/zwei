@@ -12,7 +12,7 @@
 
 ## Usage
 
-Go to [zwei.cesa.casa](https://zwei.cesa.casa) and run the install command shown there:
+Run the install command from [zwei.cesa.casa](https://zwei.cesa.casa) in Terminal. It builds Zwei on your Mac and installs it:
 
 ```sh
 curl -fsSL https://zwei.cesa.casa | sh
@@ -28,7 +28,7 @@ cd zwei
 scripts/dev bundle --install
 ```
 
-Update with `zwei update`. Remove with `zwei uninstall` (add `--purge` to also move your settings and data to the Trash).
+Update with `zwei update`, or run the install command again. Remove with `zwei uninstall` (add `--purge` to also move your settings and data to the Trash).
 
 ## Screenshots
 

@@ -7,8 +7,10 @@ enum Toast {
 
     static func show(_ text: String, icon: String = "", kind: String = "", secs: Double = 0) {
         let t = Theme.current
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         if Launcher.shared.showsFooter {
-            Launcher.shared.footer.flash(text)
+            Launcher.shared.footer.flash(text, kind: kind)
             return
         }
         let font = t.font(t.toastSize, .medium)
@@ -38,8 +40,6 @@ enum Toast {
         let w = ceil(min(min(560, area.width - UI.Space.xl * 2), stack.fittingSize.width + 4))
         let y = t.toastPosition == "top" ? area.maxY - area.height * 0.12 - h : t.toastPosition == "center" ? area.midY - h / 2 : area.minY + area.height * 0.12
         p.setFrame(NSRect(x: area.midX - w / 2, y: y, width: w, height: h).integral, display: false)
-        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         p.show(stack)
         seq += 1
         let n = seq

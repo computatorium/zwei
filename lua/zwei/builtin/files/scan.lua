@@ -1,4 +1,3 @@
-local N <const> = _zwei_native
 local fs, path = zwei.fs, zwei.path
 local M = {}
 
@@ -15,7 +14,7 @@ function M.absolute(p)
 end
 
 local function lower(s)
-  if s:find("[\128-\255]") then return N.text_transform("lower", s) end
+  if s:find("[\128-\255]") then return zwei.str.case(s, "lower") end
   return s:lower()
 end
 
@@ -34,7 +33,7 @@ local function ondisk(dir, root)
       skip = skip - 1
     else
       local want, hit = lower(part)
-      for _, e in ipairs(fs._list(real, { hidden = true }) or {}) do
+      for _, e in ipairs(fs.list(real, { hidden = true }) or {}) do
         if e.name == part then hit = part break end
         if not hit and lower(e.name) == want then hit = e.name end
       end
@@ -164,9 +163,9 @@ function M.work(a)
     end
     return entries
   end
-  local stamp, problem = N.fs_dir_stamp(a.dir)
+  local stamp, problem = fs.stamp(a.dir)
   if not stamp then return { error = problem or "Folder is unavailable." } end
-  local entries, err = fs._list(a.dir, { hidden = a.hidden })
+  local entries, err = fs.list(a.dir, { hidden = a.hidden })
   if err then return { error = err } end
   local small = #entries <= a.small
   local offset, more
@@ -175,7 +174,7 @@ function M.work(a)
   else
     entries, offset, more = M.sorted(entries, a.text, a.sort, a.limit, true, a.offset, a.full)
   end
-  return { stamp = N.fs_dir_stamp(a.dir) == stamp and stamp or nil, entries = entries,
+  return { stamp = fs.stamp(a.dir) == stamp and stamp or nil, entries = entries,
            small = small, offset = offset, more = more }
 end
 

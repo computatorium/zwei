@@ -561,21 +561,3 @@ final class CanvasView: NSView {
         return true
     }
 }
-
-extension NSBezierPath {
-    var cgPath: CGPath {
-        let path = CGMutablePath()
-        var pts = [NSPoint](repeating: .zero, count: 3)
-        for i in 0..<elementCount {
-            switch element(at: i, associatedPoints: &pts) {
-            case .moveTo: path.move(to: pts[0])
-            case .lineTo: path.addLine(to: pts[0])
-            case .curveTo, .cubicCurveTo: path.addCurve(to: pts[2], control1: pts[0], control2: pts[1])
-            case .quadraticCurveTo: path.addQuadCurve(to: pts[1], control: pts[0])
-            case .closePath: path.closeSubpath()
-            @unknown default: break
-            }
-        }
-        return path
-    }
-}

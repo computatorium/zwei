@@ -117,7 +117,7 @@ Press ⌘K on a file to see everything you can do with it. Common actions have s
 | ⌥⌘C | Copy Name |
 | ⌘R | Rename |
 | ⌘D | Duplicate |
-| ⌘T | Open in Terminal (`files.terminal`) |
+| ⌘T | Open in Terminal (`launcher.terminal`) |
 | ⌘E | Open in Editor |
 | ⌘Delete | Move to Trash |
 

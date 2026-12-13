@@ -4,8 +4,7 @@ local fc = K.fantastical
 local ICON <const> = "symbol:calendar"
 
 local function add(text, now)
-  local ok, err = pcall(fc.add, { text = text, calendar = zwei.opt.fantastical.calendar, now = now })
-  if not ok then return zwei.toast(tostring(err), { kind = "error", icon = ICON }) end
+  fc.add { text = text, calendar = zwei.opt.fantastical.calendar, now = now }
   zwei.toast(now and ("Added “" .. text .. "”") or "Opened in Fantastical", { icon = ICON })
 end
 
@@ -18,7 +17,7 @@ local function rows(text)
     { title = text, subtitle = "Add to " .. (zwei.opt.fantastical.calendar ~= "" and zwei.opt.fantastical.calendar or "Fantastical"),
       icon = ICON, action = "Add", run = function() add(text, true) end,
       actions = { { "Review in Fantastical", key = "cmd+enter", icon = "symbol:square.and.pencil",
-                    run = function() zwei.go(add, text, false) end } } },
+                    run = function() add(text, false) end } } },
   }
 end
 
@@ -46,10 +45,7 @@ return {
     { "Fantastical: Show Today", icon = ICON, run = function() fc.show { date = "today" } end },
     { "Fantastical: Show Date…", icon = ICON, run = function()
       local d = zwei.ask("Date", { placeholder = "fri, 2026-12-24, in 3d", icon = ICON })
-      if d and d ~= "" then
-        local ok, err = pcall(fc.show, { date = d })
-        if not ok then zwei.toast(tostring(err), { kind = "error" }) end
-      end
+      if d and d ~= "" then fc.show { date = d } end
     end },
     { "Fantastical: Search…", icon = ICON, run = function()
       local q = zwei.ask("Search Fantastical", { icon = ICON })

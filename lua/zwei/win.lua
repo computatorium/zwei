@@ -54,7 +54,7 @@ function Win:move(to, o)
   args.frame = type(frame) == "table" and frame or nil
   args.preset = type(frame) == "string" and frame or nil
   args.unit = type(to) == "string" or o.unit
-  args.gap, args.animate = o.gap or zwei.opt.windows.gap, o.animate
+  args.gap, args.animate = o.gap or 0, o.animate
   return N.host("win.move", args)
 end
 
@@ -81,8 +81,7 @@ function S.mru()
 end
 
 function S.enabled()
-  local ok, v = pcall(N.opt_get, "windows.switcher.enabled")
-  return not ok or v ~= false
+  return zwei.option.get("windows.switcher.enabled", true) ~= false
 end
 
 function S.toggle(on)

@@ -84,15 +84,6 @@ local function matches(a, types, p)
   return false
 end
 
-local function guarded(fn)
-  return function(...)
-    local ok, err = pcall(fn, ...)
-    if not ok then zwei.toast(tostring(err):gsub("^.-:%d+: ", ""), { kind = "error" }) end
-    return ok and err or nil
-  end
-end
-M.guarded = guarded
-
 local function entry(a, p, paths)
   local out = { a.title, key = a.key, icon = a.icon, keep_open = a.keep_open, disabled = zwei.has.why(a) }
   if a.items then
@@ -100,7 +91,7 @@ local function entry(a, p, paths)
   elseif out.disabled then
     out.run = function() zwei.toast(out.disabled, { kind = "warn" }) end
   else
-    out.run = guarded(function() return a.run(p, paths or { p }) end)
+    out.run = function() return a.run(p, paths or { p }) end
   end
   return out
 end
@@ -210,35 +201,7 @@ end
 
 -- MARK: names
 
-local function split(name)
-  local lower = name:lower()
-  for _, s in ipairs { ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz" } do
-    if #lower > #s and lower:sub(-#s) == s then return name:sub(1, -#s - 1), name:sub(-#s + 1) end
-  end
-  local stem, e = name:match("^(.+)%.([^.]+)$")
-  if stem and not stem:match("^%.?$") then return stem, e end
-  return name, nil
-end
-M.split = split
-
-local function names(p)
-  local dir, base = zwei.path.dir(p), zwei.path.base(p)
-  local stem, e = split(base)
-  local n = 0
-  return function()
-    n = n + 1
-    if n == 1 then return p end
-    if n > 9999 then error("No available name for " .. p, 0) end
-    return dir .. "/" .. stem .. " " .. n .. (e and ("." .. e) or "")
-  end
-end
-
----A path like `p` that doesn't exist yet: `name.ext`, `name 2.ext`, `name 3.ext`…
-function M.free(p)
-  for name in names(p) do
-    if not zwei.fs.exists(name) then return name end
-  end
-end
+local split, names <const> = zwei.path.split, zwei.fs.names
 
 local function publish(source, target)
   for name in names(target) do
@@ -472,15 +435,6 @@ function M.apps(p)
   return N.host("files.apps", { path = N.expand(p) }) or {}
 end
 
----Ask for a folder (or files with `{files = true, multi = true}`) with the system panel.
-function M.choose(o)
-  o = o or {}
-  return task.call(function(done)
-    N.host_async("files.choose", { dir = not o.files, prompt = o.prompt, message = o.message, start = o.start and N.expand(o.start),
-                                   multi = o.multi }, done)
-  end)
-end
-
 local function native(op, args)
   return task.call(function(done)
     N.host_async(op, args, function(r)
@@ -489,33 +443,6 @@ local function native(op, args)
   end)
 end
 M.native = native
-
----Open `p` in the user's editor, at `line` when the editor supports it.
-function M.edit(p, line)
-  line = line or 1
-  local app = zwei.opt.launcher.editor
-  if app and app ~= "" then return zwei.open(N.expand(p), { with = app }) end
-  local clis = {
-    { "zed", function(b) return { b, p .. ":" .. line } end }, { "cursor", function(b) return { b, "-g", p .. ":" .. line } end },
-    { "code", function(b) return { b, "-g", p .. ":" .. line } end }, { "subl", function(b) return { b, p .. ":" .. line } end },
-    { "mate", function(b) return { b, "-l", tostring(line), p } end }, { "nova", function(b) return { b, "open", p, "-l", tostring(line) } end },
-    { "emacsclient", function(b) return { b, "-n", "+" .. line, p } end },
-  }
-  for _, c in ipairs(clis) do
-    local b = which(c[1])
-    if b then
-      zwei.proc.spawn(c[2](b))
-      return true
-    end
-  end
-  N.host("edit", { path = N.expand(p), line = line })
-  return true
-end
-
-function M.terminal(dir)
-  local app = zwei.opt.files and zwei.opt.files.terminal or "Terminal"
-  zwei.app.open(app ~= "" and app or "Terminal", { files = { dir } })
-end
 
 -- MARK: buffer
 

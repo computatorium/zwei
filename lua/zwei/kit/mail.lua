@@ -56,14 +56,14 @@ local function messages(n, q)
   return rows
 end
 
-local function show(id) u.open(ID, "message://%3C" .. u.enc(id) .. "%3E") end
+local function show(id) u.open(ID, "message://%3C" .. zwei.url.encode(id) .. "%3E") end
 
 local function message(m)
   return {
     title = m.subject ~= "" and m.subject or "(no subject)", subtitle = m.sender .. " · " .. zwei.time.ago(m.date),
     icon = m.read and "symbol:envelope.open" or "symbol:envelope.badge", run = function() show(m.id) end,
     actions = { { "Copy Link", icon = "symbol:link", run = function()
-      zwei.clip.set("message://%3C" .. u.enc(m.id) .. "%3E")
+      zwei.clip.set("message://%3C" .. zwei.url.encode(m.id) .. "%3E")
     end } },
   }
 end

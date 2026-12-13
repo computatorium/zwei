@@ -9,7 +9,7 @@ return {
     { "call", "Call", params = { { "to", "string", hint = "phone or email" }, { "audio", "bool", "Audio Only", default = false } },
       summary = "macOS asks before the call starts",
       run = function(p)
-        zwei.open((p.audio and "facetime-audio://" or "facetime://") .. u.enc(p.to))
+        zwei.open((p.audio and "facetime-audio://" or "facetime://") .. zwei.url.encode(p.to))
       end },
   },
 }

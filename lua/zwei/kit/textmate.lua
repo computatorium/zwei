@@ -13,7 +13,7 @@ local function open(path, line)
     if line then argv = { m, "-l", tostring(line), path } end
     return u.sh(argv)
   end
-  zwei.open(u.url("txmt://open", { url = "file://" .. path, line = line }))
+  zwei.open(zwei.url.build("txmt://open", { url = "file://" .. path, line = line }))
 end
 
 local function recent()

@@ -33,6 +33,17 @@ final class Spec {
     var later: ((_ live: () -> Bool) -> [(String, String)])?
     var header = true
 
+    /// Rough bytes held, for the cache's cost limit.
+    var cost: Int {
+        func px(_ i: NSImage?) -> Int { i.map { Int($0.size.width * $0.size.height * 16) } ?? 0 }
+        switch body {
+        case .code(let a, _, _), .prose(let a): return a.length * 16
+        case .image(let i, _): return px(i)
+        case .media(_, let p, _): return px(p)
+        default: return 4096
+        }
+    }
+
     func copy() -> Spec {
         let c = Spec()
         (c.title, c.subtitle, c.icon, c.meta, c.body, c.file, c.later, c.header) = (title, subtitle, icon, meta, body, file, later, header)
@@ -51,6 +62,7 @@ enum FileInfo {
     private static let cache: NSCache<NSString, Spec> = {
         let c = NSCache<NSString, Spec>()
         c.countLimit = 64
+        c.totalCostLimit = 96 * 1024 * 1024
         return c
     }()
     private static let sizeLock = NSLock()
@@ -83,13 +95,13 @@ enum FileInfo {
         return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
     }
 
-    static func run(_ exe: String, _ args: [String], limit: Int = 4_000_000, timeout: Double = 4) -> String? {
+    static func run(_ exe: String, _ args: [String], limit: Int = 4_000_000, timeout: Double = 4, stderr: Bool = false) -> String? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
         let out = Pipe()
         p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
+        p.standardError = stderr ? out : FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return nil }
         let kill = DispatchWorkItem { if p.isRunning { p.terminate() } }
@@ -125,9 +137,13 @@ enum FileInfo {
         read(url.path, max).flatMap { text($0.0) }
     }
 
+    /// At most `max` bytes of a regular file; FIFOs and devices are refused so the preview queue never blocks.
     static func read(_ path: String, _ max: Int = codeLimit, tail: Bool = false) -> (Data, Bool)? {
-        guard let h = FileHandle(forReadingAtPath: path) else { return nil }
-        defer { try? h.close() }
+        let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { close(fd); return nil }
+        let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let total = (try? h.seekToEnd()) ?? 0
         if tail && total > UInt64(max) { try? h.seek(toOffset: total - UInt64(max)) } else { try? h.seek(toOffset: 0) }
         guard let d = try? h.read(upToCount: max) else { return (Data(), false) }
@@ -223,7 +239,7 @@ enum FileInfo {
             s.add("Error", error.localizedDescription)
         }
         if let from = whereFrom(path) { s.add("Downloaded from", from) }
-        if s.later == nil { cache.setObject(s, forKey: stamp) }
+        if s.later == nil { cache.setObject(s, forKey: stamp, cost: s.cost) }
         return s
     }
 
@@ -428,28 +444,26 @@ enum FileInfo {
         if let depth = p[kCGImagePropertyDepth] as? Int { space.append("\(depth)-bit") }
         if p[kCGImagePropertyHasAlpha] as? Bool == true { space.append("Alpha") }
         s.add("Color", space.joined(separator: " · "))
-        if let dpi = p[kCGImagePropertyDPIWidth] as? Double, dpi != 72 { s.add("Resolution", "\(Int(dpi)) dpi") }
+        if let dpi = p[kCGImagePropertyDPIWidth] as? Double, dpi != 72 { s.add("Resolution", "\(whole(dpi)) dpi") }
         let tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
         let exif = p[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
         let make = tiff[kCGImagePropertyTIFFMake] as? String ?? "", model = tiff[kCGImagePropertyTIFFModel] as? String ?? ""
         s.add("Camera", model.hasPrefix(make) ? model : [make, model].filter { !$0.isEmpty }.joined(separator: " "))
         s.add("Lens", exif[kCGImagePropertyExifLensModel] as? String)
         var shot: [String] = []
-        if let f = exif[kCGImagePropertyExifFocalLength] as? Double { shot.append("\(Int(f.rounded())) mm") }
+        if let f = exif[kCGImagePropertyExifFocalLength] as? Double { shot.append("\(whole(f)) mm") }
         if let n = exif[kCGImagePropertyExifFNumber] as? Double { shot.append(String(format: "ƒ/%.1f", n)) }
-        if let t = exif[kCGImagePropertyExifExposureTime] as? Double { shot.append(t >= 1 ? String(format: "%.1f s", t) : "1/\(Int((1 / t).rounded())) s") }
+        if let t = exif[kCGImagePropertyExifExposureTime] as? Double, t > 0 { shot.append(t >= 1 ? String(format: "%.1f s", t) : "1/\(whole(1 / t)) s") }
         if let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [Int])?.first { shot.append("ISO \(iso)") }
         s.add("Exposure", shot.joined(separator: " · "))
         if let d = exif[kCGImagePropertyExifDateTimeOriginal] as? String {
-            let f = DateFormatter()
-            f.dateFormat = "yyyy:MM:dd HH:mm:ss"
-            s.add("Taken", f.date(from: d).flatMap(date) ?? d)
+            s.add("Taken", exifDate.date(from: d).flatMap(date) ?? d)
         }
         if let gps = p[kCGImagePropertyGPSDictionary] as? [CFString: Any], let lat = gps[kCGImagePropertyGPSLatitude] as? Double,
            let lon = gps[kCGImagePropertyGPSLongitude] as? Double {
             let ns = gps[kCGImagePropertyGPSLatitudeRef] as? String ?? "N", ew = gps[kCGImagePropertyGPSLongitudeRef] as? String ?? "E"
             var loc = String(format: "%.4f° %@, %.4f° %@", lat, ns, lon, ew)
-            if let alt = gps[kCGImagePropertyGPSAltitude] as? Double { loc += String(format: " · %d m", Int(alt)) }
+            if let alt = gps[kCGImagePropertyGPSAltitude] as? Double { loc += String(format: " · %d m", whole(alt)) }
             s.add("Location", loc)
         }
         if frames > 1 && url.pathExtension.lowercased() == "gif", let img = NSImage(contentsOf: url) {
@@ -544,7 +558,7 @@ enum FileInfo {
         if info.rate > 0 { audio.append(String(format: "%.1f kHz", info.rate / 1000).replacingOccurrences(of: ".0 kHz", with: " kHz")) }
         if info.ch > 0 { audio.append(info.ch == 1 ? "Mono" : info.ch == 2 ? "Stereo" : "\(info.ch) channels") }
         s.add("Audio", audio.filter { !$0.isEmpty }.joined(separator: " · "))
-        if info.bitrate > 0 { s.add("Bit Rate", "\(Int(info.bitrate / 1000)) kbps") }
+        if info.bitrate > 0 { s.add("Bit Rate", "\(whole(Double(info.bitrate) / 1000)) kbps") }
         s.add("Title", info.title)
         s.add("Artist", info.artist)
         s.add("Album", info.album)
@@ -974,7 +988,7 @@ enum FileInfo {
                 s.add("Mounted at", mounts.joined(separator: ", "))
             }
         }
-        if let sig = run("/usr/bin/codesign", ["-dv", url.path]), sig.isEmpty == false { s.add("Signed", "Yes") }
+        if let sig = run("/usr/bin/codesign", ["-dv", url.path], stderr: true), sig.contains("Identifier=") { s.add("Signed", "Yes") }
     }
 
     private static func pkg(_ s: Spec, _ url: URL) {
@@ -1034,7 +1048,7 @@ enum FileInfo {
     private static func link(_ s: Spec, _ url: URL, _ ext: String) {
         var target: String?
         if ext == "url" {
-            target = (try? String(contentsOf: url, encoding: .utf8))?.split(separator: "\n").first { $0.hasPrefix("URL=") }.map { String($0.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines) }
+            target = text(url, 64 * 1024)?.split(separator: "\n").first { $0.hasPrefix("URL=") }.map { String($0.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines) }
         } else if let data = structuredData(url), let (v, _) = decode(data), let d = v as? [String: Any] {
             target = d["URL"] as? String
         }
@@ -1058,15 +1072,32 @@ enum FileInfo {
         return out
     }
 
+    /// One formatter per (UTC, date-only) shape, local to the calling thread.
     static func icsDate(_ v: String) -> Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
         let z = v.hasSuffix("Z")
-        if z { f.timeZone = TimeZone(identifier: "UTC") }
         let raw = z ? String(v.dropLast()) : v
-        f.dateFormat = raw.count == 8 ? "yyyyMMdd" : "yyyyMMdd'T'HHmmss"
+        let key = "zwei.ics.\(z).\(raw.count == 8)"
+        let td = Thread.current.threadDictionary
+        let f = td[key] as? DateFormatter ?? {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            if z { f.timeZone = TimeZone(identifier: "UTC") }
+            f.dateFormat = raw.count == 8 ? "yyyyMMdd" : "yyyyMMdd'T'HHmmss"
+            td[key] = f
+            return f
+        }()
         return f.date(from: raw)
     }
+
+    /// An integer for display from a file-supplied value that may be NaN, infinite or huge.
+    static func whole(_ d: Double) -> Int { d.isFinite ? Int(max(-1e15, min(1e15, d.rounded()))) : 0 }
+
+    private static let exifDate: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        return f
+    }()
 
     private static func calendar(_ s: Spec, _ url: URL) {
         guard let t = text(url) else { return }

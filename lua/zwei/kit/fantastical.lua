@@ -22,13 +22,13 @@ return {
                                      { "now", "bool", "Add Immediately", default = true } },
       run = function(p) u.osa(PARSE, p.text, p.notes or "", p.calendar or "", tostring(p.now)) end },
     { "draft", "Open Quick Add", params = { { "text", "string", "Sentence", opt = true } },
-      run = function(p) zwei.open("x-fantastical3://parse?s=" .. u.enc(p.text or "")) end },
+      run = function(p) zwei.open("x-fantastical3://parse?s=" .. zwei.url.encode(p.text or "")) end },
     { "show", "Show Date", params = { { "date", "date", default = "today" }, { "mini", "bool", "In Menu Bar", default = false } },
       run = function(p)
         zwei.open("x-fantastical3://show/" .. (p.mini and "mini" or "calendar") .. "/" .. os.date("%Y-%m-%d", p.date))
       end },
     { "search", "Search", params = { { "query", "string" } },
-      run = function(p) zwei.open("x-fantastical3://search?query=" .. u.enc(p.query)) end },
+      run = function(p) zwei.open("x-fantastical3://search?query=" .. zwei.url.encode(p.query)) end },
   },
   sources = {
     { "agenda", "Agenda", summary = "Events from the calendars Fantastical shows",

@@ -95,7 +95,7 @@ final class ProgressHUD {
 }
 
 extension Host {
-    private static var exports: [String: AVAssetExportSession] = [:]
+    private static var exports: [String: Task<Void, Never>] = [:]
 
     static func work(_ a: [String: Any], _ body: @escaping () throws -> Any?) {
         DispatchQueue.global(qos: .userInitiated).async {
@@ -103,11 +103,6 @@ extension Host {
             do { out = try body() } catch { out = ["error": error.localizedDescription] }
             DispatchQueue.main.async { reply(a, out) }
         }
-    }
-
-    struct Failure: LocalizedError {
-        let errorDescription: String?
-        init(_ s: String) { errorDescription = s }
     }
 
     static func url(_ p: String) -> URL { URL(fileURLWithPath: (p as NSString).expandingTildeInPath) }
@@ -146,7 +141,7 @@ extension Host {
                 out.append(["name": name, "path": app.path, "default": app == def])
             }
             let head = out.prefix(1)
-            return Array(head) + out.dropFirst().sorted { ($0["name"] as! String).localizedStandardCompare($1["name"] as! String) == .orderedAscending }
+            return Array(head) + out.dropFirst().sorted { $0.str("name").localizedStandardCompare($1.str("name")) == .orderedAscending }
         }
         on("files.share") { a in
             let items = (a["paths"] as? [String] ?? []).map { url($0) as NSURL }
@@ -175,16 +170,21 @@ extension Host {
             if AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, a.bool("ask")) != noErr { return ["error": "denied"] }
             let script = verb == "info" ? "tell application \"Finder\"\nactivate\nrepeat with f in {\(list)}\nopen information window of (f as alias)\nend repeat\nend tell"
                 : "tell application \"Finder\" to delete {\(list)}"
-            func run() -> String? {
-                var err: NSDictionary?
-                NSAppleScript(source: script)?.executeAndReturnError(&err)
-                return err.map { $0[NSAppleScript.errorMessage] as? String ?? "Finder refused" }
-            }
-            guard verb == "info" else { return run().map { ["error": $0] } ?? true }
             let lane = OSA.lane(script)
+            guard verb == "info" else {
+                // Lua waits for the result; Finder gets 15 s before the launcher stops waiting.
+                var failure: String? = "Finder didn’t answer in time"
+                let done = DispatchSemaphore(value: 0)
+                lane.q.async {
+                    do { _ = try OSA.run(script, js: false, args: [], lane: lane); failure = nil } catch { failure = error.localizedDescription }
+                    done.signal()
+                }
+                guard done.wait(timeout: .now() + 15) == .success else { return ["error": "Finder didn’t answer in time"] }
+                return failure.map { ["error": $0] } ?? true
+            }
             lane.q.async {
                 do { _ = try OSA.run(script, js: false, args: [], lane: lane) } catch {
-                    let e = (error as? Fail)?.msg ?? error.localizedDescription
+                    let e = error.localizedDescription
                     DispatchQueue.main.async { Toast.show(e, kind: "error") }
                 }
             }
@@ -224,7 +224,7 @@ extension Host {
         on("files.image") { a in
             work(a) {
                 let src = url(a.str("path"))
-                guard let s = CGImageSourceCreateWithURL(src as CFURL, nil) else { throw Failure("Can't read this image") }
+                guard let s = CGImageSourceCreateWithURL(src as CFURL, nil) else { throw Fail("Can't read this image") }
                 let fmt = a.str("format").ifEmpty(src.pathExtension.lowercased())
                 let type: UTType = ["jpg": .jpeg, "jpeg": .jpeg, "png": .png, "heic": .heic, "tiff": .tiff, "tif": .tiff, "gif": .gif, "bmp": .bmp][fmt] ?? .png
                 let ext = type == .jpeg ? "jpg" : type.preferredFilenameExtension ?? fmt
@@ -236,15 +236,15 @@ extension Host {
                 } else {
                     img = CGImageSourceCreateImageAtIndex(s, 0, nil)
                 }
-                guard let img else { throw Failure("Can't decode this image") }
+                guard let img else { throw Fail("Can't decode this image") }
                 let base = src.deletingPathExtension().path + (maxPx > 0 ? " \(maxPx)px" : "")
                 let out = free(a.str("out").ifEmpty(base + "." + ext))
-                guard let d = CGImageDestinationCreateWithURL(url(out) as CFURL, type.identifier as CFString, 1, nil) else { throw Failure("Can't write \(ext.uppercased())") }
+                guard let d = CGImageDestinationCreateWithURL(url(out) as CFURL, type.identifier as CFString, 1, nil) else { throw Fail("Can't write \(ext.uppercased())") }
                 var props = (CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any]) ?? [:]
                 props[kCGImageDestinationLossyCompressionQuality] = a.num("quality", 0.85)
                 if maxPx > 0 { props[kCGImagePropertyOrientation] = 1 }
                 CGImageDestinationAddImage(d, img, props as CFDictionary)
-                guard CGImageDestinationFinalize(d) else { throw Failure("Couldn't save the image") }
+                guard CGImageDestinationFinalize(d) else { throw Fail("Couldn't save the image") }
                 return ["path": out]
             }
             return nil
@@ -266,7 +266,7 @@ extension Host {
                 let handler = VNImageRequestHandler(url: src)
                 let req = VNGenerateForegroundInstanceMaskRequest()
                 try handler.perform([req])
-                guard let r = req.results?.first else { throw Failure("No subject found") }
+                guard let r = req.results?.first else { throw Fail("No subject found") }
                 let buf = try r.generateMaskedImage(ofInstances: r.allInstances, from: handler, croppedToInstancesExtent: a.bool("crop"))
                 let ci = CIImage(cvPixelBuffer: buf)
                 let out = free(src.deletingPathExtension().path + " cutout.png")
@@ -278,7 +278,7 @@ extension Host {
         on("files.pdf") { a in
             work(a) {
                 let paths = a["paths"] as? [String] ?? []
-                guard let first = paths.first else { throw Failure("No PDF") }
+                guard let first = paths.first else { throw Fail("No PDF") }
                 switch a.str("op") {
                 case "combine":
                     let out = PDFDocument()
@@ -287,35 +287,38 @@ extension Host {
                             for i in 0..<d.pageCount { if let pg = d.page(at: i) { out.insert(pg, at: out.pageCount) } }
                         } else if let img = NSImage(contentsOf: url(p)), let pg = PDFPage(image: img) {
                             out.insert(pg, at: out.pageCount)
-                        } else { throw Failure("Can't read \((p as NSString).lastPathComponent)") }
+                        } else { throw Fail("Can't read \((p as NSString).lastPathComponent)") }
                     }
                     let dest = free(a.str("out").ifEmpty(url(first).deletingLastPathComponent().appendingPathComponent("Combined.pdf").path))
-                    guard out.write(to: url(dest)) else { throw Failure("Couldn't save the PDF") }
+                    guard out.write(to: url(dest)) else { throw Fail("Couldn't save the PDF") }
                     return ["path": dest, "pages": out.pageCount]
                 case "extract":
-                    guard let d = PDFDocument(url: url(first)) else { throw Failure("Can't read this PDF") }
+                    guard let d = PDFDocument(url: url(first)) else { throw Fail("Can't read this PDF") }
                     var pages: [Int] = []
                     for part in a.str("pages").split(separator: ",") {
                         let r = part.split(separator: "-").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-                        if r.count == 2 { pages += Array(min(r[0], r[1])...max(r[0], r[1])) } else if let n = r.first { pages.append(n) }
+                        if r.count == 2 {
+                            let lo = max(1, min(r[0], r[1])), hi = min(d.pageCount, max(r[0], r[1]))
+                            if lo <= hi { pages += Array(lo...hi) }
+                        } else if let n = r.first { pages.append(n) }
                     }
                     pages = pages.filter { $0 >= 1 && $0 <= d.pageCount }
-                    guard !pages.isEmpty else { throw Failure("No pages in 1–\(d.pageCount)") }
+                    guard !pages.isEmpty else { throw Fail("No pages in 1–\(d.pageCount)") }
                     let out = PDFDocument()
                     for p in pages { if let pg = d.page(at: p - 1)?.copy() as? PDFPage { out.insert(pg, at: out.pageCount) } }
                     let dest = free(url(first).deletingPathExtension().path + " (pages \(a.str("pages").replacingOccurrences(of: " ", with: ""))).pdf")
-                    guard out.write(to: url(dest)) else { throw Failure("Couldn't save the PDF") }
+                    guard out.write(to: url(dest)) else { throw Fail("Couldn't save the PDF") }
                     return ["path": dest, "pages": out.pageCount]
                 case "compress":
-                    guard let d = PDFDocument(url: url(first)) else { throw Failure("Can't read this PDF") }
+                    guard let d = PDFDocument(url: url(first)) else { throw Fail("Can't read this PDF") }
                     let dest = free(url(first).deletingPathExtension().path + " compressed.pdf")
                     let filter = QuartzFilter(url: URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter"))
-                    guard d.write(to: url(dest), withOptions: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter as Any]) else { throw Failure("Couldn't save the PDF") }
+                    guard d.write(to: url(dest), withOptions: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter as Any]) else { throw Fail("Couldn't save the PDF") }
                     let before = (try? FileManager.default.attributesOfItem(atPath: url(first).path)[.size] as? Int) ?? 0
                     let after = (try? FileManager.default.attributesOfItem(atPath: dest)[.size] as? Int) ?? 0
-                    if after >= before { try? FileManager.default.removeItem(atPath: dest); throw Failure("This PDF is already compact") }
+                    if after >= before { try? FileManager.default.removeItem(atPath: dest); throw Fail("This PDF is already compact") }
                     return ["path": dest, "before": before, "after": after]
-                default: throw Failure("Unknown PDF operation")
+                default: throw Fail("Unknown PDF operation")
                 }
             }
             return nil
@@ -330,26 +333,31 @@ extension Host {
                 return nil
             }
             let type: AVFileType = a.str("type") == "m4a" ? .m4a : a.str("type") == "mp4" ? .mp4 : .mov
+            guard s.supportedFileTypes.contains(type) else {
+                reply(a, ["error": "This preset can't write \(a.str("type").ifEmpty("mov").uppercased())"])
+                return nil
+            }
             let out = free(a.str("out").ifEmpty(src.deletingPathExtension().path + " converted." + (a.str("type").ifEmpty("mov"))))
-            s.outputURL = url(out)
-            s.outputFileType = type
-            exports[id] = s
-            let timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in Host.emit("files.export", ["id": id, "value": Double(s.progress)]) }
-            s.exportAsynchronously {
-                DispatchQueue.main.async {
-                    timer.invalidate()
-                    exports[id] = nil
-                    switch s.status {
-                    case .completed: reply(a, ["path": out])
-                    case .cancelled: try? FileManager.default.removeItem(atPath: out); reply(a, ["error": "Cancelled"])
-                    default: reply(a, ["error": s.error?.localizedDescription ?? "Export failed"])
+            exports[id] = Task { @MainActor in
+                let progress = Task { @MainActor in
+                    for await state in s.states(updateInterval: 0.3) {
+                        if case .exporting(let p) = state { Host.emit("files.export", ["id": id, "value": p.fractionCompleted]) }
                     }
+                }
+                defer { progress.cancel(); exports[id] = nil }
+                do {
+                    try await s.export(to: url(out), as: type)
+                    reply(a, ["path": out])
+                } catch {
+                    let cancelled = Task.isCancelled || error is CancellationError
+                    if cancelled { try? FileManager.default.removeItem(atPath: out) }
+                    reply(a, ["error": cancelled ? "Cancelled" : error.localizedDescription])
                 }
             }
             return nil
         }
         on("files.export.cancel") { a in
-            exports[a.str("id")]?.cancelExport()
+            exports[a.str("id")]?.cancel()
             return nil
         }
     }

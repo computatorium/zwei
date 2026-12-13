@@ -16,7 +16,7 @@ end
 local function redraw(self) N.host("ui.redraw", { app = self._id, tree = self.ui ~= nil }) end
 
 local function run(self, fn, ...)
-  local t = task.go(fn, ...)
+  local t = task.act(fn, ...)
   if not t:done() then
     t.waiters[#t.waiters + 1] = function()
       if apps[self._id] == self then redraw(self) end

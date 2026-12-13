@@ -25,7 +25,7 @@ local function vault(name)
   error(name and ("no Obsidian vault named " .. name) or "no Obsidian vaults found", 0)
 end
 
-local function go(action, q) zwei.open(u.url("obsidian://" .. action, q)) end
+local function go(action, q) zwei.open(zwei.url.build("obsidian://" .. action, q)) end
 
 local function notes(v, query)
   local argv = { "find", v.path, "-name", "*.md", "-not", "-path", "*/.*" }

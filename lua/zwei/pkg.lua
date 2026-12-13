@@ -49,12 +49,24 @@ local function slug(s)
   return (s:lower():gsub("[^%w]+", "_"):gsub("^_+", ""):gsub("_+$", ""))
 end
 
-local OPTION_FIELDS <const> = { "type", "title", "choices", "provider", "min", "max", "step", "unit", "group", "order", "page", "tab", "subgroup" }
+local OPTION_FIELDS <const> = { "type", "title", "choices", "provider", "min", "max", "step", "unit", "group", "order", "page", "tab", "subgroup", "hidden" }
+
+-- Choices that name an app kit show its title ("iTerm", not "Iterm").
+local function titled(choices)
+  if type(choices) ~= "table" then return choices end
+  local out = {}
+  for i, c in ipairs(choices) do
+    local t = type(c) == "string" and require("zwei.kit").title(c)
+    out[i] = t and { value = c, title = t } or c
+  end
+  return out
+end
 
 local function define(prefix, o)
   local def = { key = o.key or (prefix .. "." .. o[1]), default = o[2] }
   if o.default ~= nil then def.default = o.default end
   for _, f in ipairs(OPTION_FIELDS) do def[f] = o[f] end
+  def.choices = titled(def.choices)
   N.opt_define(def)
   return def.key
 end
@@ -110,7 +122,11 @@ local function command(pkg, c)
     preview = c.preview, action = c.action, score = c.score, drill = c.drill, drill_title = c.drill_title,
   }
   if c.alias then
-    item.keywords = { c.alias, table.unpack(type(c.keywords) == "table" and c.keywords or { c.keywords }) }
+    local kw = {}
+    for _, list in ipairs { c.alias, c.keywords } do
+      for _, k in ipairs(type(list) == "table" and list or { list }) do kw[#kw + 1] = k end
+    end
+    item.keywords = kw
   end
   if c.view then
     item.run = function() zwei.push(type(c.view) == "function" and c.view() or c.view) end
@@ -119,7 +135,8 @@ local function command(pkg, c)
   end
   local ok, reason, fix = gate(pkg, c.needs)
   if not ok then block(item, reason, fix) end
-  local entry = { item = item, spec = c, pkg = pkg, namespace = namespace, source = source_name }
+  local entry = { item = item, spec = c, pkg = pkg, namespace = namespace, source = source_name,
+                  ltitle = title:lower(), lid = item.id:lower() }
   if c.alias then
     entry.aliases = {}
     for _, alias in ipairs(type(c.alias) == "table" and c.alias or { c.alias }) do
@@ -127,23 +144,20 @@ local function command(pkg, c)
     end
   end
   local previous = commands[item.id]
-  if previous then
-    local old_title = previous.item.title:lower()
-    if titles[old_title] == previous.source then titles[old_title] = nil end
-  end
-  titles[title:lower()] = source_name
+  if previous and titles[previous.ltitle] == previous.source then titles[previous.ltitle] = nil end
+  titles[entry.ltitle] = source_name
   commands[item.id] = entry
   command_lists[namespace] = command_lists[namespace] or {}
   local list = command_lists[namespace]
   if previous and previous.slot then list[previous.slot], entry.slot = entry, previous.slot
   else list[#list + 1], entry.slot = entry, #list + 1 end
-  for i, old in ipairs(pkg.commands) do
-    if old.item.id == item.id then
-      pkg.commands[i] = entry
-      return entry, fresh
-    end
+  local at = pkg.slots[item.id]
+  if at then
+    pkg.commands[at] = entry
+    return entry, fresh
   end
   pkg.commands[#pkg.commands + 1] = entry
+  pkg.slots[item.id] = #pkg.commands
   if c.state or c.when then pkg.live = true end
   return entry, fresh
 end
@@ -152,7 +166,7 @@ function zwei._alias_sources(key, target)
   local found = {}
   for id, entry in pairs(commands) do
     if entry.pkg.enabled and ((entry.aliases and entry.aliases[key]) or
-       (target and (target == id:lower() or target == entry.item.title:lower()))) then
+       (target and (target == entry.lid or target == entry.ltitle))) then
       found[entry.source] = true
     end
   end
@@ -160,14 +174,16 @@ function zwei._alias_sources(key, target)
   return found
 end
 
+local alias_cache
 local function aliases()
+  if alias_cache then return alias_cache end
   local by = {}
-  local ok, map = pcall(N.opt_get, "launcher.aliases")
-  for alias, target in pairs(ok and map or {}) do
+  for alias, target in pairs(zwei.option.get("launcher.aliases", {})) do
     local k = tostring(target):lower()
     by[k] = by[k] or {}
     table.insert(by[k], alias)
   end
+  alias_cache = by
   return by
 end
 
@@ -191,7 +207,7 @@ local function publish(pkg, namespace)
           shown = ok and v
         end
         if shown then
-          local a = alias[e.item.title:lower()] or alias[e.item.id:lower()]
+          local a = alias[e.ltitle] or alias[e.lid]
           e.item.alias = a or c.alias
           local ok = check_command(e)
           if c.state and ok then
@@ -230,7 +246,7 @@ end
 
 local function remember(spec)
   local name = assert(spec.name, "a package needs a name")
-  local pkg = { name = name, spec = spec, commands = {}, command_sources = {}, source_allowed = {},
+  local pkg = { name = name, spec = spec, commands = {}, slots = {}, command_sources = {}, source_allowed = {},
                 enabled = not (disabled[name] or disabled[spec.install_name]) }
   if not packages[name] then order[#order + 1] = name end
   packages[name] = pkg
@@ -350,9 +366,9 @@ local function find(name)
   name = RENAMED[name] or name
   local hit = commands[name]
   if hit then return hit end
-  local want = name:lower()
+  local want, short = name:lower(), slug(name)
   for id, e in pairs(commands) do
-    if e.item.title:lower() == want or id:match("[^.]+$") == slug(name) then return e end
+    if e.ltitle == want or id:match("[^.]+$") == short then return e end
   end
   local pkg = packages[want]
   if pkg and pkg.commands[1] then return pkg.commands[1] end
@@ -377,7 +393,7 @@ local function invoke(e, show, ...)
       if show and N.view_id() ~= id and not zwei.visible() then zwei.show() end
     end
   end
-  task.go(run, e.item, ...)
+  task.act(run, e.item, ...)
   return true
 end
 
@@ -401,6 +417,19 @@ function M.open(name)
 end
 
 function M.commands() return commands end
+
+---Install a package from a git URL or folder; replies once done and reloads.
+function M.install(source) return zwei._rpc["pkg.install"] { source = source } end
+function M.remove(name) return zwei._rpc["pkg.remove"] { name = name } end
+
+local function set_disabled(name, off)
+  local list = zwei.tbl.filter(N.opt_get("packages.disabled"), function(n) return n ~= name end)
+  if off then list[#list + 1] = name end
+  zwei.option.set("packages.disabled", list)
+  N.reload()
+end
+function M.enable(name) set_disabled(name, false) end
+function M.disable(name) set_disabled(name, true) end
 
 local function plugin_metadata(p, reserved)
   local spec = N.pkg_disabled_info(p.name) or {}
@@ -494,6 +523,7 @@ function M.boot(init, enable, owner)
   for _, fn in ipairs(setups) do zwei._guarded("setup", fn) end
   setups = {}
   zwei.option.watch("launcher.aliases", function()
+    alias_cache = nil
     N.refresh("apps")
     for _, name in ipairs(order) do
       if packages[name].enabled then

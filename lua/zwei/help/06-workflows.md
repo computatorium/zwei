@@ -73,7 +73,7 @@ Select a block to edit it in the inspector: its name and each of its fields. Lis
 | Delete | Delete the selected blocks or wire |
 | ⌘Z and ⇧⌘Z | Undo and redo, including Lua edits |
 | ⌘C, ⌘X and ⌘V | Copy, cut and paste blocks (pasting workflow Lua adds its blocks) |
-| ⌘A | Select all blocks; Shift-click adds or removes one |
+| ⌘A | Select all blocks; Shift-click adds or removes one; drag on empty canvas to select a group |
 | ⌘D | Duplicate the selected blocks with the wires between them |
 | ⌘R | Run |
 | ⌘L | Tidy Up |
@@ -82,7 +82,7 @@ Select a block to edit it in the inspector: its name and each of its fields. Lis
 | Space or Return | Add a block |
 | Escape | Deselect |
 
-Scroll to pan; pinch or ⌘-scroll to zoom. Blocks snap to the grid; hold ⌘ while dragging to place them freely. Drag a block onto the toolbox to delete it.
+Scroll or Option-drag to pan; pinch or ⌘-scroll to zoom. Drag any selected block to move the whole selection. Blocks snap to the grid; hold ⌘ while dragging to place them freely. Drag blocks onto the toolbox to delete them.
 
 ## Run and debug
 

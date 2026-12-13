@@ -13,13 +13,6 @@ end
 
 local function profile() return zwei.opt.iterm.profile ~= "" and zwei.opt.iterm.profile or nil end
 
-local function guard(fn)
-  return function(...)
-    local ok, err = pcall(fn, ...)
-    if not ok then zwei.toast(tostring(err), { kind = "error", icon = ICON }) end
-  end
-end
-
 return {
   name = "iterm", title = "iTerm", icon = ICON, order = 63, needs = "kit:iterm",
   options = {
@@ -27,13 +20,13 @@ return {
   },
   commands = {
     { "iTerm: New Window Here", icon = ICON, subtitle = "At the front Finder folder", keywords = { "terminal", "shell" },
-      run = guard(function() it.open { dir = here(), profile = profile() } end) },
+      run = function() it.open { dir = here(), profile = profile() } end },
     { "iTerm: New Tab Here", icon = ICON, subtitle = "At the front Finder folder", keywords = { "terminal" },
-      run = guard(function() it.open { dir = here(), profile = profile(), tab = true } end) },
-    { "iTerm: Run Command…", icon = ICON, keywords = { "terminal", "shell", "exec" }, run = guard(function()
+      run = function() it.open { dir = here(), profile = profile(), tab = true } end },
+    { "iTerm: Run Command…", icon = ICON, keywords = { "terminal", "shell", "exec" }, run = function()
       local cmd = zwei.ask("Command", { placeholder = "npm test", icon = ICON })
       if cmd and cmd ~= "" then it.run { cmd = cmd, dir = here(), profile = profile() } end
-    end) },
+    end },
     { "iTerm: Profiles", icon = ICON, keywords = { "terminal" },
       view = { title = "iTerm Profiles", icon = ICON, placeholder = "Search profiles",
                items = function() return K.items("iterm", "profiles") end,
@@ -42,13 +35,11 @@ return {
       view = { title = "iTerm Sessions", icon = ICON, placeholder = "Search sessions",
                items = function() return K.items("iterm", "sessions") end,
                empty = { icon = "terminal", title = "No Sessions", subtitle = "iTerm isn't running or has no windows.",
-                         action = { "New Window", run = guard(function() it.open { dir = here(), profile = profile() } end) } } } },
-    { "iTerm: Split Vertically", icon = ICON, run = guard(function() it.split("vertical") end) },
-    { "iTerm: Split Horizontally", icon = ICON, run = guard(function() it.split("horizontal") end) },
+                         action = { "New Window", run = function() it.open { dir = here(), profile = profile() } end } } } },
+    { "iTerm: Split Vertically", icon = ICON, run = function() it.split("vertical") end },
+    { "iTerm: Split Horizontally", icon = ICON, run = function() it.split("horizontal") end },
   },
   actions = {
-    { "Run in iTerm", accepts = { "text" }, icon = "bundle:com.googlecode.iterm2", run = function(p)
-      zwei.go(guard(function() it.run { cmd = p.text, dir = here(), profile = profile() } end))
-    end },
+    { "Run in iTerm", accepts = { "text" }, icon = "bundle:com.googlecode.iterm2", run = function(p) it.run { cmd = p.text, dir = here(), profile = profile() } end },
   },
 }

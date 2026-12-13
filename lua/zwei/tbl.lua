@@ -29,7 +29,12 @@ end
 function M.keys(t)
   local out = {}
   for k in pairs(t) do out[#out + 1] = k end
-  table.sort(out, function(a, b) return tostring(a) < tostring(b) end)
+  table.sort(out, function(a, b)
+    local na, nb = type(a) == "number", type(b) == "number"
+    if na and nb then return a < b end
+    if na ~= nb then return na end
+    return tostring(a) < tostring(b)
+  end)
   return out
 end
 

@@ -7,8 +7,6 @@ local players <const> = {
   { id = "com.apple.Music", name = "Music" },
 }
 
-local function running(p) return N.host("app.running.one", { id = p.id }) ~= nil end
-
 local function tell(p, body)
   return zwei.sh({ "osascript", "-e", "tell application " .. zwei.str.applescript(p.name) .. " to " .. body }, { timeout = 4 })
 end
@@ -16,7 +14,7 @@ end
 function M.player()
   local want = zwei.opt.media and zwei.opt.media.player or "auto"
   for _, p in ipairs(players) do
-    if (want == "auto" or want == p.name) and running(p) then return p end
+    if (want == "auto" or want == p.name) and zwei.app.running(p.id) then return p end
   end
 end
 

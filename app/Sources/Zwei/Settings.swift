@@ -56,6 +56,7 @@ struct Page: Identifiable {
     let icon: String
     let group: String
     let options: [Opt]
+    var line = 0
 
     var tabs: [String] {
         var out: [String] = []
@@ -133,9 +134,12 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var outlineSelection: String?
     @Published var showsOutline = true
     @Published var expandedOutline = Set<String>()
-    @Published var packages: [[String: Any]] = []
+    @Published var packages: [[String: Any]] = [] { didSet { families = Self.group(packages) } }
+    private(set) var families: [(name: String, packages: [[String: Any]])] = []
     @Published var search = ""
     @Published var writeError: String?
+    @Published var showsCode = false
+    private(set) var source: InitSource?
     @Published private(set) var aliasConflicts: [AliasConflict] = []
     @Published private(set) var aliasRevision = 0
     private(set) var failedOption: Opt?
@@ -146,6 +150,23 @@ final class SettingsModel: ObservableObject {
     private var aliasesEdited = false
 
     var tabs: [Page] { pages.filter { $0.group == "Zwei" && $0.id != "packages" && !$0.options.isEmpty } }
+    static let familyOrder = ["Search", "System", "Time & Tasks", "App Integrations", "Develop & Automate"]
+
+    /// Packages by family in display order, then by `order` and title; ungrouped ones last as "Installed".
+    private static func group(_ packages: [[String: Any]]) -> [(name: String, packages: [[String: Any]])] {
+        let groups = Dictionary(grouping: packages) { $0.str("group").nilIfEmpty ?? "Installed" }
+        let names = familyOrder.filter { groups[$0] != nil }
+            + groups.keys.filter { !familyOrder.contains($0) && $0 != "Installed" }.sorted()
+            + (groups["Installed"] == nil ? [] : ["Installed"])
+        return names.map { name in
+            (name, groups[name, default: []].sorted { a, b in
+                let x = (a["order"] as? NSNumber)?.doubleValue ?? .infinity
+                let y = (b["order"] as? NSNumber)?.doubleValue ?? .infinity
+                return x != y ? x < y : a.str("title").localizedStandardCompare(b.str("title")) == .orderedAscending
+            })
+        }
+    }
+
     func page(_ id: String) -> Page? { pages.first { $0.id == id } }
     func packagePage(_ id: String) -> Page? { pages.first { $0.id == id && $0.group != "Zwei" } }
     func option(_ key: String) -> Opt? { pages.lazy.flatMap(\.options).first { $0.key == key } }
@@ -208,6 +229,7 @@ final class SettingsModel: ObservableObject {
             target = SettingsAnchor.visibleOption(key)
         }
         scrollTarget = target ?? selection
+        if showsCode { source?.reveal(codeLine()) }
         if focus != key { focus = key }
         if outlineSelection != selection { outlineSelection = selection }
         if tab != owner { tab = owner }
@@ -216,6 +238,36 @@ final class SettingsModel: ObservableObject {
             focusRequest += 1
         }
         navigationChanged?()
+    }
+
+    /// The init.lua line for the current selection: its option's, else its page's.
+    func codeLine() -> Int {
+        let parts = (outlineSelection ?? "").split(separator: "|", maxSplits: 1).map(String.init)
+        var line = 0
+        if parts.count == 2 {
+            switch parts[0] {
+            case "option", "group", "subgroup":
+                if let o = option(parts[1]), source?.owns(o.source) != false { line = o.line }
+            case "package": line = packagePage(parts[1])?.line ?? 0
+            case "tab": line = page(parts[1].components(separatedBy: "|")[0])?.line ?? 0
+            default: break
+            }
+        }
+        return line > 0 ? line : (tab == "packages" ? 0 : page(tab)?.line ?? 0)
+    }
+
+    func toggleCode() {
+        if showsCode {
+            guard source?.save() != false else { return }
+            showsCode = false
+        } else {
+            let s = source ?? InitSource()
+            source = s
+            s.load()
+            if !search.isEmpty { search = "" }
+            showsCode = true
+            s.reveal(codeLine())
+        }
     }
 
     func pendingScroll(in category: String) -> String? {
@@ -241,6 +293,7 @@ final class SettingsModel: ObservableObject {
     }
 
     func reload() {
+        source?.refresh()
         sources = nil
         Looks.invalidate()
         Trace.span("Settings schema") { reloadOptions() }
@@ -254,7 +307,7 @@ final class SettingsModel: ObservableObject {
         guard schema["pages"] != nil else { return }
         pages = schema.list("pages").map { p in
             Page(id: p.str("id"), title: p.str("title"), icon: p.str("icon"), group: p.str("group"),
-                 options: p.list("options").map(Opt.init).filter { $0.key != "packages.disabled" })
+                 options: p.list("options").map(Opt.init).filter { $0.key != "packages.disabled" }, line: p.int("line"))
         }
         aliasRevision += 1
     }
@@ -340,7 +393,7 @@ final class SettingsModel: ObservableObject {
             if let oi = p.options.firstIndex(where: { $0.key == key }) {
                 var opts = p.options
                 opts[oi] = Opt(d)
-                pages[pi] = Page(id: p.id, title: p.title, icon: p.icon, group: p.group, options: opts)
+                pages[pi] = Page(id: p.id, title: p.title, icon: p.icon, group: p.group, options: opts, line: p.line)
             }
         }
     }
@@ -385,10 +438,10 @@ final class Settings: NSObject, NSWindowDelegate {
     private var pending = false
     private var watch: AnyCancellable?
 
-    static func openConfig(_ option: Opt? = nil) {
+    static func openConfig(_ option: Opt? = nil, line: Int = 0) {
         let path = option.map(\.source).flatMap { $0.isEmpty ? nil : $0 }
         let target = path.map { Lua.literal($0) } ?? "zwei.paths.init"
-        let line = option?.line ?? 0
+        let line = option?.line ?? line
         Core.call("eval", ["code": "zwei.edit(\(target), \(max(line, 1)))"])
     }
 
@@ -455,7 +508,160 @@ final class Settings: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        model.source?.save()
         Launcher.shared.restoreWindowLevel()
+    }
+}
+
+/// init.lua in the shared Lua editor, for the Settings code view.
+final class InitSource: ObservableObject {
+    let code = CodeView()
+    let scroll = NSScrollView()
+    @Published private(set) var dirty = false
+    @Published private(set) var errors: [String] = []
+    @Published var failure: String?
+    private(set) var path = ""
+    private var saved = ""
+    private var line = 0
+
+    init() {
+        let types = Config.paths.str("types")
+        code.luaTypes = types.isEmpty ? nil : URL(fileURLWithPath: types, isDirectory: true)
+        code.install(in: scroll)
+        scroll.drawsBackground = false
+        code.onSave = { [weak self] in self?.save() }
+        NotificationCenter.default.addObserver(forName: NSText.didChangeNotification, object: code, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            let d = self.code.string != self.saved
+            if d != self.dirty { self.dirty = d }
+        }
+    }
+
+    /// The file written: init.lua, or what a symlinked init.lua points at.
+    private var target: URL { URL(fileURLWithPath: path).resolvingSymlinksInPath() }
+
+    func owns(_ file: String) -> Bool {
+        file.isEmpty || file == path || URL(fileURLWithPath: file).resolvingSymlinksInPath() == target
+    }
+
+    func load() {
+        path = Config.paths.str("init")
+        guard !dirty else { return refreshErrors() }
+        saved = (try? String(contentsOf: target, encoding: .utf8)) ?? ""
+        code.setSource(saved)
+        refreshErrors()
+    }
+
+    /// After a reload: pick up the file unless there are unsaved edits.
+    func refresh() {
+        load()
+    }
+
+    func revert() {
+        dirty = false
+        failure = nil
+        load()
+    }
+
+    private func refreshErrors() {
+        let name = (path as NSString).lastPathComponent
+        let e = (Core.dict("status")["errors"] as? [String] ?? []).filter {
+            $0.hasPrefix(name + ":") || (!path.isEmpty && ($0.contains(path) || $0.contains(target.path)))
+        }
+        if e != errors { errors = e }
+    }
+
+    func reveal(_ n: Int) {
+        line = n
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.line > 0, self.scroll.window != nil else { return }
+            self.code.reveal(line: self.line)
+        }
+    }
+
+    func revealPending() { reveal(line) }
+
+    /// The line an error names in init.lua, if any.
+    func line(of error: String) -> Int? {
+        for p in [path, target.path, (path as NSString).lastPathComponent] where !p.isEmpty {
+            guard let r = error.range(of: p + ":") else { continue }
+            let n = error[r.upperBound...].prefix { $0.isNumber }
+            if let i = Int(n) { return i }
+        }
+        return nil
+    }
+
+    /// Write atomically and reload; false when the write fails.
+    @discardableResult
+    func save() -> Bool {
+        guard dirty else { return true }
+        let url = target
+        do {
+            let disk = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            guard disk == saved else {
+                throw NSError(domain: "zwei", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                    "init.lua changed on disk. Copy your edits, choose Revert, then paste them back."])
+            }
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let text = code.string
+            try Data(text.utf8).write(to: url, options: .atomic)
+            saved = text
+            dirty = false
+            failure = nil
+        } catch {
+            failure = error.localizedDescription
+            return false
+        }
+        do { try Core.checked("reload") } catch { failure = "Saved, but Zwei couldn’t reload. \(error.localizedDescription)" }
+        return true
+    }
+}
+
+private struct InitCodeEditor: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var source: InitSource
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(source.errors.enumerated()), id: \.offset) { _, e in
+                bar(e, systemImage: "exclamationmark.triangle.fill", line: source.line(of: e))
+            }
+            if let f = source.failure { bar(f, systemImage: "xmark.octagon.fill", line: nil, dismiss: true) }
+            EditorHost(source: source)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { source.revealPending() }
+    }
+
+    private func bar(_ text: String, systemImage: String, line: Int?, dismiss: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: UI.Space.s) {
+            Image(systemName: systemImage).foregroundStyle(.orange)
+            Text(text).font(.callout).textSelection(.enabled).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+            if let line { Button("Line \(line)") { source.reveal(line) }.buttonStyle(.link).font(.callout) }
+            if dismiss {
+                Button("Revert") { source.revert() }.buttonStyle(.link).font(.callout).disabled(!source.dirty)
+                Button { source.failure = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).accessibilityLabel("Dismiss")
+            }
+        }
+        .padding(.horizontal, UI.Space.m).padding(.vertical, UI.Space.s)
+        .background(Color.orange.opacity(0.12))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private struct EditorHost: NSViewRepresentable {
+        let source: InitSource
+
+        func makeNSView(context: Context) -> NSView {
+            let box = NSView()
+            source.scroll.removeFromSuperview()
+            source.scroll.frame = box.bounds
+            source.scroll.autoresizingMask = [.width, .height]
+            box.addSubview(source.scroll)
+            return box
+        }
+
+        func updateNSView(_ box: NSView, context: Context) {}
     }
 }
 
@@ -473,6 +679,8 @@ struct SettingsView: View {
             Group {
                 if !model.search.trimmingCharacters(in: .whitespaces).isEmpty {
                     SearchResults(model: model)
+                } else if model.showsCode, let source = model.source {
+                    InitCodeEditor(model: model, source: source)
                 } else if model.tab == "packages" {
                     PackagesView(model: model)
                 } else {
@@ -484,6 +692,18 @@ struct SettingsView: View {
                 ToolbarItem(placement: .navigation) {
                     Button("Toggle Sidebar", systemImage: "sidebar.leading") { withAnimation { model.showsOutline.toggle() } }
                         .help(model.showsOutline ? "Hide Sidebar" : "Show Sidebar")
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if model.showsCode {
+                        Button("Open in Editor", systemImage: "arrow.up.forward.app") {
+                            model.source?.save()
+                            Settings.openConfig(nil, line: model.codeLine())
+                        }
+                        .help("Open init.lua in Your Editor")
+                    }
+                    Button(model.showsCode ? "Show Settings" : "Edit init.lua",
+                           systemImage: model.showsCode ? "slider.horizontal.3" : "curlybraces") { model.toggleCode() }
+                        .help(model.showsCode ? "Show Settings (saves init.lua)" : "Edit init.lua")
                 }
             }
         }
@@ -512,7 +732,7 @@ struct PageView: View {
             if page.options.isEmpty {
                 Label("No Options", systemImage: "slider.horizontal.3")
                     .foregroundStyle(.secondary)
-                    .padding(.top, 18)
+                    .padding(.top, UI.Space.l)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .settingsColumn()
             } else {
@@ -547,7 +767,7 @@ private struct CategoryForm: View {
 
     private struct Row: Identifiable {
         enum Content {
-            case preview, emptyPackages, package([String: Any]), tab(String), group(String), subgroup(String), option(Opt)
+            case preview, emptyPackages, family(String), package([String: Any]), tab(String), group(String), subgroup(String), option(Opt)
         }
         let id: String
         let content: Content
@@ -563,10 +783,13 @@ private struct CategoryForm: View {
             }
             let pages = Dictionary(model.pages.filter { $0.group != "Zwei" }.map { ($0.id, $0) },
                                    uniquingKeysWith: { first, _ in first })
-            for package in model.packages {
-                let name = package.str("name")
-                rows.append(Row(id: SettingsAnchor.package(name), content: .package(package)))
-                if let page = pages[name] { appendPage(page, to: &rows) }
+            for family in model.families {
+                rows.append(Row(id: "family|" + family.name, content: .family(family.name)))
+                for package in family.packages {
+                    let name = package.str("name")
+                    rows.append(Row(id: SettingsAnchor.package(name), content: .package(package)))
+                    if let page = pages[name] { appendPage(page, to: &rows) }
+                }
             }
         } else if let page = model.page(id) {
             if id == "appearance" { rows.append(Row(id: "preview", content: .preview)) }
@@ -620,7 +843,7 @@ private struct CategoryForm: View {
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.vertical, 16)
+                .padding(.vertical, UI.Space.l)
                 .settingsColumn()
             }
             .scrollEdgeEffectStyle(.hard, for: .top)
@@ -685,23 +908,27 @@ private struct CategoryForm: View {
     @ViewBuilder private func item(_ row: Row) -> some View {
         switch row.content {
         case .preview:
-            AppearancePreview(model: model).padding(.bottom, 12)
+            AppearancePreview(model: model).padding(.bottom, UI.Space.m)
         case .emptyPackages:
-            Label("No Packages", systemImage: "shippingbox").foregroundStyle(.secondary).padding(.vertical, 16)
+            Label("No Packages", systemImage: "shippingbox").foregroundStyle(.secondary).padding(.vertical, UI.Space.l)
+        case .family(let title):
+            Text(title).font(.title3.weight(.semibold))
+                .padding(.top, UI.Space.xl).padding(.bottom, UI.Space.xxs)
+                .accessibilityAddTraits(.isHeader)
         case .package(let package):
             PackageRow(model: model, p: package)
-                .padding(14)
-                .background(Color.primary.opacity(0.045), in: .rect(cornerRadius: 10))
-                .padding(.top, 12)
-                .padding(.bottom, 5)
+                .padding(UI.Space.m)
+                .background(Color.primary.opacity(0.045), in: .rect(cornerRadius: UI.Radius.tile))
+                .padding(.top, UI.Space.m)
+                .padding(.bottom, UI.Space.xs)
         case .tab(let title):
             Text(title).font(.title2.weight(.semibold))
-                .padding(.top, 12).padding(.bottom, 4)
+                .padding(.top, UI.Space.m).padding(.bottom, UI.Space.xs)
                 .accessibilityAddTraits(.isHeader)
         case .group(let title):
             if !title.isEmpty {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 4).padding(.top, 12).padding(.bottom, 6)
+                    .padding(.horizontal, UI.Space.xs).padding(.top, UI.Space.m).padding(.bottom, UI.Space.s)
                     .accessibilityAddTraits(.isHeader)
             } else {
                 Color.clear.frame(height: 8).accessibilityHidden(true)
@@ -714,7 +941,7 @@ private struct CategoryForm: View {
         case .option(let option):
             card(row) {
                 if Looks.replaced.contains(option.key) {
-                    Looks.picker(model, key: option.key).padding(.vertical, 4)
+                    Looks.picker(model, key: option.key).padding(.vertical, UI.Space.xs)
                 } else {
                     OptionRow(opt: option, set: { [weak model] in _ = model?.set(option.key, $0) },
                               reset: { [weak model] in model?.reset(option.key) }, drafts: model)
@@ -738,17 +965,17 @@ private struct CategoryForm: View {
     }
 
     private func card(_ row: Row, @ViewBuilder content: () -> some View) -> some View {
-        let upper: CGFloat = row.top ? 10 : 0
-        let lower: CGFloat = row.bottom ? 10 : 0
+        let upper = row.top ? UI.Radius.tile : 0
+        let lower = row.bottom ? UI.Radius.tile : 0
         let selected = model.focus.map { !model.focusGroup && SettingsAnchor.visibleOption($0) == row.id } ?? false
         return VStack(alignment: .leading, spacing: 0) { content() }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.vertical, 9)
+            .padding(.horizontal, UI.Space.m).padding(.vertical, UI.Space.s)
             .background(selected ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.045),
                         in: UnevenRoundedRectangle(topLeadingRadius: upper, bottomLeadingRadius: lower,
                                                    bottomTrailingRadius: lower, topTrailingRadius: upper))
             .overlay(alignment: .bottom) {
-                if !row.bottom { Divider().padding(.horizontal, 14) }
+                if !row.bottom { Divider().padding(.horizontal, UI.Space.m) }
             }
     }
 
@@ -962,7 +1189,10 @@ struct OptionRow: View {
     }
 
     private func label(_ s: String) -> String {
-        opt.choiceTitles[s] ?? (s.isEmpty ? "None" : s.replacingOccurrences(of: "_", with: " ").capitalized)
+        if let t = opt.choiceTitles[s] { return t }
+        if s.isEmpty { return "None" }
+        guard s.allSatisfy({ ("a"..."z").contains($0) || $0 == "_" || $0 == " " }) else { return s }
+        return s.split(whereSeparator: { $0 == "_" || $0 == " " }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
     private var structured: Bool {
@@ -1014,9 +1244,15 @@ struct OptionRow: View {
                           step: opt.step ?? 1, unit: opt.unit, integer: false, commit: { set($0) })
             }
         case "duration":
-            DurationRow(title: opt.title, seconds: (opt.value as? NSNumber)?.doubleValue ?? 0, commit: { set($0) })
+            DurationRow(title: opt.title, seconds: (opt.value as? NSNumber)?.doubleValue ?? 0, min: opt.min, max: opt.max, commit: { set($0) })
         case "color":
-            ColorRow(title: opt.title, hex: opt.value as? String ?? "", alpha: ColorRow.translucent.contains(opt.key), commit: { set($0) })
+            if opt.key.hasPrefix("appearance.token_") {
+                let kind = String(opt.key.dropFirst("appearance.token_".count))
+                ColorRow(title: opt.title, hex: opt.value as? String ?? "", automatic: Theme.current.spanColor(kind),
+                         empty: Theme.current.tokens[kind] == nil ? "From Accent" : "From Theme", commit: { set($0) })
+            } else {
+                ColorRow(title: opt.title, hex: opt.value as? String ?? "", alpha: ColorRow.translucent.contains(opt.key), commit: { set($0) })
+            }
         case "hotkey" where opt.key == "launcher.hotkey":
             LauncherShortcutControl(opt: opt, set: set)
         case "hotkey":
@@ -1256,11 +1492,16 @@ struct SliderRow: View {
 struct DurationRow: View {
     let title: String
     let seconds: Double
+    var min: Double? = nil
+    var max: Double? = nil
     let commit: (Double) -> Void
 
     var body: some View {
-        LabeledContent(title) {
-            StepControl(duration: true, properties: ["value": seconds, "accessibilityLabel": title], commit: commit).fixedSize()
+        var properties: [String: Any] = ["value": seconds, "accessibilityLabel": title]
+        if let min { properties["min"] = min }
+        if let max { properties["max"] = max }
+        return LabeledContent(title) {
+            StepControl(duration: true, properties: properties, commit: commit).fixedSize()
         }
     }
 }
@@ -1320,7 +1561,7 @@ struct TextRow: View {
                 .onSubmit(save)
                 .focused($focused)
                 .onChange(of: focused) { _, f in if !f { save() } }
-                .onChange(of: source) { _, v in text = v; submitted = nil }
+                .onChange(of: source) { _, v in if !focused { text = v; submitted = nil } }
                 .onDisappear(perform: save)
         }
     }
@@ -1330,13 +1571,15 @@ struct ColorRow: View {
     let title: String
     let hex: String
     var alpha = false
+    var automatic: NSColor = .controlAccentColor
+    var empty = "Automatic"
     let commit: (String) -> Void
 
     /// Colours that may be see-through, written as #rrggbbaa.
     static let translucent: Set<String> = ["appearance.tint", "appearance.background", "appearance.accent",
                                            "appearance.separator", "appearance.selection_color"]
 
-    private var shown: NSColor { NSColor(hex: hex) ?? .controlAccentColor }
+    private var shown: NSColor { NSColor(hex: hex) ?? automatic }
 
     static func hex(_ c: NSColor, alpha: Bool = false) -> String? {
         guard let n = c.usingColorSpace(.sRGB) else { return nil }
@@ -1349,10 +1592,10 @@ struct ColorRow: View {
         LabeledContent(title) {
             HStack(spacing: 8) {
                 if hex.isEmpty {
-                    Text("Automatic").foregroundStyle(.secondary)
+                    Text(empty).foregroundStyle(.secondary)
                 } else {
                     Button { commit("") } label: { Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(.secondary) }
-                        .buttonStyle(.plain).help("Use Automatic")
+                        .buttonStyle(.plain).help("Use \(empty)").accessibilityLabel("Use \(empty)")
                 }
                 ColorPicker(title, selection: Binding(get: { Color(nsColor: shown) }, set: { c in
                     let h = Self.hex(NSColor(c), alpha: alpha)
@@ -1365,39 +1608,64 @@ struct ColorRow: View {
 }
 
 struct ListField: View {
-    let title: String
-    @State var text: String
-    let commit: ([String]) -> Void
-
-    init(title: String, items: [String], commit: @escaping ([String]) -> Void) {
-        self.title = title
-        _text = State(initialValue: items.joined(separator: ", "))
-        self.items = items
-        self.commit = commit
+    private struct Row: Identifiable {
+        let id = UUID()
+        var text: String
     }
 
+    let title: String
     let items: [String]
+    let commit: ([String]) -> Void
+    @State private var rows: [Row] = []
+    @FocusState private var focused: UUID?
 
-    @FocusState private var focused: Bool
+    private var values: [String] {
+        rows.map { $0.text.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
 
-    @State private var submitted: [String]?
+    private func load() { rows = items.map { Row(text: $0) } }
 
     private func save() {
-        let v = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard v != items, v != submitted else { return }
-        submitted = v
-        commit(v)
+        let v = values
+        if v != items { commit(v) }
+    }
+
+    private func edit(_ change: (inout [Row]) -> Void) {
+        change(&rows)
+        save()
     }
 
     var body: some View {
-        LabeledContent(title) {
-            TextField(title, text: $text).labelsHidden().textFieldStyle(.roundedBorder)
-                .onSubmit(save)
-                .focused($focused)
-                .onChange(of: focused) { _, f in if !f { save() } }
-                .onChange(of: items) { _, v in text = v.joined(separator: ", "); submitted = nil }
-                .onDisappear(perform: save)
+        VStack(alignment: .leading, spacing: UI.Space.xs + 2) {
+            HStack {
+                Text(title)
+                Spacer()
+                Button {
+                    let r = Row(text: "")
+                    rows.append(r)
+                    focused = r.id
+                } label: { Label("Add", systemImage: "plus") }
+            }
+            ForEach($rows) { $row in
+                let i = rows.firstIndex { $0.id == row.id } ?? 0
+                HStack {
+                    TextField("Item", text: $row.text).labelsHidden().textFieldStyle(.roundedBorder)
+                        .focused($focused, equals: row.id)
+                        .onSubmit(save)
+                    Button { edit { $0.swapAt(i, i - 1) } } label: { Image(systemName: "chevron.up") }
+                        .disabled(i == 0).accessibilityLabel("Move Up")
+                    Button { edit { $0.swapAt(i, i + 1) } } label: { Image(systemName: "chevron.down") }
+                        .disabled(i == rows.count - 1).accessibilityLabel("Move Down")
+                    Button { edit { $0.remove(at: i) } } label: { Image(systemName: "minus.circle") }
+                        .accessibilityLabel("Remove")
+                }
+                .buttonStyle(.borderless)
+            }
         }
+        .onAppear(perform: load)
+        .onChange(of: items) { if focused == nil, $1 != values { load() } }
+        .onChange(of: focused) { save() }
+        .onDisappear(perform: save)
     }
 }
 
@@ -1597,7 +1865,6 @@ struct MapTable: View {
     @State private var order = [KeyPathComparator(\Row.key, comparator: .localizedStandard)]
     @State private var picked = Set<Row.ID>()
     @State private var work: DispatchWorkItem?
-    @State private var aliasError = ""
 
     private var columns: (String, String) {
         switch key {
@@ -1618,6 +1885,21 @@ struct MapTable: View {
         return out
     }
 
+    private func norm(_ k: String) -> String {
+        key == "launcher.aliases" ? k.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+            : k.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Keys used by more than one row; nothing saves until they are unique.
+    private var duplicates: [String] {
+        var seen = Set<String>(), out: [String] = []
+        for r in rows {
+            let k = norm(r.key)
+            if !k.isEmpty, !seen.insert(k).inserted, !out.contains(k) { out.append(k) }
+        }
+        return out
+    }
+
     private func load(_ m: [String: String]) {
         rows = m.map { Row(key: $0.key, value: $0.value) }.sorted(using: order)
     }
@@ -1625,18 +1907,7 @@ struct MapTable: View {
     private func save(now: Bool = false) {
         work?.cancel()
         work = nil
-        if key == "launcher.aliases" {
-            var aliases: [String: String] = [:]
-            for row in rows {
-                let alias = row.key.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
-                if alias.isEmpty { continue }
-                if let target = aliases.updateValue(row.value, forKey: alias) {
-                    aliasError = "“\(row.key)” is assigned to both \(target) and \(row.value). Give each target a different alias."
-                    return
-                }
-            }
-            aliasError = ""
-        }
+        guard duplicates.isEmpty else { return }
         let out = current
         guard out != map else { return }
         if now { return commit(out) }
@@ -1670,7 +1941,11 @@ struct MapTable: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-            if !aliasError.isEmpty { Label(aliasError, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary) }
+            if !duplicates.isEmpty {
+                Label("\(duplicates.map { "“\($0)”" }.joined(separator: ", ")) \(duplicates.count == 1 ? "is" : "are") used more than once. Rename or remove the extra rows; changes save once each \(columns.0.lowercased()) is unique.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+            }
             Table(rows, selection: $picked, sortOrder: $order) {
                 TableColumn(columns.0, value: \.key, comparator: .localizedStandard) { row in
                     TextField(columns.0, text: bind(row.id, \.key)).labelsHidden().onSubmit { save(now: true) }
@@ -1835,12 +2110,24 @@ final class HotkeyButton: NSButton {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, e.window === self.window else { return e }
             let c = Keys.chord(e)
+            if !["escape", "delete"].contains(c), !Self.valid(c) {
+                NSSound.beep()
+                self.title = "Add ⌘, ⌥, ⌃ or ⇧"
+                return nil
+            }
             self.stop()
             if c == "escape" { return nil }
             self.chord = c == "delete" ? "" : c
             self.onChange?(self.chord)
             return nil
         }
+    }
+
+    /// A modifier, or a function key on its own.
+    static func valid(_ chord: String) -> Bool {
+        let parts = chord.split(separator: "+", omittingEmptySubsequences: false)
+        if parts.count > 1 { return true }
+        return chord.count > 1 && chord.first == "f" && chord.dropFirst().allSatisfy(\.isNumber)
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -1907,7 +2194,7 @@ private struct PackageControlStyle: ButtonStyle {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 7)
+        let shape = RoundedRectangle(cornerRadius: UI.Radius.control)
         let glass = enabled && !reduceTransparency
         let tint: Color? = prominent ? .accentColor : nil
         return configuration.label
@@ -2029,7 +2316,7 @@ private struct SettingsSidebar: View {
         }
         rows.append(Row(id: "packages", page: "packages", title: "Packages", icon: "shippingbox", disclosure: "packages"))
         if model.expandedOutline.contains("packages") {
-            for package in model.packages {
+            for package in model.families.flatMap(\.packages) {
                 let name = package.str("name")
                 let key = SettingsAnchor.package(name)
                 let page = model.packagePage(name)
@@ -2135,10 +2422,10 @@ private struct SettingsSidebar: View {
                 TextField("Git URL or Folder", text: $source)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, UI.Space.s)
                     .frame(minWidth: 0, maxWidth: .infinity)
                     .frame(height: 28)
-                    .background(.quaternary, in: .rect(cornerRadius: 7))
+                    .background(.quaternary, in: .rect(cornerRadius: UI.Radius.control))
                     .accessibilityLabel("Git URL or Folder")
                     .onSubmit(install)
                 Button("Install", action: install)
@@ -2148,8 +2435,8 @@ private struct SettingsSidebar: View {
             }
         }
         .controlSize(.small)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, UI.Space.m)
+        .padding(.vertical, UI.Space.s)
     }
 
     private func packageActionIcon(_ name: String) -> some View {
@@ -2179,7 +2466,7 @@ struct PackagesView: View {
 private extension View {
     func settingsColumn() -> some View {
         frame(maxWidth: 684)
-            .padding(.horizontal, 30)
+            .padding(.horizontal, UI.Space.xl)
             .frame(maxWidth: .infinity)
     }
 }

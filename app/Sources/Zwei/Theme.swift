@@ -47,6 +47,7 @@ struct Theme {
     /// The selected row's fill when `selection` is "accent"; the accent when unset.
     var selectionColor: NSColor?
     var onAccent = NSColor.white
+    var selectionText: NSColor?
     var text = NSColor.labelColor
     var dim = Theme.dimDefault
     var faint = NSColor.tertiaryLabelColor
@@ -135,7 +136,17 @@ struct Theme {
         return "symbol:" + spec
     }
 
-    static var current = Theme()
+    static var current = Theme() { didSet { launcher = current.topMode.isEmpty ? current : current.joinedNotch } }
+    /// The launcher's theme: `current`, on true black in the notch layouts. Nothing else turns black.
+    private(set) static var launcher = Theme()
+
+    /// The theme for views in `window`: the launcher's inside its panel, `current` elsewhere.
+    static func of(_ window: NSWindow?) -> Theme {
+        window != nil && window === launcherWindow ? launcher : current
+    }
+
+    /// The launcher's panel, set when it is made; read here so views styling during the launcher's own init don't recurse into it.
+    static weak var launcherWindow: NSWindow?
 
     static func reload() {
         fonts = [:]
@@ -233,8 +244,8 @@ struct Theme {
         t.preview = l.str("launcher.preview").isEmpty ? "auto" : l.str("launcher.preview")
         t.placeholder = l.str("launcher.placeholder").isEmpty ? "Search" : l.str("launcher.placeholder")
         if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency, t.material != "solid" { t.material = "solid" }
-        if !t.topMode.isEmpty { t.joinNotch() }
-        t.onAccent = NSColor(hex: s("selection_text")) ?? t.accentInk
+        t.selectionText = NSColor(hex: s("selection_text"))
+        t.onAccent = t.selectionText ?? t.accentInk
         return t
     }
 
@@ -250,11 +261,14 @@ struct Theme {
         return 0.2126 * f(c.redComponent) + 0.7152 * f(c.greenComponent) + 0.0722 * f(c.blueComponent)
     }
 
-    /// True when white text reads better than black on `c`.
-    static func isDark(_ c: NSColor) -> Bool {
-        let l = lum(c)
-        return 1.05 / (l + 0.05) >= (l + 0.05) / 0.05
+    /// WCAG contrast ratio between two colours.
+    static func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        let x = lum(a), y = lum(b)
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
     }
+
+    /// True when white text reads better than black on `c`.
+    static func isDark(_ c: NSColor) -> Bool { contrast(c, .white) >= contrast(c, .black) }
 
     static func glassContentAppearance(over overlay: NSColor) -> NSAppearance? {
         guard let overlay = overlay.usingColorSpace(.sRGB) else { return nil }
@@ -263,16 +277,16 @@ struct Theme {
         guard let darkest = NSColor.black.blended(withFraction: alpha, of: fill),
               let lightest = NSColor.white.blended(withFraction: alpha, of: fill) else { return nil }
         let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        if (lum(darkest) + 0.05) / 0.05 >= 4.5 {
+        if contrast(darkest, .black) >= 4.5 {
             return NSAppearance(named: highContrast ? .accessibilityHighContrastAqua : .aqua)
         }
-        if 1.05 / (lum(lightest) + 0.05) >= 4.5 {
+        if contrast(lightest, .white) >= 4.5 {
             return NSAppearance(named: highContrast ? .accessibilityHighContrastDarkAqua : .darkAqua)
         }
         return nil
     }
 
-    private var accentInk: NSColor {
+    var accentInk: NSColor {
         let custom = selectionColor ?? custom
         if let custom, custom.alphaComponent == 1 { return Self.accentPair(custom).1 }
         let background = background

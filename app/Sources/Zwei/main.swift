@@ -3,6 +3,12 @@ import CZwei
 import Darwin
 import ServiceManagement
 
+/// Responder actions AppKit's text views and undo managers implement, named for `#selector`.
+@objc protocol EditActions {
+    func undo(_ sender: Any?)
+    func redo(_ sender: Any?)
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     nonisolated(unsafe) static weak var shared: AppDelegate?
     private var status: NSStatusItem?
@@ -25,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case 2:
             let a = NSAlert()
             a.messageText = "Zwei could not start"
-            a.informativeText = "See ~/.local/share/zwei/zwei.log"
+            a.informativeText = "See " + (Core.logPath as NSString).abbreviatingWithTildeInPath
             a.runModal()
             NSApp.terminate(nil)
             return
@@ -94,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         sub("Zwei", [("Settings…", ",", .command, #selector(openSettings)), ("-", "", [], nil),
                      ("Hide Zwei", "h", .command, #selector(NSApplication.hide(_:))), ("Quit Zwei", "q", .command, #selector(quit))])
         sub("File", [("Save and Reload", "s", .command, #selector(savePluginSource))])
-        sub("Edit", [("Undo", "z", .command, Selector(("undo:"))), ("Redo", "z", [.command, .shift], Selector(("redo:"))), ("-", "", [], nil),
+        sub("Edit", [("Undo", "z", .command, #selector(EditActions.undo(_:))), ("Redo", "z", [.command, .shift], #selector(EditActions.redo(_:))), ("-", "", [], nil),
                      ("Cut", "x", .command, #selector(NSText.cut(_:))), ("Copy", "c", .command, #selector(NSText.copy(_:))),
                      ("Paste", "v", .command, #selector(NSText.paste(_:))),
                      ("Paste and Match Style", "v", [.command, .option, .shift], #selector(NSTextView.pasteAsPlainText(_:))),
@@ -141,12 +147,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if key.isEmpty || key == "launcher.login" {
             let want = Core.option("launcher.login") as? Bool ?? true
             DispatchQueue.global(qos: .utility).async {
-                let svc = SMAppService.mainApp
                 var failure: Error?
-                do {
-                    if want, svc.status != .enabled { try svc.register() }
-                    if !want, svc.status == .enabled || svc.status == .requiresApproval { try svc.unregister() }
-                } catch { failure = error }
+                do { try Self.login(want) } catch { failure = error }
                 if let failure, !key.isEmpty {
                     DispatchQueue.main.async { Toast.show("Could not change Open at Login: \(failure.localizedDescription)", kind: "warn") }
                 }
@@ -155,6 +157,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if key.isEmpty || key.hasPrefix("windows.switcher.") { Switcher.shared.reload() }
         if key.isEmpty || key.hasPrefix("flows.") { FlowEditor.reloadPreferences() }
         Settings.shared.changed(key)
+    }
+
+    /// Registers or clears Open at Login; re-registers when the app now runs from another path than it registered from.
+    static func login(_ on: Bool) throws {
+        let svc = SMAppService.mainApp, key = "zwei.loginPath", here = Bundle.main.bundlePath
+        let moved = UserDefaults.standard.string(forKey: key).map { $0 != here } ?? false
+        if on {
+            if svc.status == .enabled, moved { try? svc.unregister() }
+            if svc.status != .enabled || moved { try svc.register() }
+            UserDefaults.standard.set(here, forKey: key)
+        } else {
+            if svc.status == .enabled || svc.status == .requiresApproval { try svc.unregister() }
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     func refreshLauncherShortcut() {
@@ -234,7 +250,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         menuItem.action != #selector(savePluginSource) || PluginSourceEditor.keyEditor?.canSave == true
     }
-
 
     func applicationWillTerminate(_ notification: Notification) {
         Core.call("event", ["name": "zwei.quit"])

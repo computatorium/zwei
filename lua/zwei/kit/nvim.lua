@@ -34,7 +34,7 @@ return {
           if p.line then u.exec { "nvim", "--server", s, "--remote-send", "<C-\\><C-N>:" .. math.floor(p.line) .. "<CR>" } end
           return
         end
-        u.term("nvim " .. (p.line and ("+" .. math.floor(p.line) .. " ") or "") .. u.shq(p.path), zwei.path.dir(p.path))
+        u.term("nvim " .. (p.line and ("+" .. math.floor(p.line) .. " ") or "") .. zwei.str.shell(p.path), zwei.path.dir(p.path))
       end },
     { "send", "Send Keys", params = { { "keys", "string" }, { "server", "string", opt = true } },
       run = function(p) u.exec { "nvim", "--server", u.need(server(p.server), "no running Neovim server"), "--remote-send", p.keys } end },

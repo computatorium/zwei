@@ -3,7 +3,7 @@ local u = require("zwei.kit").util
 local ID <const> = "com.apple.weather"
 
 local function fetch(place, units)
-  local r, err = zwei.http.get("https://wttr.in/" .. u.enc(place or "") .. "?format=j1", { timeout = 10 })
+  local r, err = zwei.http.get("https://wttr.in/" .. zwei.url.encode(place or "") .. "?format=j1", { timeout = 10 })
   if not r or not r.ok then error("weather lookup failed: " .. tostring(err or (r and r.status)), 0) end
   local data = r:json()
   if type(data) ~= "table" or not data.current_condition then error("weather lookup failed", 0) end

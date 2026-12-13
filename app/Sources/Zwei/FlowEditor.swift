@@ -6,7 +6,6 @@ private let legacyFlowKind = NSPasteboard.PasteboardType("dev.zwei.kind")
 
 final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     static var shared: FlowEditor?
-    static var isOpen: Bool { shared?.window.isVisible == true }
 
     let window: NSWindow
     let list = FlowList()
@@ -123,8 +122,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         inspector.editor = self
         code.delegate = self
 
-        codeScroll.documentView = code
-        codeScroll.hasVerticalScroller = true
+        code.install(in: codeScroll)
         codeScroll.drawsBackground = false
         codePane.scroll = codeScroll
 
@@ -244,6 +242,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         entries = ordered.flatMap { k in [Entry(k)] + k.presets.map { Entry(k, preset: $0) } }
         toolbox.groups = groups.map(\.0)
         toolbox.entries = entries
+        list.invalidate()
     }
 
     func ports(_ n: FNode) -> [String] { kinds[n.kind]?.ports(n) ?? ["out"] }
@@ -454,7 +453,10 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return false
     }
 
-    private func finishDocument() -> Bool { finishSaving() && designer.finishEditing() }
+    private func finishDocument() -> Bool {
+        inspector.commitPending()
+        return finishSaving() && designer.finishEditing()
+    }
 
     private func offerRecovery() {
         guard let path, window.isVisible, window.attachedSheet == nil else { return }
@@ -949,12 +951,24 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         try export(Data(contentsOf: source), from: source, to: destination)
     }
 
+    /// Opens the Lua tab at the first line of `raw`.
+    func showCode(_ raw: String) {
+        if !mode.isSelected(forSegment: 1) {
+            mode.setSelected(true, forSegment: 1)
+            modeChanged()
+        }
+        let at = (code.string as NSString).range(of: raw)
+        if at.location != NSNotFound { code.reveal(line: code.line(of: at.location) + 1) }
+        window.makeFirstResponder(code)
+    }
+
     @objc func fit() { canvas.fit(animated: true) }
     @objc func layout() { autoLayout() }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { finishDocument() }
 
     func windowDidResignKey(_ notification: Notification) {
+        BlockTip.shared.hide()
         canvas.cancelWireDrag()
         toolbox.cancelQuickAdd()
     }
@@ -966,6 +980,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        BlockTip.shared.hide()
         canvas.cancelWireDrag()
         toolbox.cancelQuickAdd()
         for pane in [toolsPane, detailsPane] { pane.stopDrag(); pane.setAvailable(false) }
@@ -1117,6 +1132,7 @@ final class FlowCanvas: NSView {
     var pan = CGPoint(x: 0, y: 0)
     var zoom: CGFloat = 1
     private var nodes: [String: NodeView] = [:]
+    private var cards: [CodeCard] = []
     private let ports = PortLayer()
     private var drag: Drag?
     private var link: CADisplayLink?
@@ -1128,7 +1144,9 @@ final class FlowCanvas: NSView {
     private var menuPick: ((Entry) -> Void)?
 
     enum Drag {
-        case node(String, CGPoint, CGPoint, Bool)
+        /// Dragged node, start in world space, origins of every node that moves, moved yet.
+        case node(String, CGPoint, [String: CGPoint], Bool)
+        case marquee(CGPoint, CGPoint, [String])
         case connect(String, String, CGPoint?)
         case point(Int, Bool, CGPoint)
         case tension(CGFloat)
@@ -1194,6 +1212,17 @@ final class FlowCanvas: NSView {
             v.body.needsDisplay = true
             v.setAccessibilityLabel((editor?.kinds[n.kind]?.title ?? n.kind) + ", " + n.id)
         }
+        let code = g.code.map { $0.str("code").trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        while cards.count > code.count { cards.removeLast().removeFromSuperview() }
+        while cards.count < code.count {
+            let c = CodeCard()
+            addSubview(c, positioned: .below, relativeTo: ports)
+            cards.append(c)
+        }
+        for (c, raw) in zip(cards, code) {
+            c.code = raw
+            c.onOpen = { [weak self] in self?.editor?.showCode(raw) }
+        }
         place()
         let live = Set(g.wires.map(Self.key))
         springs = springs.filter { live.contains($0.key) }
@@ -1211,7 +1240,24 @@ final class FlowCanvas: NSView {
             v.frame = NSRect(x: px(o.x), y: px(o.y), width: px(Self.size.width * zoom), height: px(Self.size.height * zoom))
             v.bounds = NSRect(origin: .zero, size: Self.size)
         }
+        let s = UI.scale(self)
+        for (c, r) in zip(cards, cardRects()) {
+            let o = toView(r.origin)
+            c.frame = UI.snap(NSRect(x: o.x, y: o.y, width: r.width * zoom, height: r.height * zoom), s)
+            c.bounds = NSRect(origin: .zero, size: r.size)
+        }
         (superview as? StageArea)?.map.update()
+    }
+
+    /// Code cards sit in a row under the blocks, in file order.
+    private func cardRects() -> [CGRect] {
+        let ns = graph.nodes
+        var x = ns.map(\.pos.x).min() ?? 80
+        let y = (ns.map(\.pos.y).max() ?? 0) + Self.size.height + FlowPrefs.grid * 3
+        return cards.map { c in
+            defer { x += CodeCard.width + FlowPrefs.grid }
+            return CGRect(x: x, y: y, width: CodeCard.width, height: CodeCard.height(c.code))
+        }
     }
 
     private var tween: (pan: CGPoint, zoom: CGFloat, to: CGPoint, toZoom: CGFloat, t0: CFTimeInterval)?
@@ -1380,6 +1426,14 @@ final class FlowCanvas: NSView {
             ctx.strokePath()
             ctx.setLineDash(phase: 0, lengths: [])
         }
+        if case let .marquee(a, b, _) = drag {
+            let r = NSRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+            ctx.setFillColor(accent.withAlphaComponent(0.12).cgColor)
+            ctx.fill(r)
+            ctx.setStrokeColor(accent.withAlphaComponent(0.7).cgColor)
+            ctx.setLineWidth(1)
+            ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
+        }
         let now = CACurrentMediaTime()
         pulses.removeAll { now - $0.t0 > 0.6 }
         for p in pulses {
@@ -1491,6 +1545,7 @@ final class FlowCanvas: NSView {
     override func mouseMoved(with e: NSEvent) {
         let h = hit(convert(e.locationInWindow, from: nil))
         hover = h
+        tip(h)
         switch h {
         case .out, .input: NSCursor.crosshair.set()
         case .node: NSCursor.openHand.set()
@@ -1501,6 +1556,7 @@ final class FlowCanvas: NSView {
 
     override func mouseExited(with event: NSEvent) {
         hover = .none
+        BlockTip.shared.hide()
         NSCursor.arrow.set()
     }
 
@@ -1516,7 +1572,15 @@ final class FlowCanvas: NSView {
         }
     }
 
+    private func tip(_ h: Hover) {
+        guard drag == nil, case let .node(id) = h, let n = graph.node(id), let k = editor?.kinds[n.kind], let v = nodes[id], let w = window else {
+            return BlockTip.shared.hide()
+        }
+        BlockTip.shared.show(BlockInfo(k, ports: editor?.ports(n)), beside: w.convertToScreen(v.convert(v.bounds, to: nil)), from: self)
+    }
+
     override func mouseDown(with e: NSEvent) {
+        BlockTip.shared.hide()
         cancelWireDrag()
         window?.makeFirstResponder(self)
         guard let editor else { return }
@@ -1548,9 +1612,11 @@ final class FlowCanvas: NSView {
                 editor.select(ids.last.map { .node($0) } ?? .none, group: ids)
                 return
             }
-            editor.select(.node(id), group: selection.contains(id) ? selection : [])
+            let ids = selection.contains(id) ? selection : [id]
+            editor.select(.node(id), group: ids.count > 1 ? ids : [])
             if e.clickCount == 2 { editor.inspector.focusName = true }
-            if let n = graph.node(id) { drag = .node(id, toWorld(p), n.pos, false) }
+            let origins = Dictionary(uniqueKeysWithValues: graph.nodes.filter { ids.contains($0.id) }.map { ($0.id, $0.pos) })
+            if origins[id] != nil { drag = .node(id, toWorld(p), origins, false) }
             NSCursor.closedHand.set()
         case let .wire(i):
             editor.select(.wire(i))
@@ -1568,12 +1634,15 @@ final class FlowCanvas: NSView {
                 drag = .point(at, true, p)
             }
         case .none:
-            editor.select(.none)
+            let adding = e.modifierFlags.contains(.shift)
+            if !adding { editor.select(.none) }
             if e.clickCount == 2 {
                 quickAdd(at: p, from: nil)
-            } else {
+            } else if e.modifierFlags.contains(.option) {
                 drag = .pan(p)
                 NSCursor.closedHand.set()
+            } else {
+                drag = .marquee(p, p, adding ? selection : [])
             }
         }
     }
@@ -1582,20 +1651,30 @@ final class FlowCanvas: NSView {
         guard let editor else { return }
         let p = convert(e.locationInWindow, from: nil)
         switch drag {
-        case let .node(id, start, origin, _)?:
+        case let .node(id, start, origins, _)?:
+            guard let origin = origins[id] else { break }
             let w = toWorld(p)
             let grid = CGFloat(Double(FlowPrefs.grid))
             var pos = CGPoint(x: origin.x + w.x - start.x, y: origin.y + w.y - start.y)
             if FlowPrefs.snap, !e.modifierFlags.contains(.command) {
                 pos = CGPoint(x: (pos.x / grid).rounded() * grid, y: (pos.y / grid).rounded() * grid)
             }
-            if let i = editor.graph.nodes.firstIndex(where: { $0.id == id }) { editor.graph.nodes[i].pos = pos }
-            drag = .node(id, start, origin, true)
+            let (dx, dy) = (pos.x - origin.x, pos.y - origin.y)
+            for i in editor.graph.nodes.indices {
+                if let o = origins[editor.graph.nodes[i].id] { editor.graph.nodes[i].pos = CGPoint(x: o.x + dx, y: o.y + dy) }
+            }
+            drag = .node(id, start, origins, true)
             let over = editor.toolbox.window === window && editor.toolbox.contains(window: e.locationInWindow)
             editor.toolbox.removing = over
-            nodes[id]?.alphaValue = over ? 0.4 : 1
+            for k in origins.keys { nodes[k]?.alphaValue = over ? 0.4 : 1 }
             place()
             animate()
+        case let .marquee(a, _, base)?:
+            drag = .marquee(a, p, base)
+            let r = NSRect(x: min(a.x, p.x), y: min(a.y, p.y), width: abs(p.x - a.x), height: abs(p.y - a.y))
+            let hit = graph.nodes.filter { r.intersects(NSRect(origin: toView($0.pos), size: CGSize(width: Self.size.width * zoom, height: Self.size.height * zoom))) }.map(\.id)
+            let ids = base + hit.filter { !base.contains($0) }
+            if ids != selection { editor.select(ids.last.map { .node($0) } ?? .none, group: ids.count > 1 ? ids : []) }
         case let .connect(id, port, _)?:
             drag = .connect(id, port, p)
             switch hit(p) {
@@ -1637,16 +1716,23 @@ final class FlowCanvas: NSView {
         let preview = wirePreview
         wirePreview = nil
         switch d {
-        case let .node(id, _, origin, moved)?:
+        case let .node(id, _, origins, moved)?:
+            var now: [String: CGPoint] = [:]
+            for i in editor.graph.nodes.indices {
+                let n = editor.graph.nodes[i]
+                if let o = origins[n.id] { now[n.id] = n.pos; editor.graph.nodes[i].pos = o }
+            }
             if editor.toolbox.removing {
                 editor.toolbox.removing = false
-                if let i = editor.graph.nodes.firstIndex(where: { $0.id == id }) { editor.graph.nodes[i].pos = origin }
-                nodes[id]?.alphaValue = 1
-                editor.deleteNode(id)
-            } else if moved, let now = graph.node(id)?.pos, now != origin {
-                if let i = editor.graph.nodes.firstIndex(where: { $0.id == id }) { editor.graph.nodes[i].pos = origin }
-                if !editor.change({ g in if let i = g.nodes.firstIndex(where: { $0.id == id }) { g.nodes[i].pos = now } }) { reload() }
+                for k in origins.keys { nodes[k]?.alphaValue = 1 }
+                editor.delete(Array(origins.keys))
+            } else if moved, now[id] != origins[id] {
+                if !editor.change({ g in for i in g.nodes.indices { if let q = now[g.nodes[i].id] { g.nodes[i].pos = q } } }) { reload() }
+            } else {
+                place()
             }
+        case .marquee?:
+            needsDisplay = true
         case let .connect(id, port, .some)?:
             hover = .none
             let old = preview?.original
@@ -1670,6 +1756,7 @@ final class FlowCanvas: NSView {
     }
 
     override func scrollWheel(with e: NSEvent) {
+        BlockTip.shared.hide()
         let p = convert(e.locationInWindow, from: nil)
         let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 8
         if e.modifierFlags.contains(.command) {
@@ -1683,7 +1770,7 @@ final class FlowCanvas: NSView {
         ports.needsDisplay = true
     }
 
-    override func magnify(with e: NSEvent) { zoom(by: 1 + e.magnification, at: convert(e.locationInWindow, from: nil)) }
+    override func magnify(with e: NSEvent) { BlockTip.shared.hide(); zoom(by: 1 + e.magnification, at: convert(e.locationInWindow, from: nil)) }
 
     func zoom(by f: CGFloat, at p: CGPoint, animated: Bool = false) {
         let world = toWorld(p)
@@ -1781,6 +1868,7 @@ final class FlowCanvas: NSView {
     }
 
     override func keyDown(with e: NSEvent) {
+        BlockTip.shared.hide()
         guard let editor else { return }
         switch Keys.chord(e) {
         case "delete", "forwarddelete": delete(nil)
@@ -2010,8 +2098,8 @@ final class FlowCanvas: NSView {
 extension FlowCanvas: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case Selector(("undo:")): return editor?.canUndo == true
-        case Selector(("redo:")): return editor?.canRedo == true
+        case #selector(EditActions.undo(_:)): return editor?.canUndo == true
+        case #selector(EditActions.redo(_:)): return editor?.canRedo == true
         case #selector(copy(_:)), #selector(cut(_:)): return !selection.isEmpty
         case #selector(delete(_:)): return !selection.isEmpty || selected != .none
         default: return true
@@ -2164,10 +2252,10 @@ final class NodeBody: NSView {
         let p = NSMutableParagraphStyle()
         p.lineBreakMode = .byTruncatingTail
         let w = bounds.width - 70
-        NSAttributedString(string: kind?.title ?? node.kind, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+        NSAttributedString(string: kind?.title ?? node.kind, attributes: [.font: Theme.current.font(UI.Size.body, .semibold),
                                                                           .foregroundColor: NSColor.labelColor, .paragraphStyle: p])
             .draw(with: NSRect(x: 54, y: 11, width: w, height: 17), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        NSAttributedString(string: summary, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p])
+        NSAttributedString(string: summary, attributes: [.font: Theme.current.font(UI.Size.caption), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p])
             .draw(with: NSRect(x: 54, y: 29, width: w, height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
@@ -2181,6 +2269,21 @@ private extension Entry {
 private final class ToolboxTable: NSTableView {
     var context: ((Int) -> NSMenu?)?
     var choose: (() -> Bool)?
+    var hover: ((Int) -> Void)?
+    private var tracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(t)
+        tracking = t
+    }
+
+    override func mouseMoved(with e: NSEvent) { hover?(row(at: convert(e.locationInWindow, from: nil))) }
+    override func mouseExited(with e: NSEvent) { BlockTip.shared.hide() }
+    override func scrollWheel(with e: NSEvent) { BlockTip.shared.hide(); super.scrollWheel(with: e) }
+    override func mouseDown(with e: NSEvent) { BlockTip.shared.hide(); super.mouseDown(with: e) }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         context?(row(at: convert(event.locationInWindow, from: nil)))
@@ -2263,7 +2366,7 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     override init(frame: NSRect) {
         super.init(frame: frame)
         content.wantsLayer = true
-        content.layer?.cornerRadius = 12
+        content.layer?.cornerRadius = UI.Radius.card
         content.layer?.cornerCurve = .continuous
         addSubview(content)
         search.placeholderString = "Search Blocks"
@@ -2299,6 +2402,7 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
         table.choose = { [weak self] in self?.chooseBlock() ?? false }
         table.context = { [weak self] row in self?.contextMenu(for: row) }
+        table.hover = { [weak self] row in self?.tip(row) }
         empty.alignment = .center
         empty.textColor = .secondaryLabelColor
         empty.lineBreakMode = .byTruncatingTail
@@ -2565,6 +2669,21 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         filter()
     }
 
+    /// The block card for a row, beside the toolbox; any other row hides it.
+    private func tip(_ r: Int) {
+        guard rows.indices.contains(r), case let .entry(i, _) = rows[r], let k = editor?.kinds[entries[i].kind], let w = window else {
+            return BlockTip.shared.hide()
+        }
+        let e = entries[i]
+        let row = table.convert(table.rect(ofRow: r), to: nil)
+        BlockTip.shared.show(BlockInfo(k, title: e.title, icon: e.icon, group: e.sub.isEmpty ? e.group : e.sub),
+                             beside: w.convertToScreen(row), from: table)
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if window?.firstResponder === table || window?.firstResponder === search.currentEditor() { tip(table.selectedRow) }
+    }
+
     private func selectable(_ r: Int) -> Bool {
         guard rows.indices.contains(r), case let .entry(i, _) = rows[r] else { return false }
         return entries[i].disabled.isEmpty
@@ -2629,7 +2748,7 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             if isFavorite(e) { detail = "★" }
             else if searching { detail = e.sub.isEmpty ? e.group : e.sub }
             dim = !e.disabled.isEmpty
-            cell.toolTip = e.disabled.isEmpty ? (e.summary.isEmpty ? nil : e.summary) : e.disabled
+            cell.toolTip = e.disabled.isEmpty ? nil : e.disabled
         }
         if dim { t.textColor = .tertiaryLabelColor }
         let img = NSImageView()

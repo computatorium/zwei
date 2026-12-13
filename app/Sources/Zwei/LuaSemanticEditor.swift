@@ -14,13 +14,15 @@ private final class LuaSemanticWorker: @unchecked Sendable {
     private var cachedDirectory: URL?
     private var library: LuaSemanticLibrary?
     private var hasTypes = false
+    private var builtAt = Date.distantPast
 
     func analyze(_ source: String, types: URL?, ticket: LuaAnalysisTicket) -> LuaSemantic? {
         guard !ticket.cancelled else { return nil }
-        if types != cachedDirectory || library == nil || (!hasTypes && types != nil) {
+        if types != cachedDirectory || library == nil || (!hasTypes && types != nil && Date().timeIntervalSince(builtAt) > 5) {
             let index = LuaSemanticLibrary(types: types, cancelled: { ticket.cancelled })
             guard !ticket.cancelled else { return nil }
             cachedDirectory = types
+            builtAt = Date()
             hasTypes = index.members["zwei.Flow"] != nil
             library = index
         }

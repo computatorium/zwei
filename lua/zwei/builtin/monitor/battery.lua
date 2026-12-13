@@ -1,6 +1,6 @@
 local B = {}
 
-local function hm(min) return string.format("%d:%02d", min // 60, min % 60) end
+local function hm(min) return zwei.time.fmt(min * 60, "hm") end
 
 local function symbol(b)
   if b.charging or b.plugged then return "symbol:battery.100percent.bolt" end

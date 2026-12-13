@@ -930,6 +930,9 @@ fn build_from_source(rel: &Release, dir: Option<PathBuf>, relaunch: bool) -> Res
         .strip_prefix("https://github.com/")
         .and_then(|p| p.split_once("/releases/tag/"))
         .ok_or("release has no source page")?;
+    if !valid_tag(tag) {
+        return Err(format!("Zwei {} has an invalid release tag.", rel.version));
+    }
     let trusted = nonblank(DEFAULT_REPO).unwrap_or(OFFICIAL_REPO);
     if repo != trusted {
         return Err(format!(
@@ -1188,6 +1191,14 @@ pub fn uninstall(paths: &Paths, purge: bool) -> Result<JV, String> {
             owned_cli(&path, &meta, &admitted).then_some((path, meta))
         })
         .collect::<Vec<_>>();
+    if running(paths) {
+        let _ = zwei_core::ipc::request(
+            paths,
+            "eval",
+            json!({ "code": "return _zwei_native.host('login.unregister', {})" }),
+            Some(Duration::from_secs(3)),
+        );
+    }
     if !copies.is_empty() || purge {
         quit(paths)?;
     }

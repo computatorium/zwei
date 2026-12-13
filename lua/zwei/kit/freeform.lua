@@ -8,10 +8,8 @@ return {
     { "open", "Open Freeform", run = function() u.open(ID) end },
     { "board", "New Board", needs = "perm:accessibility",
       run = function()
-        local a = zwei.app.open(ID) or zwei.app.find(ID)
-        zwei.wait(0.8)
-        a = zwei.app.find(ID) or a
-        if not a then error("Freeform didn't open", 0) end
+        local a, err = zwei.app.open(ID, { wait = 2 })
+        if not a then error(err or "Freeform didn't open", 0) end
         a:focus()
         a:click { "File", "New Board" }
       end },

@@ -28,10 +28,10 @@ local function container(c)
     actions = {
       { "Restart", key = "cmd+r", icon = "symbol:arrow.clockwise", run = op("restart") },
       { "Logs", key = "cmd+l", icon = "symbol:text.alignleft", run = function()
-        zwei.go(function() u.term("docker logs -f --tail 200 " .. u.shq(c.Names)) end)
+        zwei.go(function() u.term("docker logs -f --tail 200 " .. zwei.str.shell(c.Names)) end)
       end },
       { "Shell", key = "cmd+t", icon = "symbol:terminal", disabled = not up and "Not running", run = function()
-        zwei.go(function() u.term("docker exec -it " .. u.shq(c.Names) .. " sh -c 'command -v bash >/dev/null && exec bash || exec sh'") end)
+        zwei.go(function() u.term("docker exec -it " .. zwei.str.shell(c.Names) .. " sh -c 'command -v bash >/dev/null && exec bash || exec sh'") end)
       end },
       { "Copy ID", key = "cmd+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(c.ID) end },
     },
@@ -50,7 +50,7 @@ return {
     { "logs", "Logs", params = { NAME, { "lines", "number", default = 100 } }, returns = "log text",
       run = function(p) return docker { "logs", "--tail", tostring(math.floor(p.lines)), p.container } end },
     { "shell", "Open Shell", params = { NAME }, summary = "Opens a terminal with docker exec",
-      run = function(p) u.term("docker exec -it " .. u.shq(p.container) .. " sh") end },
+      run = function(p) u.term("docker exec -it " .. zwei.str.shell(p.container) .. " sh") end },
     { "up", "Compose Up", params = { { "dir", "file", "Project", dir = true } }, returns = "compose output",
       run = function(p) return u.exec({ "docker", "compose", "up", "-d" }, { cwd = p.dir, timeout = 900 }) end },
     { "down", "Compose Down", params = { { "dir", "file", "Project", dir = true } }, returns = "compose output",

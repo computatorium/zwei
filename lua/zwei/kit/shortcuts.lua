@@ -43,7 +43,7 @@ return {
               zwei.go(function() u.sh { "shortcuts", "view", name } end)
             end },
             { "Copy Run Command", icon = "symbol:terminal", run = function()
-              zwei.clip.set("shortcuts run " .. u.shq(name))
+              zwei.clip.set("shortcuts run " .. zwei.str.shell(name))
             end },
           },
         }

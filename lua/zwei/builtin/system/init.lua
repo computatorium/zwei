@@ -33,28 +33,26 @@ local function processes()
   local list = zwei.proc.list()
   table.sort(list, function(a, b) return a.cpu > b.cpu end)
   for _, p in ipairs(list) do
-    out[#out + 1] = { title = p.name, subtitle = string.format("%d · %.1f%% CPU · %d MB", p.pid, p.cpu, p.mem // 1048576),
+    out[#out + 1] = { title = p.name, subtitle = string.format("%d · %.1f%% CPU · %s", p.pid, p.cpu, zwei.str.bytes(p.mem)),
                       icon = "symbol:gearshape.2", id = "pid." .. p.pid, action = "Quit", keep_open = true,
                       run = function() kill(p) return false end,
                       actions = { { "Force Quit", key = "cmd+enter", icon = "symbol:bolt", keep_open = true,
                                     run = function() kill(p, true) end },
                                   { "Copy PID", key = "cmd+c", icon = "symbol:doc.on.doc",
-                                    run = function() zwei.clip.set(tostring(p.pid)) end },
+                                    run = function() zwei.clip.copy(tostring(p.pid)) end },
                                   { "Reveal Executable", icon = "symbol:folder", disabled = not p.path:find("^/") and "No path",
                                     run = function() zwei.open(p.path, { reveal = true }) end } } }
   end
   return out
 end
 
-local TERMINALS <const> = { Terminal = "terminal", iTerm = "iterm", Ghostty = "ghostty" }
+local function background()
+  return zwei.opt.system.background or zwei.option.get("system.terminal") == "background"
+end
 
-local function terminal(cmd)
-  local t = zwei.opt.system.terminal
-  local kit = TERMINALS[t] or "terminal"
-  if not zwei.has("kit:" .. kit) then
-    return zwei.toast(t .. " isn't installed. Choose another app in Settings › System.", { kind = "error" })
-  end
-  zwei.kit.run(kit, "run", { cmd = cmd })
+local function terminal_name()
+  local name, app = zwei.kit.choose "terminal"
+  return name and zwei.kit.meta(name).title or app or "terminal"
 end
 
 local function output(cmd)
@@ -72,15 +70,15 @@ local function output(cmd)
 end
 
 local function run(cmd)
-  if zwei.opt.system.terminal == "background" then return output(cmd) end
-  terminal(cmd)
+  if background() then return output(cmd) end
+  zwei.term(cmd)
 end
 
 local function actions(cmd)
   return {
     { "Run and Show Output", key = "cmd+enter", icon = "symbol:text.alignleft", run = function() return output(cmd) end },
-    { "Run in Terminal", key = "cmd+t", icon = "symbol:terminal", run = function() terminal(cmd) end },
-    { "Copy Command", key = "cmd+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(cmd) end },
+    { "Run in Terminal", key = "cmd+t", icon = "symbol:terminal", run = function() zwei.term(cmd) end },
+    { "Copy Command", key = "cmd+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.copy(cmd) end },
   }
 end
 
@@ -92,12 +90,8 @@ local function tool_actions(cmd, path)
   return a
 end
 
--- Command-line tools on the login shell's PATH, rescanned at most once a minute.
-local tools, scanned = nil, -math.huge
 local function scan()
-  if tools and os.time() - scanned < 60 then return tools end
-  tools, scanned = {}, os.time()
-  local seen = {}
+  local tools, seen = {}, {}
   for dir in zwei.proc.path():gmatch("[^:]+") do
     for _, e in ipairs(zwei.fs.list(dir)) do
       if not e.dir and not seen[e.name] then
@@ -110,14 +104,17 @@ local function scan()
   return tools
 end
 
+-- Command-line tools on the login shell's PATH, rescanned at most once a minute.
+local function tools() return zwei.store.cache("system.tools", 60, scan, { mem = true }) or {} end
+
 local function shell(text)
   if text == "" then return {} end
-  local t = zwei.opt.system.terminal
-  local out = { { title = "Run “" .. text .. "”", subtitle = t == "background" and "Show output" or ("In " .. t),
-                  icon = "symbol:terminal", score = 50, keep_open = t == "background",
+  local bg = background()
+  local out = { { title = "Run “" .. text .. "”", subtitle = bg and "Show output" or ("In " .. terminal_name()),
+                  icon = "symbol:terminal", score = 50, keep_open = bg,
                   run = function() return run(text) end, actions = actions(text) } }
   if text:find("%s") then return out end
-  for _, tool in ipairs(scan()) do
+  for _, tool in ipairs(tools()) do
     if #out > 25 then break end
     if tool.name ~= text and tool.name:sub(1, #text) == text then
       local cmd = tool.name
@@ -137,7 +134,8 @@ return {
       type = "multiselect", choices = { "Sleep", "Restart", "Shut Down", "Log Out", "Empty Trash" },
       title = "Confirm Before", group = "General" },
     { "terminal", "Terminal", choices = { "Terminal", "iTerm", "Ghostty", "background" }, title = "Shell Commands Run In",
-      group = "General" },
+      group = "General", hidden = true },
+    { "background", false, title = "Run Shell Commands in Background", group = "General" },
   },
   sources = {
     { name = "shell", title = "Shell", prefix = ">", root = true, query = shell, frecency = false },

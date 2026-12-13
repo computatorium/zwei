@@ -1570,27 +1570,55 @@ fn claude_dir(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".claude"))
 }
 
+/// Where Claude Code keeps MCP servers when its CLI isn't installed.
+fn claude_json(home: &Path) -> PathBuf {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d).join(".claude.json"),
+        None => home.join(".claude.json"),
+    }
+}
+
+fn codex_dir(home: &Path) -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"))
+}
+
+/// The JSON settings file and the key under which `target` lists MCP servers.
+fn mcp_file(target: &str, home: &Path) -> Option<(PathBuf, &'static str)> {
+    Some(match target {
+        "gemini" => (home.join(".gemini/settings.json"), "mcpServers"),
+        "opencode" => (home.join(".config/opencode/opencode.json"), "mcp"),
+        "cursor" => (home.join(".cursor/mcp.json"), "mcpServers"),
+        "vscode" => (
+            home.join("Library/Application Support/Code/User/mcp.json"),
+            "servers",
+        ),
+        "zed" => (home.join(".config/zed/settings.json"), "context_servers"),
+        _ => return None,
+    })
+}
+
+/// The files of the Zwei skill, relative to its folder.
+fn skill_files() -> impl Iterator<Item = (&'static str, &'static str)> {
+    runtime::EDITORS
+        .iter()
+        .filter_map(|(name, src)| Some((name.strip_prefix("claude/skills/zwei/")?, *src)))
+        .chain(std::iter::once(("guide.md", runtime::guide())))
+}
+
 /// The Zwei skill (SKILL.md plus the guide) in a harness's skills folder.
 fn skill(dir: &Path, home: &Path, dry: bool) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    for (name, src) in runtime::EDITORS {
-        if let Some(rel) = name.strip_prefix("claude/skills/zwei/") {
-            out.push(put(&dir.join(rel), src, home, dry)?);
-        }
-    }
-    out.push(put(&dir.join("guide.md"), runtime::guide(), home, dry)?);
-    Ok(out)
+    skill_files()
+        .map(|(rel, src)| put(&dir.join(rel), src, home, dry))
+        .collect()
 }
 
 fn claude(home: &Path, cmd: &str, dry: bool) -> Result<Vec<String>, String> {
     let mut out = skill(&claude_dir(home).join("skills/zwei"), home, dry)?;
     let Some(bin) = zwei_core::paths::which("claude") else {
-        let file = match std::env::var_os("CLAUDE_CONFIG_DIR") {
-            Some(d) => PathBuf::from(d).join(".claude.json"),
-            None => home.join(".claude.json"),
-        };
         let val = json!({ "type": "stdio", "command": cmd, "args": ["mcp"], "env": {} });
-        out.push(entry(&file, "mcpServers", val, home, dry)?);
+        out.push(entry(&claude_json(home), "mcpServers", val, home, dry)?);
         return Ok(out);
     };
     let got = Command::new(&bin).args(["mcp", "get", "zwei"]).output();
@@ -1637,13 +1665,21 @@ fn claude(home: &Path, cmd: &str, dry: bool) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Add the Zwei snippets missing from a VS Code-format snippet file.
-fn snippets(path: &Path, home: &Path, dry: bool) -> Result<String, String> {
-    let ours: Map<String, JV> = runtime::EDITORS
+fn zed_snippets(home: &Path) -> PathBuf {
+    home.join(".config/zed/snippets/lua.json")
+}
+
+fn our_snippets() -> Map<String, JV> {
+    runtime::EDITORS
         .iter()
         .find(|(n, _)| *n == "vscode/snippets.json")
         .and_then(|(_, s)| serde_json::from_str(s).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Add the Zwei snippets missing from a VS Code-format snippet file.
+fn snippets(path: &Path, home: &Path, dry: bool) -> Result<String, String> {
+    let ours = our_snippets();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1690,12 +1726,14 @@ pub fn nvim_pack(home: &Path) -> PathBuf {
 pub fn install(target: &str, home: &Path, dry: bool) -> Result<Vec<String>, String> {
     let cmd = exe().to_string_lossy().into_owned();
     let stdio = json!({ "type": "stdio", "command": cmd, "args": ["mcp"] });
+    let server = |val: JV| match mcp_file(target, home) {
+        Some((path, top)) => entry(&path, top, val, home, dry),
+        None => Ok(String::new()),
+    };
     Ok(match target {
         "claude" => claude(home, &cmd, dry)?,
         "codex" => {
-            let dir = std::env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".codex"));
+            let dir = codex_dir(home);
             let path = dir.join("config.toml");
             let text = match std::fs::read_to_string(&path) {
                 Ok(text) => text,
@@ -1714,43 +1752,14 @@ pub fn install(target: &str, home: &Path, dry: bool) -> Result<Vec<String>, Stri
             out
         }
         "pi" => skill(&home.join(".pi/agent/skills/zwei"), home, dry)?,
-        "gemini" => vec![entry(
-            &home.join(".gemini/settings.json"),
-            "mcpServers",
-            json!({ "command": cmd, "args": ["mcp"] }),
-            home,
-            dry,
-        )?],
-        "opencode" => vec![entry(
-            &home.join(".config/opencode/opencode.json"),
-            "mcp",
+        "gemini" => vec![server(json!({ "command": cmd, "args": ["mcp"] }))?],
+        "opencode" => vec![server(
             json!({ "type": "local", "command": [cmd, "mcp"], "enabled": true }),
-            home,
-            dry,
         )?],
-        "cursor" => vec![entry(
-            &home.join(".cursor/mcp.json"),
-            "mcpServers",
-            stdio,
-            home,
-            dry,
-        )?],
-        "vscode" => vec![entry(
-            &home.join("Library/Application Support/Code/User/mcp.json"),
-            "servers",
-            stdio,
-            home,
-            dry,
-        )?],
+        "cursor" | "vscode" => vec![server(stdio)?],
         "zed" => vec![
-            entry(
-                &home.join(".config/zed/settings.json"),
-                "context_servers",
-                json!({ "command": cmd, "args": ["mcp"], "env": {} }),
-                home,
-                dry,
-            )?,
-            snippets(&home.join(".config/zed/snippets/lua.json"), home, dry)?,
+            server(json!({ "command": cmd, "args": ["mcp"], "env": {} }))?,
+            snippets(&zed_snippets(home), home, dry)?,
         ],
         "nvim" => vec![format!(
             "lazy.nvim skips pack/*/start; add {{ dir = {:?}, lazy = false }} to your specs",
@@ -1758,6 +1767,194 @@ pub fn install(target: &str, home: &Path, dry: bool) -> Result<Vec<String>, Stri
         )],
         _ => Vec::new(),
     })
+}
+
+/// Delete `path` when it still holds exactly `text`; a file the user edited stays.
+pub fn drop_file(path: &Path, text: &str, home: &Path) -> Option<String> {
+    let same = std::fs::read(path).ok()? == text.as_bytes();
+    (same && std::fs::remove_file(path).is_ok()).then(|| format!("{}: removed", tilde(path, home)))
+}
+
+/// Remove `dir` and its parents up to (not including) `stop` while they are empty.
+pub fn prune(dir: &Path, stop: &Path) {
+    let mut d = Some(dir);
+    while let Some(p) = d.filter(|p| p.starts_with(stop) && *p != stop) {
+        if std::fs::remove_dir(p).is_err() {
+            break;
+        }
+        d = p.parent();
+    }
+}
+
+fn unskill(dir: &Path, home: &Path) -> Vec<String> {
+    let out = skill_files()
+        .filter_map(|(rel, src)| drop_file(&dir.join(rel), src, home))
+        .collect();
+    for (rel, _) in skill_files() {
+        if let Some(d) = dir.join(rel).parent() {
+            prune(d, dir);
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+    out
+}
+
+/// An MCP server entry that runs a `zwei` binary.
+fn runs_zwei(v: &JV) -> bool {
+    let cmd = match &v["command"] {
+        JV::Array(a) => a.first().and_then(JV::as_str),
+        c => c.as_str(),
+    };
+    cmd.is_some_and(|c| Path::new(c).file_name().is_some_and(|n| n == "zwei"))
+}
+
+/// Remove `top.zwei` from a JSON settings file when it runs Zwei.
+fn unentry(path: &Path, top: &str, home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let shown = tilde(path, home);
+    let Ok(mut v) = serde_json::from_str::<JV>(&text) else {
+        return text
+            .contains("\"zwei\"")
+            .then(|| format!("{shown}: has comments; remove `{top}.zwei` by hand"));
+    };
+    let t = v.get_mut(top)?.as_object_mut()?;
+    if !runs_zwei(t.get("zwei")?) {
+        return Some(format!(
+            "{shown}: left `{top}.zwei`, which doesn't run Zwei"
+        ));
+    }
+    t.remove("zwei");
+    let only_ours = t.is_empty() && v.as_object().is_some_and(|o| o.len() == 1);
+    let done = if only_ours {
+        std::fs::remove_file(path)
+    } else {
+        zwei_core::writer::atomic(path, (pretty(&v) + "\n").as_bytes())
+    };
+    Some(match done {
+        Ok(()) => format!("{shown}: removed {top}.zwei"),
+        Err(e) => format!("{shown}: {e}"),
+    })
+}
+
+/// Remove the snippets Zwei added and the user left unchanged.
+fn unsnippets(path: &Path, home: &Path) -> Option<String> {
+    let mut all: Map<String, JV> =
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let before = all.len();
+    for (k, v) in our_snippets() {
+        if all.get(&k) == Some(&v) {
+            all.remove(&k);
+        }
+    }
+    let n = before - all.len();
+    if n == 0 {
+        return None;
+    }
+    let shown = tilde(path, home);
+    let done = if all.is_empty() {
+        std::fs::remove_file(path)
+    } else {
+        zwei_core::writer::atomic(path, (pretty(&JV::Object(all)) + "\n").as_bytes())
+    };
+    Some(match done {
+        Ok(()) => format!("{shown}: removed {n} snippets"),
+        Err(e) => format!("{shown}: {e}"),
+    })
+}
+
+/// Remove `[mcp_servers.zwei]` from Codex's TOML when it is the two-key table Zwei writes.
+fn untoml(path: &Path, home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let inside = continued(&lines);
+    let header = |i: usize| !inside[i] && lines[i].trim_start().starts_with('[');
+    let s = (0..lines.len())
+        .find(|&i| header(i) && lines[i].replace([' ', '\t'], "") == "[mcp_servers.zwei]")?;
+    let e = (s + 1..lines.len())
+        .find(|&i| header(i))
+        .unwrap_or(lines.len());
+    let shown = tilde(path, home);
+    let body: Vec<String> = lines[s + 1..e]
+        .iter()
+        .map(|l| l.split('#').next().unwrap_or("").replace([' ', '\t'], ""))
+        .filter(|k| !k.is_empty())
+        .collect();
+    let command = body.iter().find_map(|k| k.strip_prefix("command="));
+    let ours = body.len() == 2
+        && body.iter().any(|k| k == "args=[\"mcp\"]")
+        && command.is_some_and(|c| runs_zwei(&json!({ "command": c.trim_matches(['"', '\'']) })));
+    if !ours {
+        return Some(format!(
+            "{shown}: left `mcp_servers.zwei`; remove it by hand"
+        ));
+    }
+    let mut out = lines[..s].join("\n");
+    let rest = lines[e..].join("\n");
+    if !rest.is_empty() {
+        out = out.trim_end().to_string() + if out.trim().is_empty() { "" } else { "\n\n" } + &rest;
+    }
+    let out = out.trim_end().to_string() + if out.trim().is_empty() { "" } else { "\n" };
+    let done = if out.is_empty() {
+        std::fs::remove_file(path)
+    } else {
+        zwei_core::writer::atomic(path, out.as_bytes())
+    };
+    Some(match done {
+        Ok(()) => format!("{shown}: removed mcp_servers.zwei"),
+        Err(e) => format!("{shown}: {e}"),
+    })
+}
+
+fn unclaude(home: &Path) -> Vec<String> {
+    let mut out = unskill(&claude_dir(home).join("skills/zwei"), home);
+    let Some(bin) = zwei_core::paths::which("claude") else {
+        out.extend(unentry(&claude_json(home), "mcpServers", home));
+        return out;
+    };
+    let ours = Command::new(&bin)
+        .args(["mcp", "get", "zwei"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| {
+            String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+                l.trim()
+                    .strip_prefix("Command:")
+                    .is_some_and(|c| runs_zwei(&json!({ "command": c.trim() })))
+            })
+        });
+    if ours {
+        let removed = Command::new(&bin)
+            .args(["mcp", "remove", "zwei", "--scope", "user"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        out.push(if removed {
+            "removed with `claude mcp remove --scope user zwei`".into()
+        } else {
+            "run `claude mcp remove --scope user zwei`".into()
+        });
+    }
+    out
+}
+
+/// Undo `install(target)`: the skill files and MCP entries Zwei wrote, unless the user changed them.
+pub fn uninstall(target: &str, home: &Path) -> Vec<String> {
+    let mut out = match target {
+        "claude" => unclaude(home),
+        "codex" => {
+            let dir = codex_dir(home);
+            let mut out = unskill(&dir.join("skills/zwei"), home);
+            out.extend(untoml(&dir.join("config.toml"), home));
+            out
+        }
+        "pi" => unskill(&home.join(".pi/agent/skills/zwei"), home),
+        "zed" => unsnippets(&zed_snippets(home), home).into_iter().collect(),
+        _ => Vec::new(),
+    };
+    if let Some((path, top)) = mcp_file(target, home) {
+        out.extend(unentry(&path, top, home));
+    }
+    out
 }
 
 #[cfg(test)]

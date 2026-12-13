@@ -92,13 +92,9 @@ private struct SourceRuleEditor: View {
         .padding(20)
         .frame(width: 440)
         .onAppear {
-            let rows = Core.call("search.sources") as? [[String: Any]] ?? []
-            names = rows.filter { d in
+            names = SourceChoice.load { d in
                 key == "search.disabled" || (d.bool("root") && (!ordered || !d.bool("fallback")))
-            }.map { ($0.str("name"), $0.str("title")) }.sorted {
-                if $0.1 == $1.1 { return $0.0 < $1.0 }
-                return $0.1.localizedStandardCompare($1.1) == .orderedAscending
-            }
+            }.map { ($0.id, $0.title) }
         }
     }
 
@@ -131,9 +127,9 @@ struct SourceChoice {
     let id: String
     let title: String
 
-    static func load() -> [Self] {
+    static func load(_ keep: ([String: Any]) -> Bool = { _ in true }) -> [Self] {
         let rows = Core.call("search.sources") as? [[String: Any]] ?? []
-        return rows.map { Self(id: $0.str("name"), title: $0.str("title")) }.sorted {
+        return rows.filter(keep).map { Self(id: $0.str("name"), title: $0.str("title")) }.sorted {
             if $0.title == $1.title { return $0.id < $1.id }
             return $0.title.localizedStandardCompare($1.title) == .orderedAscending
         }
@@ -145,7 +141,7 @@ struct SourceNumberRules: View {
     let title: String
     let values: [String: Any]
     let commit: ([String: Any]) -> Void
-    var choices: () -> [SourceChoice] = SourceChoice.load
+    var choices: () -> [SourceChoice] = { SourceChoice.load() }
     @State private var sources: [SourceChoice] = []
 
     private var weights: Bool { key == "search.weights" }

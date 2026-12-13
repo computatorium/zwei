@@ -49,10 +49,7 @@ local function create(id)
   local src = N.runtime_read(TPL .. id .. ".lua")
   if not src then return nil, "no template " .. tostring(id) end
   local base = zwei.str.slug(src:match('name%s*=%s*"([^"]*)"') or id)
-  local file, n = flow.dir() .. "/" .. base .. ".lua", 2
-  while zwei.fs.exists(file) do
-    file, n = flow.dir() .. "/" .. base .. "-" .. n .. ".lua", n + 1
-  end
+  local file = zwei.fs.free(flow.dir() .. "/" .. base .. ".lua")
   local ok, err = zwei.fs.write(file, src)
   if not ok then return nil, err end
   local loaded, problem = flow.load(file)
@@ -68,11 +65,11 @@ end
 
 local function list()
   local out = {}
-  for _, f in ipairs(zwei._rpc["flow.list"]()) do
+  for _, f in ipairs(zwei.flow.list()) do
     out[#out + 1] = { title = f.name, subtitle = path.short(f.path), icon = f.icon, file = f.path,
                       action = "Edit", run = function() open(f.path) end,
                       actions = {
-                        { "Run", key = "cmd+enter", icon = "symbol:play.fill", run = function() zwei._rpc["flow.run"] { path = f.path } end },
+                        { "Run", key = "cmd+enter", icon = "symbol:play.fill", run = function() zwei.flow.run(f.path) end },
                         { "Edit as Lua", key = "cmd+e", icon = "symbol:chevron.left.forwardslash.chevron.right",
                           run = function() zwei.edit(f.path) end },
                         { "Show in Finder", icon = "symbol:folder", run = function() zwei.open(f.path, { reveal = true }) end },
@@ -80,7 +77,7 @@ local function list()
                         { "Delete", key = "cmd+delete", icon = "symbol:trash", run = function()
                           if zwei.confirm("Delete " .. f.name .. "?", { ok = "Delete", danger = true }) then
                             local ok, err = zwei.fs.trash(f.path)
-                            if not ok then return zwei.toast(err or "Could not move the workflow to Trash") end
+                            if not ok then zwei.fail(err or "Could not move the workflow to Trash") end
                             zwei.reload()
                           end
                         end },
@@ -98,7 +95,8 @@ local function gallery()
         keywords = { t.summary }, preview = zwei.preview.text(src, "lua"), action = "Create",
         run = function()
           local file, err = create(t.id)
-          if file then open(file) else zwei.toast(err, { kind = "error" }) return false end
+          if not file then zwei.fail(err) end
+          open(file)
         end,
         actions = { { "Copy Lua Source", key = "cmd+c", icon = "symbol:doc.on.doc", keep_open = true,
                       run = function() zwei.clip.set(src) end } },
@@ -139,12 +137,9 @@ return {
       if name == "" then return end
       local base = zwei.str.slug(name)
       if base == "" then base = "workflow" end
-      local file, n = flow.dir() .. "/" .. base .. ".lua", 2
-      while zwei.fs.exists(file) do
-        file, n = flow.dir() .. "/" .. base .. "-" .. n .. ".lua", n + 1
-      end
+      local file = zwei.fs.free(flow.dir() .. "/" .. base .. ".lua")
       local ok, err = zwei.fs.write(file, TEMPLATE:format(name, name))
-      if not ok then return zwei.toast(err or "Could not create the workflow", { kind = "error" }) end
+      if not ok then zwei.fail(err or "Could not create the workflow") end
       flow.load(file)
       open(file)
     end },
@@ -153,7 +148,5 @@ return {
   },
   bar = not zwei.headless and require("zwei.pkg").feature_enabled("flowmenu") and menu.bar or nil,
   setup = flow.boot,
-  teardown = function()
-    for _, f in pairs(flow.flows) do f:_stop() end
-  end,
+  teardown = flow.stop_all,
 }

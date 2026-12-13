@@ -21,7 +21,7 @@ return {
         local host, id, pwd = parse(p.meeting)
         if not id then error("not a Zoom meeting: " .. p.meeting, 0) end
         if not host then return zwei.open(id) end
-        zwei.open(u.url("zoommtg://" .. host .. "/join", { action = "join", confno = id, pwd = p.password or pwd }))
+        zwei.open(zwei.url.build("zoommtg://" .. host .. "/join", { action = "join", confno = id, pwd = p.password or pwd }))
       end },
   },
   parse = parse,

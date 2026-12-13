@@ -91,7 +91,7 @@ end
 function M.jetbrains(o)
   local function open(path) u.open(o.id, path) end
   local function file(path, line)
-    if o.scheme then zwei.open(o.scheme .. "://open?file=" .. u.enc(path) .. "&line=" .. line)
+    if o.scheme then zwei.open(o.scheme .. "://open?file=" .. zwei.url.encode(path) .. "&line=" .. line)
     else
       -- The IDE's own launcher hands the file to a running IDE; `open --args` doesn't.
       local bin = M.bundled(o.id, "Contents/MacOS/" .. o.name)

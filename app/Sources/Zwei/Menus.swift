@@ -31,24 +31,36 @@ enum Menus {
                 menu.addItem(.sectionHeader(title: a.str("header")))
                 continue
             }
-            let (mods, key) = Keys.split(Theme.current.shown(a.str("key")))
-            let item = NSMenuItem(title: a.str("name"), action: #selector(MenuTarget.picked(_:)),
-                                  keyEquivalent: key == "enter" ? "" : Keys.equivalent(key))
-            item.keyEquivalentModifierMask = Keys.modifiers(mods)
+            let item = NSMenuItem(title: "", action: #selector(MenuTarget.picked(_:)), keyEquivalent: "")
+            key(item, Theme.current.shown(a.str("key")))
             item.target = target
             item.representedObject = path + [i]
-            item.state = a.bool("checked") ? .on : .off
-            let reason = a.str("disabled")
-            item.isEnabled = reason.isEmpty && a["enabled"] as? Bool != false
-            if !reason.isEmpty { item.subtitle = reason }
-            if !a.str("detail").isEmpty { item.subtitle = a.str("detail") }
-            if !a.str("badge").isEmpty { item.badge = NSMenuItemBadge(string: a.str("badge")) }
             let children = a.list("children")
-            Icons.resolve(a.str("icon"), size: 18, fallback: children.isEmpty ? "command" : "folder") { [weak item] in item?.image = $0 }
+            apply(item, a, fallback: children.isEmpty ? "command" : "folder")
             if !children.isEmpty { item.submenu = fill(children, path: path + [i], target: target) }
             menu.addItem(item)
         }
         return menu
+    }
+
+    static func key(_ item: NSMenuItem, _ chord: String) {
+        let (mods, key) = Keys.split(chord)
+        item.keyEquivalent = key == "enter" ? "" : Keys.equivalent(key)
+        item.keyEquivalentModifierMask = Keys.modifiers(mods)
+    }
+
+    /// Title, state, enabled, subtitle, badge and icon from an item descriptor; shared with menu bar items.
+    static func apply(_ item: NSMenuItem, _ a: [String: Any], fallback: String = "") {
+        if item.title != a.str("name") { item.title = a.str("name") }
+        item.state = a.bool("checked") ? .on : a.bool("mixed") ? .mixed : .off
+        let reason = a.str("disabled")
+        item.isEnabled = reason.isEmpty && a["enabled"] as? Bool != false
+        let sub = a.str("detail").ifEmpty(reason)
+        if item.subtitle != (sub.isEmpty ? nil : sub) { item.subtitle = sub.isEmpty ? nil : sub }
+        item.badge = a.str("badge").isEmpty ? nil : NSMenuItemBadge(string: a.str("badge"))
+        let icon = a.str("icon")
+        if icon.isEmpty && fallback.isEmpty { item.image = nil; return }
+        Icons.resolve(icon, size: 18, fallback: fallback) { [weak item] in item?.image = $0 }
     }
 
     static func popUp(_ items: [[String: Any]], in view: NSView? = nil, at point: NSPoint? = nil,

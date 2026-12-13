@@ -21,6 +21,11 @@ function M.build(base, query)
   return body .. sep .. table.concat(parts, "&") .. fragment
 end
 
+---A `file://` URL for a path, each segment percent-encoded.
+function M.file(path)
+  return "file://" .. zwei.path.expand(path):gsub("[^/]+", M.encode)
+end
+
 function M.parse(s)
   local scheme, rest = s:match("^([%a][%w+.-]*):/?/?(.*)$")
   if not scheme then return nil end

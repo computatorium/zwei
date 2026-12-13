@@ -2,9 +2,18 @@ local u = require("zwei.kit").util
 
 local DIR <const> = { "dir", "file", "Repository", dir = true }
 
+local ENV <const> = { GIT_TERMINAL_PROMPT = "0" }
+
+-- stdout only, for parsing
 local function git(dir, args, timeout)
   table.insert(args, 1, "git")
-  return u.exec(args, { cwd = dir, timeout = timeout or 30, env = { GIT_TERMINAL_PROMPT = "0" } })
+  return u.sh(args, { cwd = dir, timeout = timeout or 30, env = ENV })
+end
+
+-- stdout and stderr, for messages (push and fetch report on stderr)
+local function say(dir, args, timeout)
+  table.insert(args, 1, "git")
+  return u.exec(args, { cwd = dir, timeout = timeout or 30, env = ENV })
 end
 
 local function web(url)
@@ -41,17 +50,17 @@ return {
       run = function(p) return git(p.path, { "rev-parse", "--show-toplevel" }) end },
     { "remote", "Remote URL", params = { DIR }, returns = "web URL of origin",
       run = function(p) return web(git(p.dir, { "remote", "get-url", "origin" })) end },
-    { "fetch", "Fetch", params = { DIR }, returns = "git output", run = function(p) return git(p.dir, { "fetch", "--all", "--prune" }, 120) end },
-    { "pull", "Pull", params = { DIR }, returns = "git output", run = function(p) return git(p.dir, { "pull", "--ff-only" }, 120) end },
-    { "push", "Push", params = { DIR }, returns = "git output", run = function(p) return git(p.dir, { "push" }, 120) end },
+    { "fetch", "Fetch", params = { DIR }, returns = "git output", run = function(p) return say(p.dir, { "fetch", "--all", "--prune" }, 120) end },
+    { "pull", "Pull", params = { DIR }, returns = "git output", run = function(p) return say(p.dir, { "pull", "--ff-only" }, 120) end },
+    { "push", "Push", params = { DIR }, returns = "git output", run = function(p) return say(p.dir, { "push" }, 120) end },
     { "commit", "Commit", params = { DIR, { "message", "string" }, { "all", "bool", "Stage All", default = true } },
       returns = "git output",
       run = function(p)
         if p.all then git(p.dir, { "add", "-A" }) end
-        return git(p.dir, { "commit", "-m", p.message })
+        return say(p.dir, { "commit", "-m", p.message })
       end },
     { "checkout", "Switch Branch", params = { DIR, { "branch", "string" } }, returns = "git output",
-      run = function(p) return git(p.dir, { "switch", p.branch }) end },
+      run = function(p) return say(p.dir, { "switch", p.branch }) end },
   },
   sources = {
     { "branches", "Branches", params = { DIR }, returns = "{name, current, upstream, date}", ttl = 10,
@@ -96,7 +105,7 @@ return {
       run = function(p)
         local argv = { "find", p.root, "-maxdepth", tostring(math.floor(p.depth)), "(", "-name", "Library", "-o", "-name",
                        "node_modules", "-o", "-name", ".Trash", ")", "-prune", "-o", "-type", "d", "-name", ".git", "-print" }
-        local r = u.run(argv, { timeout = 20 })
+        local r = zwei.proc.run(argv, { timeout = 20 })
         local out = {}
         for _, l in ipairs(u.lines(r.stdout)) do
           local dir = l:gsub("/%.git$", "")

@@ -34,20 +34,22 @@ local sibling = u.sibling
 
 local function topdf(path)
   if zwei.path.ext(path):lower() == "pdf" then return path, false end
-  local tmp = os.tmpname() .. ".pdf"
+  local tmp = zwei.fs.tmp() .. ".pdf"
   u.sh { "sips", "-s", "format", "pdf", path, "--out", tmp }
   return tmp, true
 end
 
 local function combine(files, out)
   local args, temps = { out }, {}
-  for _, f in ipairs(files) do
-    local pdf, temp = topdf(f)
-    args[#args + 1] = pdf
-    if temp then temps[#temps + 1] = pdf end
-  end
-  local ok, err = pcall(u.jxa, COMBINE, table.unpack(args))
-  for _, t in ipairs(temps) do os.remove(t) end
+  local ok, err = pcall(function()
+    for _, f in ipairs(files) do
+      local pdf, temp = topdf(f)
+      args[#args + 1] = pdf
+      if temp then temps[#temps + 1] = pdf end
+    end
+    return u.jxa(COMBINE, table.unpack(args))
+  end)
+  for _, t in ipairs(temps) do zwei.fs.rm(t) end
   if not ok then error(err, 0) end
   return out
 end

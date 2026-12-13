@@ -16,17 +16,17 @@ return {
   name = "warp", title = "Warp", app = ID, url = "https://www.warp.dev", summary = "New windows, tabs and launch configs",
   actions = {
     { "open", "New Window Here", params = { { "dir", "file", "Folder", dir = true, default = "~" } },
-      run = function(p) u.open(ID, u.url("warp://action/new_window", { path = p.dir })) end },
+      run = function(p) u.open(ID, zwei.url.build("warp://action/new_window", { path = p.dir })) end },
     { "tab", "New Tab Here", params = { { "dir", "file", "Folder", dir = true, default = "~" } },
-      run = function(p) u.open(ID, u.url("warp://action/new_tab", { path = p.dir })) end },
+      run = function(p) u.open(ID, zwei.url.build("warp://action/new_tab", { path = p.dir })) end },
     { "launch", "Open Launch Configuration", params = { { "name", "string" } },
-      run = function(p) u.open(ID, "warp://launch/" .. u.enc(p.name)) end },
+      run = function(p) u.open(ID, "warp://launch/" .. zwei.url.encode(p.name)) end },
   },
   sources = {
     { "configs", "Launch Configurations", returns = "{name, path}", ttl = 60, run = configs,
       item = function(c)
         return { title = c.name, subtitle = zwei.path.short(c.path), icon = "symbol:play.rectangle",
-                 run = function() u.open(ID, "warp://launch/" .. u.enc(c.name)) end }
+                 run = function() u.open(ID, "warp://launch/" .. zwei.url.encode(c.name)) end }
       end },
   },
 }

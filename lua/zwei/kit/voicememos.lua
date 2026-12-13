@@ -8,10 +8,8 @@ return {
     { "open", "Open Voice Memos", run = function() u.open(ID) end },
     { "record", "New Recording", needs = "perm:accessibility",
       run = function()
-        local a = zwei.app.open(ID) or zwei.app.find(ID)
-        zwei.wait(0.8)
-        a = zwei.app.find(ID) or a
-        if not a then error("Voice Memos didn't open", 0) end
+        local a, err = zwei.app.open(ID, { wait = 2 })
+        if not a then error(err or "Voice Memos didn't open", 0) end
         a:focus()
         a:click { "File", "New Recording" }
       end },

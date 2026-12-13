@@ -7,7 +7,7 @@ package.loaded.zwei = zwei
 
 local modules <const> = {}
 for name in ([[anim app audio auto bar calc clip designer dev drag files flow fs game gfx help http json key kit love media menu mouse nl notify
-  path power preview proc screen spans store str sys tbl time timer ui url win]]):gmatch("%a+") do
+  path pkg power preview proc screen spans store str sys tbl time timer ui url win]]):gmatch("%a+") do
   modules[name] = true
 end
 
@@ -147,7 +147,27 @@ zwei.option = setmetatable({
     N.opt_unset(key)
     changed(key)
   end,
-  get = N.opt_get,
+  ---The value, or `default` when the key isn't defined (a package that isn't loaded).
+  get = function(key, default)
+    if default == nil then return N.opt_get(key) end
+    local ok, v = pcall(N.opt_get, key)
+    if ok and v ~= nil then return v end
+    return default
+  end,
+  ---Add `value` to (or remove it from) list option `key`; `on` forces the state. Returns whether it is in.
+  toggle = function(key, value, on)
+    local list, out, had = N.opt_get(key) or {}, {}, false
+    for _, v in ipairs(list) do
+      if v == value then had = true else out[#out + 1] = v end
+    end
+    if on == nil then on = not had end
+    if on then out[#out + 1] = value end
+    if on ~= had then
+      N.opt_set(key, out, true)
+      changed(key)
+    end
+    return on
+  end,
   origin = N.opt_origin,
   schema = N.opt_schema,
   watch = function(key, fn)

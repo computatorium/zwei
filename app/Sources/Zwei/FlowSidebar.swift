@@ -41,7 +41,17 @@ final class FlowList: ObservableObject {
 
     func reload() {
         flows = Core.call("flow.list") as? [[String: Any]] ?? []
-        rows = flows.map(row)
+        var next: [String: FlowRow] = [:]
+        rows = flows.map { f in
+            let p = f.str("path")
+            let date = (try? FileManager.default.attributesOfItem(atPath: p)[.modificationDate] as? Date) ?? .distantPast
+            let hit = cache[p].flatMap { $0.date == date && $0.name == f.str("name") && $0.icon == f.str("icon")
+                && $0.off == f.bool("disabled") && $0.broken == f.bool("broken") ? $0 : nil }
+            let r = hit ?? row(f, date)
+            next[p] = r
+            return r
+        }
+        cache = next
         favs = favs.filter { p in rows.contains { $0.path == p } }
         if let p = editor?.path { select(p) }
     }
@@ -85,7 +95,12 @@ final class FlowList: ObservableObject {
         return out.filter { !$0.rows.isEmpty }
     }
 
-    private func row(_ f: [String: Any]) -> FlowRow {
+    /// Rows by path, reused while the file's modification date is unchanged.
+    private var cache: [String: FlowRow] = [:]
+
+    func invalidate() { cache = [:] }
+
+    private func row(_ f: [String: Any], _ date: Date) -> FlowRow {
         let p = f.str("path"), broken = f.bool("broken")
         let kinds = editor?.kinds ?? [:]
         let nodes = broken ? [] : Core.dict("flow.parse", ["path": p]).list("nodes")
@@ -93,7 +108,6 @@ final class FlowList: ObservableObject {
         let k = trig.first.flatMap { kinds[$0.str("kind")] }
         var badge = trig.first.map { Self.badge($0, k) } ?? "Runs Manually"
         if trig.count > 1 { badge += " +\(trig.count - 1)" }
-        let date = (try? FileManager.default.attributesOfItem(atPath: p)[.modificationDate] as? Date) ?? .distantPast
         return FlowRow(path: p, name: f.str("name"), icon: f.str("icon"), off: f.bool("disabled"), broken: broken,
                        trigger: trig.first?.str("kind") ?? "start", badge: broken ? "Couldn’t load" : badge,
                        symbol: broken ? "exclamationmark.triangle.fill" : k?.icon ?? "hand.tap", date: date)
@@ -120,7 +134,6 @@ final class FlowList: ObservableObject {
         default: return k?.title ?? "Manual"
         }
     }
-
 
 }
 

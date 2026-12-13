@@ -8,7 +8,7 @@ return {
     { "open", "Open Ice Settings", run = function() u.open(ID) end },
     { "restart", "Restart Ice", run = function()
       local a = zwei.app.find(ID)
-      if a and a.running then a:quit() zwei.wait(1) end
+      if a and a.running then a:quit { wait = 5 } end
       u.open(ID)
     end },
   },

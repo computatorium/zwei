@@ -1,4 +1,3 @@
-local N <const> = _zwei_native
 local B <const> = require "zwei.kit.browser"
 local win = zwei.win
 
@@ -26,13 +25,12 @@ local commands, hotkeys = {}, {}
 for _, l in ipairs(LAYOUTS) do
   local function go()
     local w = win.front()
-    if w then w:move(l[2], { animate = zwei.opt.windows.animate }) end
+    if w then w:move(l[2], { animate = zwei.opt.windows.animate, gap = zwei.opt.windows.gap }) end
   end
   commands[#commands + 1] = { l[1], icon = "symbol:" .. l[3], keywords = { "window", "move", "resize" },
                               when = function() return zwei.tbl.index(zwei.opt.windows.layouts, l[2]) ~= nil end,
                               needs = { "perm:accessibility" }, run = function()
                                 zwei.hide()
-                                zwei.wait(0.08)
                                 go()
                               end }
   hotkeys[#hotkeys + 1] = { l[2]:gsub("-", "_"), l[4], title = l[1], group = "Layout Hotkeys", run = go }
@@ -48,12 +46,12 @@ end
 
 local function read(id)
   local r = reads[id]
-  if r and (not r.done or N.now() - r.at < 3) then return r end
-  r = { at = N.now() }
+  if r and (not r.done or zwei.time.now() - r.at < 3) then return r end
+  r = { at = zwei.time.now() }
   reads[id] = r
   r.task = zwei.go(function()
     local ok, rows = pcall(B.tabs, id)
-    r.rows, r.err, r.at, r.done = ok and rows or {}, not ok and tostring(rows) or nil, N.now(), true
+    r.rows, r.err, r.at, r.done = ok and rows or {}, not ok and tostring(rows) or nil, zwei.time.now(), true
   end)
   return r
 end
@@ -125,7 +123,7 @@ local function windows()
                    { "Minimize", key = "cmd+m", icon = "symbol:minus", run = function() w:minimize() end },
                  } }
     if ws then
-      if n then it.subtitle = w.app .. " · " .. n .. (n == 1 and " tab" or " tabs") end
+      if n then it.subtitle = w.app .. " · " .. zwei.str.plural(n, "tab") end
       it.drill_title = "Tabs"
       it.drill = function()
         zwei.push { title = it.title, icon = it.icon, placeholder = "Search tabs", items = function() return tabs(w, ws) end,
@@ -149,7 +147,6 @@ local sw = win.switcher
 
 local function show(o)
   zwei.hide()
-  zwei.wait(0.05)
   sw.show(o)
 end
 

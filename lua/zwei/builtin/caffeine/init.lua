@@ -13,17 +13,7 @@ local function label()
   return S.lid and (s .. " · lid closed OK") or s
 end
 
-local function short(l)
-  if l >= 3600 then return string.format("%d:%02d", l // 3600, l % 3600 // 60) end
-  if l >= 60 then return math.ceil(l / 60) .. "m" end
-  return l .. "s"
-end
-
-local function refresh()
-  local b = zwei.bar.get("caffeine")
-  if b then b:update() end
-  zwei.refresh("caffeine:commands")
-end
+local function refresh() zwei.refresh("caffeine") end
 
 local function release()
   for _, h in ipairs(S.holds or {}) do h:release() end
@@ -85,10 +75,10 @@ local function start(secs)
     power.poke("Zwei Caffeine")
     S.poke = zwei.timer.every(30, function() power.poke("Zwei Caffeine") end)
   end
-  secs = secs or time.parse(o.duration) or 0
+  secs = secs or o.duration
   S.ends = secs > 0 and os.time() + secs or nil
   saved.ends = S.ends or 0
-  if S.ends then S.timer = zwei.timer.after(secs, function() stop("done") end) end
+  if S.ends then S.timer = zwei.timer.at(S.ends, function() stop("done") end) end
   S.watch = zwei.timer.every(60, watch)
   if S.lid and not o.lid.awake then lid_off() end
   if o.lid.awake and not S.lid and zwei.has { "hw:lid" } then
@@ -97,7 +87,7 @@ local function start(secs)
       local ok, err = power.nosleep(true)
       if ok then
         S.lid = true
-        S.lid_until = os.time() + (time.parse(o.lid.max) or 7200)
+        S.lid_until = os.time() + o.lid.max
         refresh()
       else
         zwei.toast("Lid mode unavailable: " .. tostring(err))
@@ -134,12 +124,12 @@ local function untils()
   local out, h = {}, tonumber(os.date("%H"))
   for i = 1, 6 do
     local at = at_hour((h + i) % 24)
-    out[#out + 1] = { "Until " .. os.date("%H:%M", at), detail = time.fmt(at - os.time(), "long"),
+    out[#out + 1] = { "Until " .. time.stamp(at, "time"), detail = time.fmt(at - os.time(), "long"),
                       run = function() start(at - os.time()) end }
   end
   out[#out + 1] = "-"
   local morning = at_hour(9)
-  out[#out + 1] = { "Until Tomorrow Morning", detail = os.date("%a %H:%M", morning), run = function() start(morning - os.time()) end }
+  out[#out + 1] = { "Until Tomorrow Morning", detail = os.date("%a ", morning) .. time.stamp(morning, "time"), run = function() start(morning - os.time()) end }
   return out
 end
 
@@ -234,7 +224,7 @@ return {
       local o, l = opt().menu, left()
       return {
         on = active(), active = active(), lid = S.lid or false, tooltip = label(),
-        title = (active() and l and o.title == "remaining") and short(l) or nil,
+        title = (active() and l and o.title == "remaining") and time.fmt(l, "hm") or nil,
         animate = active() and o.steam, every = (active() and l) and 1 or nil,
       }
     end,

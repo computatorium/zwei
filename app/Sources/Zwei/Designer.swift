@@ -621,7 +621,7 @@ private struct DesignerWorkspace: View {
             }
         case "number":
             DesignerPropertyField(title: property.title, value: (read()?.number ?? 0).formatted(.number.grouping(.never))) { text in
-                guard let n = Double(text), n.isFinite else { return false }
+                guard let n = (try? Double(text, format: .number)) ?? Double(text), n.isFinite else { return false }
                 write(.number(min(property.max ?? .infinity, max(property.min ?? -.infinity, n))))
                 return true
             }

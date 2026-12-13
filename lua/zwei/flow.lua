@@ -611,7 +611,7 @@ K("form", { title = "Form", icon = "list.bullet.rectangle", group = "Input", key
       if type(f) == "table" then fields[i] = f else
         local label, rest = tostring(f):match("^([^:]+):%s*(.*)$")
         if label and rest:find(",") then
-          fields[i] = { label, choices = zwei.str.split(rest, "%s*,%s*") }
+          fields[i] = { label, choices = zwei.str.split(rest, "%s*,%s*", false) }
         elseif label and (rest == "bool" or rest == "number") then
           fields[i] = { label, type = rest }
         else
@@ -1549,7 +1549,7 @@ K("window", { title = "Move Window", icon = "macwindow", group = "Apps", keyword
     else
       w = zwei.win.front()
     end
-    if w then w:move(cfg[1] or "left") end
+    if w then w:move(cfg[1] or "left", { gap = zwei.option.get("windows.gap", 0) }) end
   end) })
 K("windows", { title = "Window List", icon = "rectangle.stack", group = "Apps", keywords = "titles open windows",
   summary = "Titles of open windows (of one app when set)", fields = { { "app", "", type = "app", suggest = "apps" } },
@@ -2340,16 +2340,19 @@ zwei._rpc["flow.reload"] = function(a)
   local _, err = M.load(a.path)
   return { error = err and tostring(err):match("^[^\n]*") or nil }
 end
-zwei._rpc["flow.run"] = function(a)
-  if not a or type(a.path) ~= "string" or a.path == "" then error("Choose a workflow file", 0) end
-  local f, err = M.flows[a.path], nil
-  if not f then f, err = M.load(a.path) end
+---Run the workflow file at `path` with optional `input`.
+function M.run(path, input)
+  if type(path) ~= "string" or path == "" then error("Choose a workflow file", 0) end
+  local f, err = M.flows[path], nil
+  if not f then f, err = M.load(path) end
   if not f then error(message(err), 0) end
-  M.results[a.path], run_errors[a.path] = nil, nil
-  f:_run(a.input)
+  M.results[path], run_errors[path] = nil, nil
+  f:_run(input)
 end
+zwei._rpc["flow.run"] = function(a) M.run(a and a.path, a and a.input) end
 zwei._rpc["flow.trace"] = function(a) M.tracing = a.on and true or false end
-zwei._rpc["flow.list"] = function()
+---Workflow files in the workflows folder: `{path, name, icon, disabled, broken}`.
+function M.list()
   local out = {}
   for _, e in ipairs(zwei.fs.list(M.dir())) do
     if e.name:match("%.lua$") then
@@ -2360,6 +2363,15 @@ zwei._rpc["flow.list"] = function()
     end
   end
   return out
+end
+zwei._rpc["flow.list"] = M.list
+
+---Stop every loaded workflow's triggers.
+function M.stop_all()
+  for path, f in pairs(M.flows) do
+    f:_stop()
+    M.flows[path] = nil
+  end
 end
 
 return M

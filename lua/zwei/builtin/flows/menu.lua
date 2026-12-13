@@ -1,13 +1,8 @@
 local ICON <const> = "symbol:point.3.connected.trianglepath.dotted"
 
-local function flows()
-  local ok, list = pcall(zwei._rpc["flow.list"])
-  return ok and list or {}
-end
-
 local function item(f)
   return { f.name, icon = "symbol:" .. f.icon, disabled = (f.broken and "Has errors") or (f.disabled and "Disabled") or nil,
-           run = function() zwei._rpc["flow.run"] { path = f.path } end }
+           run = function() zwei.flow.run(f.path) end }
 end
 
 return {
@@ -19,7 +14,7 @@ return {
     id = "flowmenu", name = "Workflows Menu", order = 60, default = false, icon = ICON, tooltip = "Workflows",
     opts = { "flowmenu" },
     menu = function()
-      local fav, list = {}, flows()
+      local fav, list = {}, zwei.flow.list()
       for _, name in ipairs(zwei.opt.flowmenu.favorites) do fav[name] = true end
       local out, rest = { { header = "Favorites" } }, {}
       for _, f in ipairs(list) do
@@ -40,10 +35,7 @@ return {
         local picks = {}
         for _, f in ipairs(list) do
           picks[#picks + 1] = { f.name, checked = fav[f.name] or false, run = function()
-            local names = {}
-            for _, n in ipairs(zwei.opt.flowmenu.favorites) do if n ~= f.name then names[#names + 1] = n end end
-            if not fav[f.name] then names[#names + 1] = f.name end
-            zwei.option.set("flowmenu.favorites", names)
+            zwei.option.toggle("flowmenu.favorites", f.name)
           end }
         end
         return picks

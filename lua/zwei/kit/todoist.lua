@@ -52,12 +52,12 @@ return {
       run = function(p)
         local t = u.secret("todoist")
         if t and t ~= "" then return (api("POST", "tasks/quick", { text = p.text }) or {}).id end
-        zwei.open("todoist://addtask?content=" .. u.enc(p.text))
+        zwei.open("todoist://addtask?content=" .. zwei.url.encode(p.text))
       end },
     { "show", "Show View", params = { { "view", "enum", choices = VIEWS } },
       run = function(p) zwei.open("todoist://" .. p.view) end },
     { "search", "Search", params = { { "query", "string" } },
-      run = function(p) zwei.open("todoist://search?query=" .. u.enc(p.query)) end },
+      run = function(p) zwei.open("todoist://search?query=" .. zwei.url.encode(p.query)) end },
     { "complete", "Complete Task", needs = "secret:todoist", params = { { "id", "string", "Task ID" } },
       run = function(p) api("POST", "tasks/" .. p.id .. "/close") end },
     { "token", "Save API Token", params = { { "token", "string" } }, summary = "Stored in the Keychain",
@@ -68,7 +68,7 @@ return {
   sources = {
     { "tasks", "Tasks", needs = "secret:todoist", params = { { "filter", "string", default = "today | overdue" } },
       returns = "API task objects {id, content, due, priority, project_id}", ttl = 60,
-      run = function(p) return results(api("GET", "tasks/filter?query=" .. u.enc(p.filter))) end, item = task },
+      run = function(p) return results(api("GET", "tasks/filter?query=" .. zwei.url.encode(p.filter))) end, item = task },
     { "projects", "Projects", needs = "secret:todoist", returns = "{id, name, color}", ttl = 600,
       run = function() return results(api("GET", "projects")) end,
       item = function(pr)

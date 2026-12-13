@@ -5,51 +5,34 @@ local URL <const> = "https://api.frankfurter.dev/v1/latest"
 local TTL <const> = 43200
 
 local M = {}
-local waiting
 
-local function save() return zwei.store("calc") end
-
----Stored rates, applied to the unit table; nil until the first fetch. Never touches the network.
-function M.load()
-  if M.current then return M.current end
-  local r = save().rates
-  if type(r) == "table" and type(r.rates) == "table" then
+local function adopt(r)
+  if type(r) == "table" and type(r.rates) == "table" and r ~= M.current then
     M.current = r
     U.set_rates(r.rates)
   end
   return M.current
 end
 
+---Rates fetched or loaded this session, applied to the unit table. Never touches the network.
+function M.load() return M.current or adopt(zwei.store.peek("calc.rates")) end
+
 function M.fresh()
-  local r = M.load()
-  return r ~= nil and os.time() - (r.at or 0) < TTL
+  return M.current ~= nil and os.time() - (M.current.at or 0) < TTL
 end
 
-local function fetch(done)
-  if waiting then waiting[#waiting + 1] = done return end
-  waiting = { done }
-  zwei.go(function()
-    local ok, res = pcall(zwei.http.get, URL, { timeout = 6 })
-    local j = ok and res and res.ok and res:json()
-    if type(j) == "table" and type(j.rates) == "table" then
-      j.rates.EUR = 1
-      M.current = { at = os.time(), date = j.date, rates = j.rates }
-      save().rates = M.current
-      U.set_rates(j.rates)
-    end
-    local w = waiting
-    waiting = nil
-    for _, f in ipairs(w) do f(M.current) end
-  end)
+local function fetch()
+  local res = zwei.http.get(URL, { timeout = 6 })
+  local j = res and res.ok and res:json()
+  if type(j) ~= "table" or type(j.rates) ~= "table" then return nil end
+  j.rates.EUR = 1
+  return { at = os.time(), date = j.date, rates = j.rates }
 end
 
----Fetched or stored rates; waits for the network only when there are none at all.
+---Cached rates; waits for the network only when there are none at all, otherwise refreshes in the background.
 function M.get()
-  if M.load() then
-    if not M.fresh() and not waiting then fetch(function() end) end
-    return M.current
-  end
-  return zwei.await(fetch)
+  if M.fresh() then return M.current end
+  return adopt(zwei.store.cache("calc.rates", TTL, fetch, { stale = true }))
 end
 
 return M

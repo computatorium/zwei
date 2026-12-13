@@ -234,7 +234,6 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
 
     func textDidChange(_ notification: Notification) {
         guard let current, notification.object as? CodeView === current.code else { return }
-        current.code.highlight()
         let dirty = current.saved != current.data
         if current.dirty != dirty {
             current.dirty = dirty

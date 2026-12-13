@@ -11,15 +11,16 @@ local function home(p) return zwei.path.expand("~/Library/Application Support/" 
 
 function M.sql(db, sql)
   if not zwei.fs.exists(db) then return {} end
-  local tmp = os.tmpname()
-  local ok = pcall(function()
-    u.sh { "cp", "-f", db, tmp }
-    if zwei.fs.exists(db .. "-wal") then u.sh { "cp", "-f", db .. "-wal", tmp .. "-wal" } end
+  local tmp = zwei.fs.tmp()
+  local ok, rows = pcall(function()
+    local copied, err = zwei.fs.copy(db, tmp)
+    if copied and zwei.fs.exists(db .. "-wal") then copied, err = zwei.fs.copy(db .. "-wal", tmp .. "-wal") end
+    if not copied then error("Can't read " .. zwei.path.base(db) .. ": " .. tostring(err), 0) end
+    return u.json({ "sqlite3", "-readonly", "-json", tmp, sql }, { timeout = 10 })
   end)
-  local got, rows = pcall(function() return ok and u.json({ "sqlite3", "-readonly", "-json", tmp, sql }, { timeout = 10 }) end)
-  os.remove(tmp)
-  os.remove(tmp .. "-wal")
-  if not got then error(rows, 0) end
+  zwei.fs.rm(tmp)
+  zwei.fs.rm(tmp .. "-wal")
+  if not ok then error(rows, 0) end
   return rows or {}
 end
 

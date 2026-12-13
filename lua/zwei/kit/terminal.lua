@@ -26,7 +26,7 @@ end run]]
 
 local function line(cmd, dir)
   if not dir then return cmd or "" end
-  return "cd " .. u.shq(dir) .. (cmd and cmd ~= "" and (" && " .. cmd) or "")
+  return "cd " .. zwei.str.shell(dir) .. (cmd and cmd ~= "" and (" && " .. cmd) or "")
 end
 
 return {

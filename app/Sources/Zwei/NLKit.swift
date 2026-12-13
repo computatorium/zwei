@@ -84,13 +84,16 @@ enum NLKit {
         if let p = cachePath { read(p) }
     }
 
-    private static func vec(_ text: String) -> [Float]? {
+    /// A sentence vector; only indexed corpus texts are kept and persisted, not queries or ad-hoc candidates.
+    private static func vec(_ text: String, keep: Bool = true) -> [Float]? {
         let key = text.lowercased()
         if let v = vectors[key] { return v }
         guard let v = sentence?.vector(for: key) else { return nil }
         let f = v.map(Float.init)
-        vectors[key] = f
-        dirty = true
+        if keep {
+            vectors[key] = f
+            dirty = true
+        }
         return f
     }
 
@@ -142,10 +145,11 @@ enum NLKit {
             docs = (candidates ?? []).enumerated().map { Doc(id: String($0.offset + 1), text: $0.element, words: Array(Set(content($0.element)))) }
         }
         let q = content(text)
-        let qv = vec(text)
+        let qv = vec(text, keep: false)
+        let keep = name != nil && corpora[name ?? ""] != nil
         var out: [(String, Float, Float, Float)] = []
         for d in docs {
-            let s = qv.flatMap { a in vec(d.text).map { clamp((cos(a, $0) - 0.45) / 0.4) } } ?? 0
+            let s = qv.flatMap { a in vec(d.text, keep: keep).map { clamp((cos(a, $0) - 0.45) / 0.4) } } ?? 0
             let w = q.isEmpty ? 0 : wordScore(q, d.words)
             out.append((d.id, 0.45 * s + 0.55 * w + 0.25 * min(s, w), s, w))
         }

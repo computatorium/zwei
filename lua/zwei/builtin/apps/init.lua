@@ -3,7 +3,7 @@ local N <const> = _zwei_native
 
 local function open(target, opts)
   local opened, err = app.open(target, opts)
-  if not opened then zwei.toast(err or "Could not open application", { kind = "error" }) end
+  if not opened then error(err or "Could not open application", 0) end
 end
 
 local function actions(a, live)
@@ -22,7 +22,6 @@ local function actions(a, live)
 end
 
 local extra = {}
-local swept = 0
 local SKIP <const> = { "%.app/", "^/System/", "/Library/", "/%.", "/Cellar/", "/Caskroom/", "/gems/", "/node_modules/",
                        "/DerivedData/", "/build/", "/target/", "/Developer/", "/Xcode%.app/", "/%.Trash/", "/Volumes/" }
 
@@ -34,27 +33,28 @@ local function same(a, b)
   return true
 end
 
-local function sweep()
-  if os.time() - swept < 300 then return end
-  swept = os.time()
-  zwei.proc.run({ "mdfind", "kMDItemContentType == 'com.apple.application-bundle'" }, { timeout = 8 }, function(r)
-    if not r.ok then return end
-    local known, found = {}, {}
-    for _, a in ipairs(app.list()) do known[a.path] = true end
-    for p in r.stdout:gmatch("[^\n]+") do
-      local name = path.stem(p):gsub("%.localized$", "")
-      local ok = not known[p]
-      for _, pat in ipairs(SKIP) do if ok and p:find(pat) then ok = false end end
-      if ok then
-        known[p] = true
-        found[#found + 1] = { name = name, path = p }
-      end
+local function scan()
+  local r = zwei.proc.run({ "mdfind", "kMDItemContentType == 'com.apple.application-bundle'" }, { timeout = 8 })
+  if not r.ok then return true end
+  local known, found = {}, {}
+  for _, a in ipairs(app.list()) do known[a.path] = true end
+  for p in r.stdout:gmatch("[^\n]+") do
+    local name = path.stem(p):gsub("%.localized$", "")
+    local ok = not known[p]
+    for _, pat in ipairs(SKIP) do if ok and p:find(pat) then ok = false end end
+    if ok then
+      known[p] = true
+      found[#found + 1] = { name = name, path = p }
     end
-    if same(found, extra) then return end
+  end
+  if not same(found, extra) then
     extra = found
     zwei.refresh("apps")
-  end)
+  end
+  return true
 end
+
+local function sweep() zwei.go(zwei.store.cache, "apps.sweep", 300, scan, { mem = true }) end
 
 local installed_at = {}
 
@@ -139,7 +139,6 @@ return {
       needs = { "perm:accessibility" },
       run = function()
         zwei.hide()
-        zwei.wait(0.05)
         zwei.push { title = "Menu Items", placeholder = "Search menus", items = menu_items,
                     empty = { icon = "filemenu.and.selection", title = "No Menu Items",
                               subtitle = "The front app has no menus Zwei can read." } }
@@ -148,9 +147,9 @@ return {
     { "Quit All Apps", icon = "symbol:xmark.rectangle", keywords = { "close" },
       run = function()
         if not zwei.confirm("Quit all apps?", { ok = "Quit All", danger = true }) then return end
-        local bundle = N.host("app.bundle", {})
+        local me = app.self()
         for _, a in ipairs(app.running()) do
-          if a.regular and a.path and a.path ~= bundle and a.id ~= "net.computatorium.zwei" and a.id ~= "com.apple.finder" then
+          if a.regular and a.path and a.path ~= me and a.id ~= "com.apple.finder" then
             a:quit()
           end
         end

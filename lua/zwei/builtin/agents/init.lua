@@ -1,5 +1,3 @@
-local N <const> = _zwei_native
-
 local HARNESSES <const> = {
   { id = "claude", title = "Claude Code", bin = "claude", setup = "claude", resume = "claude --resume %s" },
   { id = "codex", title = "Codex", bin = "codex", setup = "codex", resume = "codex resume %s" },
@@ -21,8 +19,6 @@ local function opt() return zwei.opt.agents end
 
 local q <const> = zwei.str.shell
 
----Path of the zwei command, or nil.
-
 local function harness(id) return zwei.tbl.find(HARNESSES, function(h) return h.id == id end) end
 
 ---Every harness Zwei knows, with whether it is installed.
@@ -34,12 +30,6 @@ function M.targets()
     out[#out + 1] = { id = h.id, title = h.title, icon = "symbol:sparkle", ok = ok, reason = why }
   end
   return out
-end
-
----Run `cmd` at `dir` in the user's terminal (new tab or window).
-function M.term(cmd, dir)
-  local pick = opt().terminal
-  require("zwei.kit").util.term(cmd or "", dir, pick ~= "auto" and pick or nil)
 end
 
 local function write_new(path, text)
@@ -104,7 +94,7 @@ function M.launch(id, dir, prompt)
       cmd = cmd .. (h.flag and (" " .. h.flag) or "") .. " " .. q(prompt)
     end
   end
-  M.term(cmd, dir)
+  zwei.term(cmd, { dir = dir })
 end
 
 ---"Open in ▸" entries for every harness; missing ones are disabled with the reason.
@@ -121,23 +111,20 @@ end
 -- agent tricks (ax)
 
 zwei.has.define("ax", function()
-  return N.which("ax") ~= nil, "Needs agent tricks (ax) on your PATH", { "Copy Install Command", function()
-    zwei.clip.set(opt().ax_install)
-    zwei.toast("Copied " .. opt().ax_install)
+  return zwei.proc.which("ax") ~= nil, "Needs agent tricks (ax) on your PATH", { "Copy Install Command", function()
+    zwei.clip.copy(opt().ax_install)
   end }
 end)
 
 ---Run `ax` with `args` (plus `--json`) and decode its output.
 ---@async
 function M.ax(args)
-  local ax = N.which("ax")
+  local ax = zwei.proc.which("ax")
   if not ax then return nil, "ax is not installed" end
   local argv = { ax }
   for _, a in ipairs(args) do argv[#argv + 1] = a end
   argv[#argv + 1] = "--json"
-  local r = zwei.proc.run(argv, { timeout = 60 })
-  if not r.ok then return nil, zwei.str.trim(r.stderr) end
-  return zwei.json.decode(r.stdout)
+  return zwei.proc.json(argv, { timeout = 60 })
 end
 
 local function usage(kind, range)
@@ -148,27 +135,9 @@ local function usage(kind, range)
   return M.ax(args)
 end
 
-local function epoch(iso)
-  if type(iso) ~= "string" then return 0 end
-  local y, mo, d, h, mi, s, z = iso:match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)[%.%d]*(.*)$")
-  if not y then return 0 end
-  local t = os.time { year = y, month = mo, day = d, hour = h, min = mi, sec = s, isdst = false }
-  local now = os.time()
-  local here = os.time(os.date("*t", now)) - os.time(os.date("!*t", now))
-  local sign, oh, om = z:match("^([+-])(%d%d):?(%d%d)$")
-  local off = sign and (tonumber(oh) * 3600 + tonumber(om) * 60) * (sign == "-" and -1 or 1) or 0
-  return t + here - off
-end
+local function epoch(iso) return zwei.time.date(iso) or 0 end
 
 local function money(v) return string.format("$%.2f", tonumber(v) or 0) end
-
-local function tokens(n)
-  n = tonumber(n) or 0
-  if n >= 1e9 then return string.format("%.2fB", n / 1e9) end
-  if n >= 1e6 then return string.format("%.1fM", n / 1e6) end
-  if n >= 1e3 then return string.format("%.1fk", n / 1e3) end
-  return tostring(math.floor(n))
-end
 
 local function active(s) return os.time() - epoch(s.last) < 600 end
 
@@ -184,8 +153,7 @@ function M.refresh()
     if r[1] then S.card = r[1] end
     if r[2] then S.sessions = r[2].session_list or {} end
     S.at = os.time()
-    local b = zwei.bar.get("agents")
-    if b then b:update() end
+    zwei.bar.update("agents")
   end)
 end
 
@@ -212,14 +180,14 @@ local function session_item(s)
   local function continue()
     if h and h.resume and s.id then
       M.prepare(proj)
-      return M.term(string.format(h.resume, q(s.id)), proj)
+      return zwei.term(string.format(h.resume, q(s.id)), { dir = proj })
     end
     M.launch(h and h.id or opt().harness, proj)
   end
   return {
     title = proj and zwei.path.base(proj) or s.id, icon = live and "symbol:circle.fill" or "symbol:circle",
-    subtitle = table.concat({ s.harness or "?", s.model or "", money(s.cost), tokens(s.tokens) .. " tokens",
-                              zwei.time.ago(epoch(s.last)) }, " · "),
+    subtitle = zwei.str.join(" · ", s.harness or "?", s.model, money(s.cost), zwei.str.compact(s.tokens) .. " tokens",
+                             zwei.time.ago(epoch(s.last))),
     mark = live and "running" or nil, badge = live and "Active" or nil, text = s.id,
     action = "Continue", run = continue,
     actions = {
@@ -234,7 +202,7 @@ end
 
 local function sessions_items()
   local r, err = usage("sessions", "today")
-  if not r then return { { title = "Couldn't read sessions", subtitle = err, disabled = err or true } } end
+  if not r then zwei.fail(err or "Couldn't read sessions") end
   S.sessions = r.session_list or {}
   local list = zwei.tbl.copy(S.sessions)
   table.sort(list, function(a, b) return epoch(a.last) > epoch(b.last) end)
@@ -250,7 +218,7 @@ local function usage_view(range)
   return { title = "Agent Usage · " .. RANGES[range], placeholder = "Search usage", items = function()
     local r = zwei.all { function() return usage(nil, range) end, function() return usage("plans") end }
     local c, plans = r[1], r[2]
-    if not c then return { { title = "Couldn't read usage", disabled = "ax usage failed" } } end
+    if not c then zwei.fail("Couldn't read usage: ax usage failed") end
     if range == "today" then S.card = c end
     local switch = {}
     for _, k in ipairs { "today", "7d", "30d", "all" } do
@@ -260,13 +228,13 @@ local function usage_view(range)
     local t = c.total or {}
     local out = {
       row { title = money(t.cost) .. " spent", icon = "symbol:dollarsign.circle",
-            subtitle = tokens(t.tokens) .. " tokens · " .. (t.requests or 0) .. " requests · " .. (c.sessions or 0) .. " sessions" },
+            subtitle = zwei.str.compact(t.tokens) .. " tokens · " .. (t.requests or 0) .. " requests · " .. (c.sessions or 0) .. " sessions" },
     }
     if c.burn_per_hour then out[#out + 1] = row { title = money(c.burn_per_hour) .. " per hour", icon = "symbol:flame" } end
     for _, dim in ipairs { "models", "providers", "tools", "harnesses" } do
       local rows = {}
       for name, v in pairs(type(c[dim]) == "table" and c[dim] or {}) do
-        rows[#rows + 1] = { title = name, subtitle = money(v.cost) .. " · " .. tokens(v.tokens) .. " tokens", cost = v.cost or 0 }
+        rows[#rows + 1] = { title = name, subtitle = money(v.cost) .. " · " .. zwei.str.compact(v.tokens) .. " tokens", cost = v.cost or 0 }
       end
       table.sort(rows, function(a, b) return a.cost > b.cost end)
       for _, x in ipairs(rows) do
@@ -293,7 +261,7 @@ end
 local function progress_view(run, dir)
   return { title = "Run " .. run, items = function()
     local r, err = M.ax { "progress", run, "--project", dir }
-    if not r then return { { title = "Couldn't read progress", subtitle = err, disabled = err or true } } end
+    if not r then zwei.fail(err or "Couldn't read progress") end
     local list = r.assignments or r.progress or (r[1] and r) or {}
     local out = {}
     for _, a in ipairs(list) do
@@ -322,10 +290,10 @@ local function runs_items()
     for _, run in ipairs(type(r.runs) == "table" and r.runs or {}) do
       local id = tostring(pick(run, "id", "run", "name") or "?")
       local dir = r.dir
-      local resume = function() M.term("ax resume " .. q(id), dir) end
+      local resume = function() zwei.term("ax resume " .. q(id), { dir = dir }) end
       out[#out + 1] = {
         title = tostring(pick(run, "title", "task", "goal", "prompt", "id") or id),
-        subtitle = table.concat({ zwei.path.base(dir), tostring(pick(run, "state", "status") or ""), id }, " · "),
+        subtitle = zwei.str.join(" · ", zwei.path.base(dir), pick(run, "state", "status"), id),
         icon = "symbol:point.3.connected.trianglepath.dotted", section = short(dir),
         action = "Progress", run = function() zwei.push(progress_view(id, dir)) end,
         actions = {
@@ -407,7 +375,7 @@ local function harness_items()
     if a.skill_installed then bits[#bits + 1] = "ax skill ✓" end
     if a.path then bits[#bits + 1] = short(a.path) end
     out[#out + 1] = {
-      title = t.title, icon = t.icon, disabled = not t.ok and t.reason or nil, subtitle = table.concat(bits, " · "),
+      title = t.title, icon = t.icon, disabled = not t.ok and t.reason or nil, subtitle = zwei.str.join(" · ", table.unpack(bits)),
       action = "Launch", run = function() local d = choose_folder() if d then M.launch(t.id, d) end end,
       actions = {
         { "Set Up Zwei (Skill and MCP)", icon = "symbol:wrench.and.screwdriver", disabled = not h.setup and "Not supported" or nil,
@@ -423,7 +391,7 @@ local function bar_menu()
   local s = M.today()
   local out = {}
   if s then
-    out[#out + 1] = { money(s.cost) .. " today", detail = tokens(s.tokens) .. " tokens", disabled = true }
+    out[#out + 1] = { money(s.cost) .. " today", detail = zwei.str.compact(s.tokens) .. " tokens", disabled = true }
     out[#out + 1] = { s.active .. " active of " .. s.sessions .. " sessions", disabled = true }
     local live = {}
     for _, x in ipairs(S.sessions) do if active(x) then live[#live + 1] = x end end
@@ -469,7 +437,7 @@ M.spec = {
   summary = "Coding agents: launch harnesses, set up Zwei's skill and MCP, and watch sessions and spend with ax",
   options = {
     { "harness", "claude", type = "enum", choices = IDS, title = "Preferred Harness" },
-    { "terminal", "auto", type = "enum", choices = { "auto", "iterm", "ghostty", "terminal" }, title = "Terminal" },
+    { "terminal", "auto", type = "enum", choices = { "auto", "iterm", "ghostty", "terminal" }, title = "Terminal", hidden = true },
     { "mcp", false, title = "Set Up the Zwei MCP Server Before Launching" },
     { "bar", true, title = "Show Agent Activity in the Menu Bar" },
     { "refresh", 120, type = "int", min = 30, max = 3600, step = 30, unit = "s", title = "Refresh Every" },
@@ -491,8 +459,8 @@ M.spec = {
       if not zwei.has("ax") then return { hidden = true } end
       if not s then return { title = "", tooltip = "Agents" } end
       return { title = money(s.cost) .. (s.active > 0 and (" · " .. s.active) or ""), active = s.active > 0,
-               icon = s.active > 0 and "symbol:sparkle" or "symbol:sparkle",
-               tooltip = s.active .. " active sessions · " .. tokens(s.tokens) .. " tokens today" }
+               icon = "symbol:sparkle",
+               tooltip = s.active .. " active sessions · " .. zwei.str.compact(s.tokens) .. " tokens today" }
     end,
     menu = bar_menu,
   },

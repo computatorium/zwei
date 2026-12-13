@@ -1,4 +1,4 @@
-local Z <const> = require "zwei.builtin.worldclock.zones"
+local Z <const> = zwei.time.zone
 local ICON <const> = "symbol:globe"
 local VIEW <const> = "worldclock.world_clock"
 
@@ -32,17 +32,13 @@ local function save(list)
 end
 
 local function add(id)
-  local list = zones()
-  for _, x in ipairs(list) do if x == id then return end end
-  list[#list + 1] = id
-  save(list)
-  zwei.toast("Added " .. Z.city(id), { icon = ICON })
+  if zwei.option.toggle("worldclock.zones", id, true) then zwei.toast("Added " .. Z.city(id), { icon = ICON }) end
+  zwei.refresh()
 end
 
 local function remove(id)
-  local list = zones()
-  for i = #list, 1, -1 do if list[i] == id then table.remove(list, i) end end
-  save(list)
+  zwei.option.toggle("worldclock.zones", id, false)
+  zwei.refresh()
 end
 
 local function first(id)
@@ -52,10 +48,7 @@ local function first(id)
   save(list)
 end
 
-local function copy(z)
-  zwei.clip.set(z.city .. " " .. z.time)
-  zwei.toast("Copied " .. z.city .. " " .. z.time, { icon = ICON })
-end
+local function copy(z) zwei.clip.copy(z.city .. " " .. z.time, { icon = ICON }) end
 
 local function saved(z, i)
   return {
@@ -100,7 +93,7 @@ end
 
 local function open()
   zwei.show()
-  require("zwei.pkg").open(VIEW)
+  zwei.pkg.open(VIEW)
 end
 
 local M = {
@@ -142,4 +135,4 @@ local M = {
   },
 }
 
-return setmetatable(M, { __index = Z })
+return M

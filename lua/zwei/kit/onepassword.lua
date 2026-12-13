@@ -19,11 +19,8 @@ local function secret(get, what, paste)
     if not ok or not v or v == "" then
       return zwei.toast(ok and ("This item has no " .. what) or tostring(v), { kind = "error", icon = "symbol:key" })
     end
-    local secs = tonumber(zwei.option.get("passwords.clear_after")) or 30
-    local o = { transient = true, concealed = true, clear = secs }
-    if paste then return zwei.clip.paste(v, o) end
-    zwei.clip.set(v, o)
-    zwei.toast("Copied " .. what .. (secs > 0 and (", clears in " .. secs .. " s") or ""), { icon = "symbol:key" })
+    zwei.clip.copy(v, { concealed = true, clear = tonumber(zwei.option.get("passwords.clear_after", 30)), paste = paste,
+                        toast = what, icon = "symbol:key" })
   end)
 end
 
@@ -35,7 +32,7 @@ local function open_item(it)
     account = ok and (zwei.json.decode(me) or {}).account_uuid or nil
   end
   if not account then return u.open(ID) end
-  zwei.open(u.url("onepassword://view-item/", { a = account, v = (it.vault or {}).id, i = it.id }))
+  zwei.open(zwei.url.build("onepassword://view-item/", { a = account, v = (it.vault or {}).id, i = it.id }))
 end
 
 local function join(...)

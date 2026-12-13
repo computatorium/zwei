@@ -11,7 +11,7 @@ local spec = E.simple({ name = "xcode", title = "Xcode", id = ID, summary = "Ope
       run = function(p)
         local argv = { "xcodebuild", "build" }
         if p.scheme then argv[3], argv[4] = "-scheme", p.scheme end
-        local r = u.run(argv, { cwd = p.dir, timeout = 900 })
+        local r = zwei.proc.run(argv, { cwd = p.dir, timeout = 900 })
         local lines = u.lines(r.stdout .. "\n" .. r.stderr)
         local tail = table.concat(lines, "\n", math.max(1, #lines - 14))
         if not r.ok then error(tail, 0) end

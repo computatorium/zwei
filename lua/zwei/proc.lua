@@ -13,16 +13,38 @@ function M.run(cmd, opts, cb)
   end, cb)
 end
 
+---stdout, or nil and the error; `check = true` raises instead.
 function M.sh(cmd, opts, cb)
   if type(opts) == "function" then cb, opts = opts, nil end
+  local check = opts and opts.check
   local function finish(r)
     if r.ok then return (r.stdout:gsub("%s+$", "")) end
     local err = r.stderr:gsub("%s+$", "")
-    return nil, err ~= "" and err or ("exit " .. r.code)
+    err = err ~= "" and err or ("exit " .. r.code)
+    if check then error(err, 0) end
+    return nil, err
   end
   if cb then return M.run(cmd, opts, function(r) cb(finish(r)) end) end
   if not task.current() then return finish(N.proc_run_sync(cmd, opts or {})) end
   return finish(M.run(cmd, opts))
+end
+
+---Decoded JSON stdout (`lines = true`: one value per line); nil, err on failure; `check` raises.
+function M.json(cmd, opts)
+  opts = opts or {}
+  local out, err = M.sh(cmd, opts)
+  local v
+  if out and opts.lines then
+    v = {}
+    for line in out:gmatch("[^\n]+") do v[#v + 1] = zwei.json.decode(line) end
+  elseif out then
+    if out == "" then return nil end
+    v, err = zwei.json.decode(out)
+    if err then err = "unreadable output from " .. (type(cmd) == "table" and cmd[1] or cmd) .. ": " .. err end
+  end
+  if err and opts.check then error(err, 0) end
+  if err then return nil, err end
+  return v
 end
 
 function M.spawn(cmd, opts)

@@ -34,10 +34,22 @@ function M.paste(value, o)
   return N.host("clip.paste", {})
 end
 
-function M._history_files(entry)
-  if entry.kind ~= "file" then return nil end
-  if entry.files and #entry.files > 0 then return entry.files end
-  if entry.file then return { entry.file } end
+---Copy `value` and say so: `toast` names what was copied (false for none), `paste` pastes it into the front app,
+---`concealed` keeps it out of clipboard history, `clear` empties the clipboard after that many seconds.
+function M.copy(value, o)
+  o = o or {}
+  local ok = M.set(value, { concealed = o.concealed, transient = o.concealed, clear = o.clear })
+  if o.paste then
+    zwei.hide()
+    return N.host("clip.paste", {})
+  end
+  if o.toast ~= false then
+    local what = o.toast or zwei.str.oneline(type(value) == "table" and (value.text or value.file or "") or tostring(value), 60)
+    if o.concealed and not o.toast then what = "password" end
+    zwei.toast("Copied " .. what .. (o.clear and o.clear > 0 and (" · clears in " .. zwei.time.fmt(o.clear, "hm")) or ""),
+               { icon = o.icon or "symbol:doc.on.doc" })
+  end
+  return ok
 end
 
 function M.files() return N.host("clip.get", { kind = "files" }) end

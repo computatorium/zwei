@@ -2,9 +2,10 @@ local N <const> = _zwei_native
 
 local M = {}
 
+---Split on `sep` (plain text; `plain = false` makes it a pattern), or on runs of whitespace.
 function M.split(s, sep, plain)
   local out, pos = {}, 1
-  sep = sep or "%s+"
+  if sep == nil then sep, plain = "%s+", false elseif plain == nil then plain = true end
   while true do
     local a, b = s:find(sep, pos, plain)
     if not a or b < a then break end
@@ -53,8 +54,10 @@ local function words(s)
   return out
 end
 
+local function native(op) return function(s) return (N.text_transform(op, s)) end end
+
 local CASES <const> = {
-  upper = string.upper, lower = string.lower, title = M.title,
+  upper = native("upper"), lower = native("lower"), title = native("title"),
   sentence = function(s) return (s:lower():gsub("^%s*%l", string.upper):gsub("([.!?]%s+)(%l)", function(a, b) return a .. b:upper() end)) end,
   slug = M.slug,
   snake = function(s) return table.concat(words(s), "_") end,
@@ -76,6 +79,62 @@ function M.case(s, style)
   local f = CASES[style or "lower"]
   if not f then error("unknown case " .. tostring(style), 2) end
   return f(s)
+end
+
+---Grapheme order reversed.
+M.reverse = native("reverse")
+---Characters as a reader counts them (grapheme clusters).
+function M.len(s) return tonumber((N.text_transform("chars", s))) end
+
+---`1 file`, `2 files`; `many` for irregular plurals.
+function M.plural(n, word, many)
+  return n .. " " .. (n == 1 and word or many or (word:find("[sxz]$") or word:find("[cs]h$")) and word .. "es" or word .. "s")
+end
+
+---Join the non-empty arguments with `sep`.
+function M.join(sep, ...)
+  local out = {}
+  for i = 1, select("#", ...) do
+    local v = select(i, ...)
+    if v ~= nil and v ~= "" then out[#out + 1] = tostring(v) end
+  end
+  return table.concat(out, sep)
+end
+
+---Collapse whitespace onto one line, truncated to `max` characters.
+function M.oneline(s, max)
+  s = tostring(s or "")
+  local cut = max and utf8.offset(s, max * 4 + 1)
+  if cut then s = s:sub(1, cut - 1) end
+  s = s:gsub("%s+", " "):match("^%s*(.-)%s*$")
+  return max and M.truncate(s, max) or s
+end
+
+---`512 B`, `1.2 KB`, `3.4 GB` (decimal units, as Finder shows them).
+function M.bytes(n)
+  n = tonumber(n) or 0
+  if n < 1000 then return math.floor(n) .. " B" end
+  for _, u in ipairs { "KB", "MB", "GB", "TB" } do
+    n = n / 1000
+    if n < 1000 or u == "TB" then return string.format(n < 10 and "%.1f %s" or "%.0f %s", n, u) end
+  end
+end
+
+---`950`, `1.2k`, `3.4M`.
+function M.compact(n)
+  n = tonumber(n) or 0
+  local a = math.abs(n)
+  if a < 1000 then return tostring(math.floor(n)) end
+  for _, u in ipairs { { 1e9, "B" }, { 1e6, "M" }, { 1e3, "k" } } do
+    if a >= u[1] then return (string.format("%.1f", n / u[1]):gsub("%.0$", "")) .. u[2] end
+  end
+end
+
+---A Markdown link with `[`, `]` and `)` escaped.
+function M.mdlink(title, url)
+  return "[" .. tostring(title):gsub("[%[%]\\]", "\\%0") .. "](" .. tostring(url):gsub("[()%s]", function(c)
+    return string.format("%%%02X", c:byte())
+  end) .. ")"
 end
 
 local B64 <const> = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"

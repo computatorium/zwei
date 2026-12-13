@@ -12,10 +12,10 @@ return {
     { "chat", "Open Chat", params = { { "users", "string", hint = "emails, comma separated" }, { "message", "string", opt = true } },
       summary = "Opens a draft; nothing is sent",
       run = function(p)
-        zwei.open(u.url("msteams:/l/chat/0/0", { users = users(p.users), message = p.message }))
+        zwei.open(zwei.url.build("msteams:/l/chat/0/0", { users = users(p.users), message = p.message }))
       end },
     { "call", "Start Call", params = { { "users", "string", hint = "emails, comma separated" } },
-      run = function(p) zwei.open(u.url("msteams:/l/call/0/0", { users = users(p.users) })) end },
+      run = function(p) zwei.open(zwei.url.build("msteams:/l/call/0/0", { users = users(p.users) })) end },
     { "join", "Join Meeting", params = { { "url", "url", "Meeting Link" } },
       run = function(p) zwei.open((p.url:gsub("^https://teams%.microsoft%.com", "msteams:"))) end },
   },

@@ -1,6 +1,5 @@
 local M = {}
 local header <const> = "--[===[ zwei:designer v1"
-local closer <const> = "]===]"
 local anchor <const> = "do end"
 local limit <const> = 256 * 1024
 
@@ -108,24 +107,6 @@ function M.decode(s, hit)
   local ok, shape = pcall(check_json, raw)
   if not ok then return nil, shape end
   return tree, nil, shape
-end
-
-local function payload(tree, eol)
-  local raw = zwei.json.encode(tree, true):gsub("%]===%]", "\\u005d===]"):gsub("\n", eol) .. eol
-  if #raw > limit then return nil, "The form data is too large" end
-  return raw
-end
-
-function M.write(s, hit, tree)
-  local raw, err = payload(tree, hit.eol)
-  if not raw then return nil, err end
-  return s:sub(1, hit.first - 1) .. raw .. s:sub(hit.last + 1)
-end
-
-function M.block(tree)
-  local raw, err = payload(tree, "\n")
-  if not raw then return nil, err end
-  return header .. "\n" .. raw .. closer .. "\n" .. anchor
 end
 
 return M

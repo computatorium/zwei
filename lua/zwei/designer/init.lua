@@ -172,6 +172,9 @@ local function read(s, hit)
 end
 
 function M.read(s)
+  if type(s) ~= "string" then return nil, "Expected workflow source" end
+  local tree = N.flow_design(s)
+  if tree ~= nil then return validate(tree) end
   local hit, err = source.locate(s)
   if not hit then return nil, err end
   return read(s, hit)
@@ -181,26 +184,20 @@ function M.write(s, tree, opts)
   if type(s) ~= "string" then return nil, "Expected workflow source" end
   local tree, err = validate(tree)
   if not tree then return nil, err end
-  local hit, err = source.locate(s)
-  if err then return nil, err end
-  if hit then
-    local previous, problem = read(s, hit)
-    if not previous then return nil, problem end
-    if equal(previous, tree) then return s end
-    return source.write(s, hit, tree)
-  end
   if s:match("^%s*$") and opts and opts.scaffold == true then
-    local block, problem = source.block(tree)
-    if not block then return nil, problem end
     local title = tree.props.title
     if not title or not title:match("%S") then title = "Designed Form" end
     local function literal(v) return ("%q"):format(v):gsub("\\\n", "\\n") end
-    return ('local flow = require "zwei.flow"\nlocal f = flow.new { name = %s, icon = "list.bullet.rectangle" }\n\n' ..
-            'local start = f:command { %s }\nlocal form = f:designer_form {}\n' ..
-            'local show = f:show { "Submitted Form" }\n\nf:wire(start, form, show)\n\n')
-            :format(literal(title), literal("Open " .. title)) .. block .. "\n\nreturn f\n"
+    s = ('local flow = require "zwei.flow"\nlocal f = flow.new { name = %s, icon = "list.bullet.rectangle" }\n\n' ..
+         'local start = f:command { %s }\nlocal form = f:designer_form {}\n' ..
+         'local show = f:show { "Submitted Form" }\n\nf:wire(start, form, show)\n\nreturn f\n')
+         :format(literal(title), literal("Open " .. title))
+  else
+    local previous, problem = M.read(s)
+    if problem then return nil, problem end
+    if previous and equal(previous, tree) then return s end
   end
-  return nil, "Start with the Designed Form workflow template"
+  return N.flow_design_set(s, tree)
 end
 
 local function open(tree, bindings, done)

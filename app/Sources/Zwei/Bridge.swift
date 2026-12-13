@@ -34,13 +34,15 @@ enum Core {
         call(method, args) as? [String: Any] ?? [:]
     }
 
-    static var socketPath: String {
+    static let dataDir: String = {
         let env = ProcessInfo.processInfo.environment
-        let data = env["ZWEI_DATA_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+        return env["ZWEI_DATA_DIR"].flatMap { $0.isEmpty ? nil : $0 }
             ?? env["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 + "/zwei" }
             ?? NSHomeDirectory() + "/.local/share/zwei"
-        return data + "/zwei.sock"
-    }
+    }()
+
+    static var socketPath: String { dataDir + "/zwei.sock" }
+    static var logPath: String { dataDir + "/zwei.log" }
 
     static func option(_ key: String) -> Any? {
         dict("config.get", ["key": key])["value"]
@@ -48,18 +50,24 @@ enum Core {
 
 }
 
+/// Host-side warnings, appended to the engine's zwei.log so release builds keep them.
 enum Log {
+    private static let fd = open(Core.logPath, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+
     static func warn(_ s: String) {
+        let line = "\(Int(Date().timeIntervalSince1970)) warn  app: \(s)\n"
         #if DEBUG
-        FileHandle.standardError.write(Data("zwei: \(s)\n".utf8))
+        FileHandle.standardError.write(Data(line.utf8))
         #endif
+        guard fd >= 0 else { return }
+        _ = line.withCString { write(fd, $0, strlen($0)) }
     }
 }
 
 enum JSON {
-    static func string(_ value: Any) -> String? {
+    static func string(_ value: Any, sorted: Bool = false) -> String? {
         guard JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
+              let data = try? JSONSerialization.data(withJSONObject: value, options: sorted ? [.sortedKeys] : []) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -73,7 +81,7 @@ typealias HostOp = ([String: Any]) -> Any?
 enum Host {
     private static var ops: [String: HostOp] = [:]
     private static var wakePending = false
-    private static var wakeLock = os_unfair_lock()
+    private static let wakeLock = NSLock()
 
     static func on(_ op: String, _ handler: @escaping HostOp) { ops[op] = handler }
 
@@ -87,15 +95,15 @@ enum Host {
     static let callback: zwei_host_fn = { op, args in
         guard let op else { return nil }
         if strcmp(op, "wake") == 0 {
-            os_unfair_lock_lock(&wakeLock)
+            wakeLock.lock()
             let schedule = !wakePending
             wakePending = true
-            os_unfair_lock_unlock(&wakeLock)
+            wakeLock.unlock()
             if schedule {
                 DispatchQueue.main.async {
-                    os_unfair_lock_lock(&wakeLock)
+                    wakeLock.lock()
                     wakePending = false
-                    os_unfair_lock_unlock(&wakeLock)
+                    wakeLock.unlock()
                     Trace.on ? { let t = CACurrentMediaTime(); zwei_pump(); let d = (CACurrentMediaTime() - t) * 1000; if d > 2 { Trace.log(String(format: "pump %.2f ms", d)) } }() : zwei_pump()
                 }
             }

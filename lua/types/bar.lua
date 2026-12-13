@@ -73,6 +73,8 @@ zwei.bar = {}
 function zwei.bar.add(spec) end
 ---@return zwei.BarItem?
 function zwei.bar.get(id) end
+---Redraw an item; nothing when it isn't there.
+function zwei.bar.update(id) end
 ---@return {id: string, name: string, pkg: string?, shown: boolean, every: number?}[]
 function zwei.bar.list() end
 ---Publish a transient status item (e.g. from a workflow); `nil` removes it.

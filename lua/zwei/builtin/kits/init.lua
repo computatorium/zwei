@@ -29,20 +29,9 @@ local function clip(pattern)
   end
 end
 
-local function join(...)
-  local out = {}
-  for i = 1, select("#", ...) do
-    local v = select(i, ...)
-    if v and v ~= "" then out[#out + 1] = tostring(v) end
-  end
-  return table.concat(out, " · ")
-end
-
 local function info(name, action, fmt)
   return function()
-    local ok, r = pcall(K.run, name, action)
-    if not ok then return zwei.toast(tostring(r), { kind = "error" }) end
-    zwei.toast(fmt(r), { icon = K.meta(name).icon })
+    zwei.toast(fmt(K.run(name, action)), { icon = K.meta(name).icon })
   end
 end
 
@@ -102,7 +91,7 @@ return {
       end) },
     { "Network Info", icon = "symbol:network", needs = "kit:system", keywords = { "ip", "wifi" },
       run = info("system", "network", function(n)
-        return join(n.ssid or n.interface or "offline", n.ip, n.gateway and ("via " .. n.gateway))
+        return zwei.str.join(" · ", n.ssid or n.interface or "offline", n.ip, n.gateway and ("via " .. n.gateway))
       end) },
 
     C("docker", "containers", { title = "Docker Containers" }),
@@ -114,7 +103,7 @@ return {
     C("tailscale", "peers", { title = "Tailscale Peers", keywords = { "vpn" } }),
     { "Tailscale Status", icon = "symbol:network", needs = "kit:tailscale", keywords = { "vpn" },
       run = info("tailscale", "status", function(s)
-        return join(s.state, s.tailnet, s.self and s.self.ip, s.exit and ("exit " .. s.exit))
+        return zwei.str.join(" · ", s.state, s.tailnet, s.self and s.self.ip, s.exit and ("exit " .. s.exit))
       end) },
     C("brew", "outdated", { title = "Homebrew Outdated", keywords = { "upgrade", "update" } }),
     C("brew", "search", { title = "Homebrew Search" }),

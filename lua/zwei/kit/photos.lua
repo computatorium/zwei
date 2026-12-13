@@ -9,7 +9,6 @@ return names.map(function (n, i) { return { name: n, id: ids[i] }; });]]
 
 local SELECTION <const> = [[
 var app = Application("com.apple.Photos");
-if (!app.running()) return [];
 return app.selection().map(function (m) {
   return { name: m.filename(), id: m.id(), date: m.date() ? m.date().getTime() / 1000 : null };
 });]]
@@ -43,11 +42,19 @@ return {
       run = function(p) u.osa(IMPORT, p.file, p.album or "") end },
   },
   sources = {
-    { "albums", "Albums", returns = "{name, id}", ttl = 300, run = function() return u.jxa(ALBUMS) or {} end,
+    { "albums", "Albums", returns = "{name, id}", ttl = 300,
+      run = function()
+        if not u.running(ID) then return {} end
+        return u.jxa(ALBUMS) or {}
+      end,
       item = function(a)
         return { title = a.name, icon = "symbol:rectangle.stack", run = function() u.osa(SHOW, a.id) end }
       end },
-    { "selection", "Selection", returns = "{name, id, date}", ttl = 1, run = function() return u.jxa(SELECTION) or {} end,
+    { "selection", "Selection", returns = "{name, id, date}", ttl = 1,
+      run = function()
+        if not u.running(ID) then return {} end
+        return u.jxa(SELECTION) or {}
+      end,
       item = function(m) return { title = m.name, icon = "symbol:photo" } end },
   },
 }

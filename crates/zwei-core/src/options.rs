@@ -23,6 +23,8 @@ pub struct OptionDef {
     pub subgroup: String,
     pub order: i64,
     pub package: String,
+    /// Kept so old settings still load and read, but not shown.
+    pub hidden: bool,
 }
 
 impl OptionDef {
@@ -465,11 +467,11 @@ impl Options {
             return;
         };
         self.block_line = self.source[..range.start].matches('\n').count() + 1;
-        let Some((b, root)) = Block::root(block) else {
+        let Some((_, root)) = Block::root(block) else {
             return;
         };
         let mut keys = Vec::new();
-        walk_block(&b, &root, "", &mut keys);
+        walk_block(&root, "", &mut keys);
         for (k, at, v) in keys {
             let line = self.block_line + block[..at].matches('\n').count();
             self.block_keys.insert(k, (line, v.is_none()));
@@ -644,7 +646,11 @@ impl Options {
         fn prep(o: &Options, m: &Map<String, JV>, prefix: &str, redact: bool) -> Map<String, JV> {
             let mut out = Map::new();
             for (k, v) in m {
-                let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                let key = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
                 let def = o.def(&key);
                 if redact && def.is_some_and(|d| d.kind == "credential") {
                     continue;
@@ -698,7 +704,7 @@ impl Options {
 
     pub fn schema(&self) -> JV {
         let mut ids: Vec<String> = Vec::new();
-        for d in &self.defs {
+        for d in self.defs.iter().filter(|d| !d.hidden) {
             let id = d.page_id().to_string();
             if !ids.contains(&id) {
                 ids.push(id);
@@ -726,7 +732,7 @@ impl Options {
                 let mut defs: Vec<&OptionDef> = self
                     .defs
                     .iter()
-                    .filter(|d| d.page_id() == id.as_str())
+                    .filter(|d| !d.hidden && d.page_id() == id.as_str())
                     .collect();
                 let first = |f: fn(&OptionDef) -> &str| {
                     let mut seen: Vec<&str> = Vec::new();
@@ -1578,7 +1584,7 @@ impl Block<'_> {
 }
 
 /// Literal values of a parsed table, keyed by dotted path, plus each path's line offset and whether code computes it.
-fn walk_block(b: &Block, t: &Tbl, prefix: &str, out: &mut Vec<(String, usize, Option<JV>)>) {
+fn walk_block(t: &Tbl, prefix: &str, out: &mut Vec<(String, usize, Option<JV>)>) {
     for e in &t.entries {
         let Some(k) = &e.key else { continue };
         let key = if prefix.is_empty() {
@@ -1591,7 +1597,7 @@ fn walk_block(b: &Block, t: &Tbl, prefix: &str, out: &mut Vec<(String, usize, Op
             Val::Code => out.push((key, e.start, None)),
             Val::Table(sub) => {
                 out.push((key.clone(), e.start, Some(table_json(sub))));
-                walk_block(b, sub, &key, out);
+                walk_block(sub, &key, out);
             }
         }
     }
@@ -1654,9 +1660,9 @@ fn edit_block(
         ));
     }
     let tree = |s: &str| -> Option<Vec<(String, Option<JV>)>> {
-        let (b, t) = Block::root(s)?;
+        let (_, t) = Block::root(s)?;
         let mut v = Vec::new();
-        walk_block(&b, &t, "", &mut v);
+        walk_block(&t, "", &mut v);
         Some(v.into_iter().map(|(k, _, v)| (k, v)).collect())
     };
     let (before, after) = (
@@ -1783,7 +1789,9 @@ mod block_tests {
 
     fn eval(block: &str) -> JV {
         let lua = mlua::Lua::new();
-        lua.load("zwei = { settings = function(t) S = t end }").exec().unwrap();
+        lua.load("zwei = { settings = function(t) S = t end }")
+            .exec()
+            .unwrap();
         lua.load(block).exec().unwrap();
         crate::conv::to_json(&lua.globals().get::<mlua::Value>("S").unwrap())
     }
@@ -1821,7 +1829,13 @@ mod block_tests {
     #[test]
     fn writer_cases() {
         let long: Vec<String> = (0..12).map(|i| format!("source{i}")).collect();
-        let cases: Vec<(&str, String, Vec<(&str, Option<JV>)>, Result<String, &str>)> = vec![
+        type Case<'a> = (
+            &'a str,
+            String,
+            Vec<(&'a str, Option<JV>)>,
+            Result<String, &'a str>,
+        );
+        let cases: Vec<Case> = vec![
             ("creates block after shebang", "#!/usr/bin/env zwei\nprint(1)\n".into(),
              vec![("appearance.width", Some(json!(700)))],
              Ok(format!("#!/usr/bin/env zwei\n{B}zwei.settings {{\n  appearance = {{\n    width = 700,\n  }},\n}}\n{E}\nprint(1)\n"))),
@@ -1889,23 +1903,45 @@ mod block_tests {
                     assert_eq!(after, want, "{name}");
                     let mut again = open(&path);
                     for d in &o.defs {
-                        assert_eq!(norm(&again.get(&d.key)), norm(&o.get(&d.key)), "{name}: reload {}", d.key);
+                        assert_eq!(
+                            norm(&again.get(&d.key)),
+                            norm(&o.get(&d.key)),
+                            "{name}: reload {}",
+                            d.key
+                        );
                     }
                     for (k, v) in &ops {
-                        assert_eq!(again.get(k), v.clone().map(|v| coerce(again.def(k).unwrap(), v).unwrap()).unwrap_or_else(|| again.def(k).unwrap().default.clone()), "{name}: {k}");
+                        assert_eq!(
+                            again.get(k),
+                            v.clone()
+                                .map(|v| coerce(again.def(k).unwrap(), v).unwrap())
+                                .unwrap_or_else(|| again.def(k).unwrap().default.clone()),
+                            "{name}: {k}"
+                        );
                         let _ = match v {
                             Some(v) => again.set(k, v.clone(), true).map(|_| ()),
                             None => again.unset(k).map(|_| ()),
                         };
                     }
-                    assert_eq!(std::fs::read_to_string(&path).unwrap(), want, "{name}: fixed point");
+                    assert_eq!(
+                        std::fs::read_to_string(&path).unwrap(),
+                        want,
+                        "{name}: fixed point"
+                    );
                 }
                 Err(msg) => {
-                    assert!(err.as_deref().is_some_and(|e| e.contains(msg)), "{name}: {err:?}");
+                    assert!(
+                        err.as_deref().is_some_and(|e| e.contains(msg)),
+                        "{name}: {err:?}"
+                    );
                     assert_eq!(after, before, "{name}: untouched");
                     let k = ops[0].0;
                     let d = o.describe(o.def(k).unwrap());
-                    assert_eq!((d["computed"].clone(), d["editable"].clone()), (json!(true), json!(false)), "{name}");
+                    assert_eq!(
+                        (d["computed"].clone(), d["editable"].clone()),
+                        (json!(true), json!(false)),
+                        "{name}"
+                    );
                 }
             }
         }

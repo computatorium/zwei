@@ -8,17 +8,11 @@ local PAD_ICON <const> = "symbol:list.number"
 local calc <const> = require "zwei.calc"
 local function engine() return require "zwei.builtin.calc.parse", require "zwei.builtin.calc.format" end
 
-local function copy(text)
-  return function()
-    zwei.clip.set(text)
-    zwei.toast("Copied " .. text)
-  end
-end
+local function copy(text) return function() zwei.clip.copy(text) end end
 
 local function paste(text)
   return { "Paste", key = "cmd+enter", icon = "symbol:doc.on.clipboard", run = function()
-    zwei.hide()
-    zwei.clip.paste(text)
+    zwei.clip.copy(text, { paste = true })
   end }
 end
 
@@ -44,13 +38,18 @@ local function dir() return zwei.paths.data .. "/pads" end
 local function file(name) return dir() .. "/" .. name .. ".txt" end
 local function current() return zwei.store("calc").pad or "Scratch" end
 local function read(name) return zwei.fs.read(file(name)) or "" end
-local function write(name, text)
-  zwei.fs.write(file(name) .. ".tmp", text)
-  zwei.fs.move(file(name) .. ".tmp", file(name))
+local function write(name, text) zwei.fs.write(file(name), text, { atomic = true }) end
+
+local unsaved
+local function flush()
+  if unsaved then write(unsaved.name, unsaved.text) end
+  unsaved = nil
 end
+local save_soon <const> = zwei.timer.debounce(1, flush)
 local function clean(name) return name and name:gsub("[/:]", "-"):gsub("^[%s.]+", ""):gsub("%s+$", "") or "" end
 
 local function open_pad(name, line)
+  flush()
   name = name or current()
   zwei.store("calc").pad = name
   local state = { text = read(name) }
@@ -66,15 +65,17 @@ local function open_pad(name, line)
       return zwei.ui.pad { value = state.text, answers = state.r.lines, spans = state.r.spans, focus = true, grow = true,
                            on = function(text)
                              state.text = text
-                             write(name, text)
+                             unsaved = { name = name, text = text }
+                             save_soon()
                              eval()
                            end }
     end,
-    close = function() write(name, state.text) end,
+    close = flush,
   }
 end
 
 local function pads()
+  flush()
   local items = {}
   for _, e in ipairs(zwei.fs.list(dir()) or {}) do
     local name = e.name:match("^(.+)%.txt$")
@@ -239,6 +240,7 @@ return {
     { "currency", true, title = "Convert Currencies (rates from api.frankfurter.dev)", group = "Currency" },
   },
   spans = spans,
+  teardown = flush,
   commands = {
     { "Calculator", icon = PAD_ICON, subtitle = "A pad that works out each line as you type",
       keywords = { "pad", "notepad", "soulver", "numi", "math" }, run = function() open_pad() end,

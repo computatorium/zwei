@@ -48,7 +48,10 @@ function M.tween(obj, to, secs, ease)
     local other = active[i]
     if other.obj == obj then
       for k in pairs(to) do other.to[k], other.from[k] = nil, nil end
-      if next(other.to) == nil then table.remove(active, i) end
+      if next(other.to) == nil then
+        table.remove(active, i)
+        if other.on_done then zwei.go(other.on_done) end
+      end
     end
   end
   if tw.secs <= 0 then
@@ -63,7 +66,10 @@ end
 
 function Tween:stop()
   for i, tw in ipairs(active) do
-    if tw == self then return table.remove(active, i) end
+    if tw == self then
+      self.finished = true
+      return table.remove(active, i)
+    end
   end
 end
 
@@ -109,6 +115,7 @@ function M.tick()
     end
     if p >= 1 then
       table.remove(active, i)
+      tw.finished = true
       if tw.on_done then zwei.go(tw.on_done) end
     else
       i = i + 1

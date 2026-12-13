@@ -2,7 +2,6 @@ local time <const> = zwei.time
 local TIMER <const> = "symbol:timer"
 local WATCH <const> = "symbol:stopwatch"
 local MAX <const> = 3e9
-local UNITS <const> = { s = 1.0, m = 60.0, h = 3600.0, d = 86400.0, w = 604800.0 }
 local HINT <const> = "Seconds, 7m30s, or 7:30"
 local INVALID <const> = "Enter a duration greater than zero"
 local INACTIVE <const> = "Timer is no longer active"
@@ -13,103 +12,53 @@ local alarm
 local views = {}
 local saved = zwei.store("countdown")
 
-local function decimal(s)
-  if s:match("^%d+%.?%d*$") or s:match("^%.%d+$") then return tonumber(s) end
-end
-
-local function duration(v)
-  if type(v) == "number" then return v end
-  if type(v) ~= "string" then return nil end
-  v = zwei.str.trim(v):lower()
-  local h, m, s = v:match("^(%d+):(%d%d):(%d%d)$")
-  if h then
-    if tonumber(m) < 60 and tonumber(s) < 60 then return h * 3600.0 + m * 60.0 + s end
-    return nil
-  end
-  m, s = v:match("^(%d+):(%d%d)$")
-  if m then return tonumber(s) < 60 and m * 60.0 + s or nil end
-  local n = decimal(v)
-  if n then return n end
-  local total = 0
-  while v ~= "" do
-    local token, unit, rest = v:match("^([%d.]+)%s*([smhdw])%s*(.*)$")
-    n = token and decimal(token)
-    if not n then return nil end
-    total, v = total + n * UNITS[unit], rest
-  end
-  return total
-end
-
 local function validate(v, max)
-  local secs = duration(v)
-  if not secs or not (secs > 0) then return nil, INVALID end
-  if secs > max then return nil, "Duration is too long" end
+  local secs, err = time.parse(v, { max = max })
+  if not secs then return nil, err end
+  if secs <= 0 then return nil, INVALID end
   return secs
 end
 
--- Wall-clock seconds with monotonic precision: re-anchored when the Mac slept, so timers keep running.
-local off = os.time() - time.now()
-local function clock()
-  local m, wall = time.now(), os.time()
-  if math.abs(m + off - wall) > 1.5 then off = wall - m end
-  return m + off
-end
+local function running() return S.cd and S.cd:running() or S.running == true end
 
 local function persist()
-  local now, unix = clock(), os.time()
-  if S.mode ~= "timer" and S.mode ~= "watch" then
-    saved.state = nil
-    return
-  end
-  saved.state = { mode = S.mode, total = S.total, left = S.left, running = S.running, acc = S.acc, laps = S.laps,
-                  ends = S.mode == "timer" and S.running and unix + (S.ends - now) or nil,
-                  t0 = S.mode == "watch" and S.running and unix - (now - S.t0) or nil }
+  saved.state = S.mode == "watch" and { mode = "watch", acc = S.acc, laps = S.laps, running = S.running, t0 = S.t0 } or nil
 end
 
 local function update()
   persist()
-  local b = zwei.bar.get("countdown")
-  if b then b:update() end
-  zwei.refresh("countdown:commands")
+  zwei.refresh("countdown")
   for _, source in pairs(views) do zwei.refresh(source) end
 end
 
-local function left(at) return S.running and math.max(0, S.ends - at) or S.left end
-local function elapsed(at) return S.acc + (S.running and (at - S.t0) or 0) end
-local function timer_label() return time.fmt(math.ceil(left(clock())), "clock") end
-local function watch_label() return time.fmt(math.floor(elapsed(clock())), "clock") end
+local function left() return S.cd and math.max(0, S.cd:left()) or 0 end
+local function elapsed() return S.acc + (S.running and math.max(0, zwei.timer.wall() - S.t0) or 0) end
+local function timer_label() return time.fmt(math.ceil(left()), "clock") end
+local function watch_label() return time.fmt(math.floor(elapsed()), "clock") end
 
 local function replace(state)
+  if S.cd then S.cd:stop() end
   if alarm then alarm:stop() end
   S, alarm = state, nil
   update()
 end
 
-local function finish()
-  local total = S.total
+local function finish(total)
   replace { mode = "done" }
   alarm = zwei.timer.after(30, function() replace {} end)
   zwei.notify { title = "Timer done", body = time.fmt(total, "clock") .. " timer finished" }
   if zwei.opt.countdown.sound ~= "" then zwei.audio.play(zwei.opt.countdown.sound) end
 end
 
-local function arm()
-  if alarm then alarm:stop() end
-  alarm = S.running and zwei.timer.after(left(clock()), finish) or nil
-end
-
 local function restore()
+  local cd = time.countdown { on_done = finish, persist = "countdown" }
   local s = saved.state
-  if type(s) ~= "table" then return end
-  local now, unix = clock(), os.time()
-  local n = function(v) return type(v) == "number" and v or nil end
-  if s.mode == "timer" and n(s.total) and (s.running and n(s.ends) or n(s.left)) then
-    S = { mode = "timer", total = s.total, running = s.running == true }
-    if S.running then S.ends = now + math.max(0, s.ends - unix) else S.left = s.left end
-    arm()
-  elseif s.mode == "watch" and (s.running and n(s.t0) or n(s.acc)) then
-    S = { mode = "watch", acc = n(s.acc) or 0, running = s.running == true, laps = type(s.laps) == "table" and s.laps or {} }
-    if S.running then S.t0 = now - math.max(0, unix - s.t0) end
+  if cd then
+    S = { mode = "timer", cd = cd }
+    saved.state = nil
+  elseif type(s) == "table" and s.mode == "watch" and type(s.acc) == "number"
+      and (not s.running or type(s.t0) == "number") then
+    S = { mode = "watch", acc = s.acc, running = s.running == true, t0 = s.t0, laps = type(s.laps) == "table" and s.laps or {} }
   else
     saved.state = nil
     return
@@ -118,39 +67,34 @@ local function restore()
 end
 
 local function timer(secs)
-  replace { mode = "timer", total = secs, ends = clock() + secs, running = true }
-  arm()
+  if S.cd then S.cd:stop() end
+  S.cd = nil
+  replace { mode = "timer", cd = time.countdown { secs = secs, on_done = finish, persist = "countdown" } }
 end
 
 local function stopwatch()
-  replace { mode = "watch", t0 = clock(), acc = 0, running = true, laps = {} }
+  replace { mode = "watch", t0 = zwei.timer.wall(), acc = 0, running = true, laps = {} }
 end
 
 local function reset() replace {} end
 
 local function pause()
-  local at = clock()
   if S.mode == "timer" then
-    if S.running then
-      local remaining = left(at)
-      if remaining <= 0 then return end
-      S.left = remaining
+    if S.cd:running() then
+      if left() <= 0 then return end
+      S.cd:pause()
     else
-      S.ends = at + S.left
+      S.cd:resume()
     end
-    S.running = not S.running
-    arm()
   else
-    if S.running then S.acc = elapsed(at) else S.t0 = at end
+    if S.running then S.acc = elapsed() else S.t0 = zwei.timer.wall() end
     S.running = not S.running
   end
   update()
 end
 
 local function extend(secs)
-  if S.running then S.ends = S.ends + secs else S.left = S.left + secs end
-  S.total = S.total + secs
-  arm()
+  S.cd:extend(secs)
   update()
 end
 
@@ -213,7 +157,7 @@ local function laps(state)
   local out = {}
   for i, lap in ipairs(state.laps) do
     out[i] = { title = "Lap " .. (#state.laps - i + 1), subtitle = lap, detail = lap, icon = "symbol:flag",
-               action = "Copy Time", run = function() zwei.clip.set(lap) return false end }
+               action = "Copy Time", run = function() zwei.clip.copy(lap, { toast = "lap" }) return false end }
   end
   return out
 end
@@ -221,32 +165,32 @@ end
 local function status(mode)
   if S.mode ~= mode then return end
   local label = mode == "timer" and timer_label() or watch_label()
-  if not S.running then return label .. " · Paused" end
+  if not running() then return label .. " · Paused" end
   return mode == "timer" and label .. " left" or label
 end
 
 local function controls(mode)
   local out = {}
   if S.mode ~= mode then return out end
-  local state, running = S, S.running
+  local state, active = S, running()
   local function control(title, icon, run, subtitle)
     out[#out + 1] = { title = title, icon = icon, subtitle = subtitle, run = function()
       if S == state then run() end
       return false
     end }
   end
-  control(running and "Pause" or "Resume", running and "symbol:pause.fill" or "symbol:play.fill", function()
-    if S.running == running then pause() end
+  control(active and "Pause" or "Resume", active and "symbol:pause.fill" or "symbol:play.fill", function()
+    if running() == active then pause() end
   end, status(mode))
   if mode == "timer" then
     local function limit()
-      if S == state and left(clock()) > 0 then return MAX - S.total end
+      if S == state and left() > 0 then return MAX - S.cd.total end
     end
     control("Add 1 Minute", "symbol:plus", function()
       local max = limit()
       if max and max >= 60 then extend(60) end
     end)
-    out[#out].disabled = S.total > MAX - 60 and "Duration is too long" or nil
+    out[#out].disabled = S.cd.total > MAX - 60 and "Duration is too long" or nil
     control("Add Time…", "symbol:plus.circle", function()
       input("Add Time", "symbol:plus.circle", function(secs)
         extend(secs)
@@ -318,10 +262,10 @@ return {
     state = function()
       local m = S.mode
       if m == "timer" then
-        return { active = true, icon = S.running and TIMER or "symbol:pause.circle", title = timer_label(),
-                 every = S.running and 1 or nil, tooltip = "Timer" }
+        return { active = true, icon = running() and TIMER or "symbol:pause.circle", title = timer_label(),
+                 every = running() and 1 or nil, tooltip = "Timer" }
       elseif m == "watch" then
-        return { active = true, icon = WATCH, title = watch_label(), every = S.running and 1 or nil,
+        return { active = true, icon = WATCH, title = watch_label(), every = running() and 1 or nil,
                  tooltip = "Stopwatch" }
       elseif m == "done" then
         return { active = true, icon = "symbol:bell.fill", title = "Done", tooltip = "Timer finished" }
@@ -341,7 +285,8 @@ return {
         end
         if value ~= nil then
           local secs, err = validate(value, MAX)
-          if secs then timer(secs) else zwei.toast(err, { kind = "warn" }) end
+          if not secs then zwei.fail(err) end
+          timer(secs)
           return
         end
         timer_choices().run()
@@ -353,9 +298,5 @@ return {
     { "Cancel Timer", icon = "symbol:xmark", when = function() return S.mode ~= nil end, run = reset },
   },
   setup = restore,
-  events = { ["sys.wake"] = function()
-    if S.mode ~= "timer" or not S.running then return end
-    if left(clock()) <= 0 then finish() else arm() update() end
-  end },
   teardown = function() if alarm then alarm:stop() end end,
 }

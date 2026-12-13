@@ -1,7 +1,7 @@
 use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::{json, Value as JV};
 use std::io::{BufRead, IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zwei_core::{ipc, packages, paths::Paths, runtime, Client, Core};
 
@@ -228,6 +228,8 @@ enum EditorCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Remove what install wrote, except files you changed: nvim, vscode, zed, claude, codex, cursor, pi, gemini, opencode or all (default)
+    Uninstall { editors: Vec<String> },
     /// Write a read-only copy of the builtin Lua runtime (default <data>/source)
     Source { dir: Option<PathBuf> },
 }
@@ -648,11 +650,95 @@ fn copy_tree(prefix: &str, dest: &std::path::Path, keep_existing: bool) -> Resul
     Ok(n)
 }
 
-fn editor(ctx: &mut Ctx, cmd: EditorCmd) -> Result<(), String> {
-    let home = std::env::var_os("HOME")
+/// Remove the files `copy_tree` wrote that still match, then the folders it leaves empty.
+fn remove_tree(prefix: &str, dest: &Path, home: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, src) in runtime::EDITORS {
+        if let Some(rel) = name.strip_prefix(prefix) {
+            let target = dest.join(rel);
+            out.extend(mcp::drop_file(&target, src, home));
+            if let Some(d) = target.parent() {
+                mcp::prune(d, dest);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dest);
+    out
+}
+
+const EDITORS: [&str; 6] = ["nvim", "vscode", "zed", "claude", "codex", "cursor"];
+const AGENTS: [&str; 4] = ["pi", "gemini", "opencode", "cursor-agent"];
+
+/// The install targets a name stands for.
+fn targets(name: &str) -> Result<Vec<&'static str>, String> {
+    Ok(match name {
+        "all" => EDITORS.to_vec(),
+        "neovim" | "vim" => vec!["nvim"],
+        "code" => vec!["vscode"],
+        "cursor-agent" => vec!["cursor"],
+        e => match EDITORS.iter().chain(&AGENTS).find(|t| **t == e) {
+            Some(t) => vec![t],
+            None => {
+                return Err(format!(
+                    "unknown target `{e}` ({}, {}, all)",
+                    EDITORS.join(", "),
+                    AGENTS.join(", ")
+                ))
+            }
+        },
+    })
+}
+
+/// Where `install` copies an editor's files.
+fn editor_tree(e: &str, home: &Path, paths: &Paths) -> Option<PathBuf> {
+    match e {
+        "nvim" => Some(mcp::nvim_pack(home)),
+        "vscode" => Some(home.join(".vscode/extensions").join(vscode_dir())),
+        "zed" => Some(paths.config.join(".zed")),
+        _ => None,
+    }
+}
+
+/// Undo `zwei editor install` for every target: what Zwei wrote and the user left alone.
+fn remove_editors(paths: &Paths, home: &Path, names: &[String]) -> Result<Vec<String>, String> {
+    let mut list: Vec<&str> = Vec::new();
+    if names.is_empty() {
+        list.extend(EDITORS.iter().chain(&["pi", "gemini", "opencode"]));
+    }
+    for n in names {
+        list.extend(targets(n)?);
+    }
+    list.dedup();
+    let mut out = Vec::new();
+    for e in list {
+        let tree = editor_tree(e, home, paths);
+        let lines = tree
+            .iter()
+            .flat_map(|d| remove_tree(&format!("{e}/"), d, home));
+        out.extend(
+            lines
+                .chain(mcp::uninstall(e, home))
+                .map(|l| format!("{e}: {l}")),
+        );
+    }
+    Ok(out)
+}
+
+fn home_dir() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())
-        .ok_or("Set HOME to your home folder, then run this again.")?;
+        .ok_or_else(|| "Set HOME to your home folder, then run this again.".into())
+}
+
+fn editor(ctx: &mut Ctx, cmd: EditorCmd) -> Result<(), String> {
+    let home = home_dir()?;
+    if let EditorCmd::Uninstall { editors } = &cmd {
+        for line in remove_editors(&ctx.paths, &home, editors)? {
+            println!("{line}");
+        }
+        return Ok(());
+    }
     if !matches!(cmd, EditorCmd::Install { dry_run: true, .. }) {
         let types = ctx
             .rpc("types.options", JV::Null)
@@ -676,31 +762,10 @@ fn editor(ctx: &mut Ctx, cmd: EditorCmd) -> Result<(), String> {
             println!("source  {}", source.display());
             println!("luarc   {}", rc.display());
         }
+        EditorCmd::Uninstall { .. } => {}
         EditorCmd::Install { editor, dry_run } => {
-            let all = ["nvim", "vscode", "zed", "claude", "codex", "cursor"];
-            let more = ["pi", "gemini", "opencode", "cursor-agent"];
-            let list: Vec<&str> = match editor.as_str() {
-                "all" => all.to_vec(),
-                "neovim" | "vim" => vec!["nvim"],
-                "code" => vec!["vscode"],
-                "cursor-agent" => vec!["cursor"],
-                e if all.contains(&e) || more.contains(&e) => vec![e],
-                other => {
-                    return Err(format!(
-                        "unknown target `{other}` ({}, {}, all)",
-                        all.join(", "),
-                        more.join(", ")
-                    ))
-                }
-            };
-            for e in list {
-                let tree = match e {
-                    "nvim" => Some(mcp::nvim_pack(&home)),
-                    "vscode" => Some(home.join(".vscode/extensions").join(vscode_dir())),
-                    "zed" => Some(ctx.paths.config.join(".zed")),
-                    _ => None,
-                };
-                if let Some(dest) = tree {
+            for e in targets(&editor)? {
+                if let Some(dest) = editor_tree(e, &home, &ctx.paths) {
                     if dry_run {
                         println!("{e}: would copy editor files → {}", dest.display());
                     } else {
@@ -1303,12 +1368,18 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                     return Err(String::new());
                 }
             }
-            let out = install::uninstall(&ctx.paths, purge)?;
+            let mut out = install::uninstall(&ctx.paths, purge)?;
+            if let Ok(home) = home_dir() {
+                out["editors"] = json!(remove_editors(&ctx.paths, &home, &[])?);
+            }
             if ctx.json {
                 ctx.print(&out)
             } else {
                 for r in out["removed"].as_array().into_iter().flatten() {
                     println!("removed {}", show(r));
+                }
+                for r in out["editors"].as_array().into_iter().flatten() {
+                    println!("{}", show(r));
                 }
             }
         }

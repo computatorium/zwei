@@ -20,7 +20,7 @@ return {
       run = function(p) return ec { "-e", p.expr } end },
     { "capture", "Org Capture", params = { { "text", "string" }, { "template", "string", default = "t" } },
       run = function(p)
-        ec { "-n", u.url("org-protocol://capture", { template = p.template, body = p.text }) }
+        ec { "-n", zwei.url.build("org-protocol://capture", { template = p.template, body = p.text }) }
       end },
     { "running", "Server Running", returns = "true when an Emacs server answers",
       run = function() return zwei.sh { "emacsclient", "-e", "t" } == "t" end },

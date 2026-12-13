@@ -13,14 +13,8 @@ local function link(s)
 end
 
 local function keys(chord)
-  local front = zwei.app.front()
-  local a = zwei.app.find(ID)
-  if not a or not a.running then error("Discord isn't running", 0) end
-  a:focus()
-  zwei.wait(0.3)
-  zwei.key.tap(chord)
-  zwei.wait(0.1)
-  if front and front.id ~= ID then front:focus() end
+  if not u.running(ID) then error("Discord isn't running", 0) end
+  zwei.app.keys(ID, chord)
 end
 
 return {

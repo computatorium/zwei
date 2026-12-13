@@ -252,7 +252,9 @@ pub(crate) fn decode_string(raw: &str) -> Option<String> {
             }
             'x' => {
                 let h: String = [it.next()?, it.next()?].iter().collect();
-                out.push(char::from(u8::from_str_radix(&h, 16).ok().filter(u8::is_ascii)?));
+                out.push(char::from(
+                    u8::from_str_radix(&h, 16).ok().filter(u8::is_ascii)?,
+                ));
             }
             'u' => {
                 it.next();
@@ -878,6 +880,42 @@ pub fn parse(src: &str) -> JV {
     scan(src).graph
 }
 
+const LEGACY_DESIGN: &str = "zwei:designer v1";
+
+/// The form tree stored as `design = {…}` in the first Designed Form block.
+pub fn design(src: &str) -> Option<JV> {
+    parse(src)["nodes"]
+        .as_array()?
+        .iter()
+        .find(|n| n["kind"] == "designer_form")?["args"]
+        .as_array()?
+        .iter()
+        .find(|a| a["key"] == "design")?
+        .get("value")
+        .cloned()
+}
+
+/// Stores `tree` as Lua in the first Designed Form block and drops the old `zwei:designer v1` comment.
+pub fn set_design(src: &str, tree: &JV) -> Result<String, String> {
+    let mut g = parse(src);
+    let node = g["nodes"]
+        .as_array_mut()
+        .and_then(|ns| ns.iter_mut().find(|n| n["kind"] == "designer_form"))
+        .ok_or("Add a Designed Form block to this workflow first.")?;
+    let arg = json!({ "key": "design", "value": tree });
+    match node["args"].as_array_mut() {
+        Some(args) => match args.iter_mut().find(|a| a["key"] == "design") {
+            Some(a) => *a = arg,
+            None => args.push(arg),
+        },
+        None => node["args"] = json!([arg]),
+    }
+    if let Some(code) = g["code"].as_array_mut() {
+        code.retain(|c| !c["code"].as_str().unwrap_or("").contains(LEGACY_DESIGN));
+    }
+    render_edit(&g, Some(src))
+}
+
 const KEYWORDS: &[&str] = &[
     "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
     "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
@@ -997,7 +1035,12 @@ fn node_line(var: &str, n: &JV) -> Option<String> {
 
 /// Metadata keys in file order, then name, icon and summary, then the rest alphabetically.
 fn meta_order(m: &Map<String, JV>, prior: &[String]) -> Vec<String> {
-    let rank = |k: &str| ["name", "icon", "summary"].iter().position(|x| *x == k).unwrap_or(3);
+    let rank = |k: &str| {
+        ["name", "icon", "summary"]
+            .iter()
+            .position(|x| *x == k)
+            .unwrap_or(3)
+    };
     let mut rest: Vec<&String> = m.keys().filter(|k| !prior.contains(k)).collect();
     rest.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
     prior
@@ -1244,12 +1287,18 @@ fn node_edit(src: &str, st: &Stmt, at: &NodeAt, old: &JV, new: &JV, var: &str) -
     }
     let mut edits = Vec::new();
     if old["id"] != new["id"] {
-        edits.push((at.id.clone(), new["id"].as_str().filter(|s| ident(s))?.to_string()));
+        edits.push((
+            at.id.clone(),
+            new["id"].as_str().filter(|s| ident(s))?.to_string(),
+        ));
     }
     let comment = |n: &JV| n["comment"].as_str().unwrap_or("").trim_end().to_string();
     if comment(old) != comment(new) {
         let c = comment(new);
-        edits.push((st.lead..st.start, if c.trim().is_empty() { c } else { c + "\n" }));
+        edits.push((
+            st.lead..st.start,
+            if c.trim().is_empty() { c } else { c + "\n" },
+        ));
     }
     let empty = vec![];
     let (oa, na) = (
@@ -1381,7 +1430,11 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
                     node_anchor = Some(i);
                     match node_edit(src, st, &d.nodes[*k], &on[*k], &nn[j], var) {
                         Some(s) => Some(s),
-                        None => return Some(Err("Name workflow steps with letters, digits and _.".into())),
+                        None => {
+                            return Some(Err(
+                                "Name workflow steps with letters, digits and _.".into()
+                            ))
+                        }
                     }
                 }
             },
@@ -1401,7 +1454,8 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
                         Some(src[st.lead..st.start].to_string() + &chains(var, &es).join("\n"))
                     }
                 } else {
-                    let keep: Vec<Edge> = es.iter().filter(|e| take(&mut want, e)).cloned().collect();
+                    let keep: Vec<Edge> =
+                        es.iter().filter(|e| take(&mut want, e)).cloned().collect();
                     (!keep.is_empty()).then(|| {
                         wire_anchor = Some(i);
                         src[st.lead..st.start].to_string() + &chains(var, &keep).join("\n")
@@ -1463,7 +1517,9 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
     let mut i = 0;
     while i < d.stmts.len() {
         if acts[i].is_none() {
-            let j = (i..d.stmts.len()).find(|&j| acts[j].is_some()).unwrap_or(d.stmts.len());
+            let j = (i..d.stmts.len())
+                .find(|&j| acts[j].is_some())
+                .unwrap_or(d.stmts.len());
             if j < d.stmts.len() && newlines(gap(i)) >= newlines(gap(j)) {
                 out.push_str(gap(i));
                 skip[j] = true;

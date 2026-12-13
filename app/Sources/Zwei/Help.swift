@@ -52,9 +52,10 @@ final class HelpModel: ObservableObject {
     @Published var canForward = false
     private var back: [(String, String?)] = [], fwd: [(String, String?)] = []
     private var retry = 0
+    private var pendingSearch: DispatchWorkItem?
 
     static func call(_ method: String, _ args: [String: Any] = [:]) -> Any? {
-        if let v = Core.call(method, args) { return v }
+        if let v = try? Core.checked(method, args) { return v }
         Core.call("eval", ["code": "require('zwei.help') and true"])
         return Core.call(method, args)
     }
@@ -157,9 +158,17 @@ final class HelpModel: ObservableObject {
         go(hit.page, hit.anchor.isEmpty ? nil : hit.anchor)
     }
 
+    /// Debounced so typing doesn't run a full index scan per keystroke.
     private func search() {
+        pendingSearch?.cancel()
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { hits = []; return }
+        let work = DispatchWorkItem { [weak self] in self?.run(q) }
+        pendingSearch = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func run(_ q: String) {
         let list = Self.call("help.search", ["query": q, "limit": 40]) as? [[String: Any]] ?? []
         hits = list.enumerated().map { i, h in
             HelpHit(id: "\(i):\(h.str("page"))#\(h.str("anchor"))", page: h.str("page"), pageTitle: h.str("page_title"),

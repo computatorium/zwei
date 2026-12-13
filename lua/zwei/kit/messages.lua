@@ -17,7 +17,7 @@ return {
     { "compose", "New Message", params = { { "to", "string", hint = "phone or email" }, { "text", "string", opt = true } },
       summary = "Opens a draft without sending",
       run = function(p)
-        local url = "sms:" .. u.enc(p.to) .. (p.text and ("&body=" .. u.enc(p.text)) or "")
+        local url = "sms:" .. zwei.url.encode(p.to) .. (p.text and ("&body=" .. zwei.url.encode(p.text)) or "")
         u.open(ID, url)
       end },
     { "send", "Send iMessage", params = { { "to", "string", hint = "phone or email" }, { "text", "string" } },

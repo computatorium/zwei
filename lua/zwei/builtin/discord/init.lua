@@ -3,26 +3,16 @@ local dc = K.discord
 
 local ICON <const> = "symbol:bubble.left.and.bubble.right"
 
-local saved = zwei.store("discord")
+local saved <const> = zwei.store("discord", { links = {} })
 
-local function links()
-  saved.links = saved.links or {}
-  return saved.links
-end
-
-local function guard(fn)
-  return function(...)
-    local ok, err = pcall(fn, ...)
-    if not ok then zwei.toast(tostring(err), { kind = "error", icon = ICON }) end
-  end
-end
+local function links() return saved.links end
 
 local function items()
   local out = {}
   for _, l in ipairs(links()) do
     out[#out + 1] = {
       title = l.title, subtitle = l.url, icon = ICON, url = l.url,
-      run = guard(function() dc.go(l.url) end),
+      run = function() dc.go(l.url) end,
       actions = { { "Remove", key = "cmd+backspace", icon = "symbol:trash", run = function()
         local list = links()
         for j = #list, 1, -1 do
@@ -59,25 +49,25 @@ end
 return {
   name = "discord", title = "Discord", icon = ICON, order = 64, needs = "kit:discord",
   hotkeys = {
-    { "mute", "", title = "Toggle Mute", run = function() zwei.go(guard(dc.mute)) end },
-    { "deafen", "", title = "Toggle Deafen", run = function() zwei.go(guard(dc.deafen)) end },
+    { "mute", "", title = "Toggle Mute", run = dc.mute },
+    { "deafen", "", title = "Toggle Deafen", run = dc.deafen },
   },
   commands = {
     { "Discord: Toggle Mute", icon = "symbol:mic.slash", needs = "perm:accessibility", keywords = { "microphone" },
-      run = guard(dc.mute) },
+      run = dc.mute },
     { "Discord: Toggle Deafen", icon = "symbol:speaker.slash", needs = "perm:accessibility", keywords = { "audio" },
-      run = guard(dc.deafen) },
-    { "Discord: Direct Messages", icon = ICON, keywords = { "dm" }, run = guard(dc.dms) },
+      run = dc.deafen },
+    { "Discord: Direct Messages", icon = ICON, keywords = { "dm" }, run = dc.dms },
     { "Discord: Channels", icon = ICON, keywords = { "server" },
       view = { title = "Discord Channels", icon = ICON, placeholder = "Saved servers and channels", items = items,
                empty = { icon = "bubble.left.and.bubble.right", title = "No Saved Channels",
                          subtitle = "Copy a channel link in Discord, then save it here.", action = { "Save Channel Link", run = add } } } },
     { "Discord: Save Channel Link", icon = "symbol:plus", keywords = { "bookmark", "favorite" }, run = add },
-    { "Discord: Open Link…", icon = ICON, run = guard(function()
+    { "Discord: Open Link…", icon = ICON, run = function()
       local clip = zwei.clip.get() or ""
       local url = zwei.ask("Discord link or invite", { default = clip:find("discord") and clip or nil, icon = ICON })
       if url and url ~= "" then dc.go(url) end
-    end) },
+    end },
   },
   sources = {
     { name = "discord.channels", title = "Discord Channels", icon = ICON, ttl = 30, weight = 0.9, items = items },

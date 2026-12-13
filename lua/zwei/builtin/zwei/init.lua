@@ -4,10 +4,10 @@ local INTERVAL <const> = 6 * 3600
 
 -- Shows why the last update failed, as `zwei update --report` left it.
 local function report()
-  local note = N.paths.data .. "/update-error"
-  local why = N.fs_read(note)
+  local note = zwei.paths.data .. "/update-error"
+  local why = zwei.fs.read(note)
   if not why then return false end
-  N.fs_remove(note)
+  zwei.fs.rm(note)
   zwei.notify { title = "Zwei could not update", body = zwei.str.trim(why) }
   return true
 end
@@ -20,8 +20,7 @@ local function check(manual, install)
   end
   local seen = zwei.store("zwei.updates")
   if not manual and os.time() - (seen.checked or 0) < INTERVAL - 600 then return end
-  local out = zwei.sh({ bin, "update", "--check", "--json" }, { timeout = 30 })
-  local info = out and zwei.json.decode(out)
+  local info = zwei.proc.json({ bin, "update", "--check", "--json" }, { timeout = 30 })
   if type(info) ~= "table" then
     if manual then zwei.toast("Could not check for updates", { kind = "warn" }) end
     return
@@ -71,7 +70,7 @@ local function packages()
           { "Uninstall", icon = "symbol:trash", disabled = not p.plugin and "Builtin package",
             run = function()
               if zwei.confirm("Uninstall " .. p.title .. "?", { ok = "Uninstall", danger = true }) then
-                zwei._rpc["pkg.remove"] { name = name }
+                zwei.pkg.remove(name)
               end
             end },
         },
@@ -122,7 +121,7 @@ end
 local function themes()
   local out = {}
   local cur = zwei.opt.appearance.theme
-  local schema = N.opt_schema()
+  local schema = zwei.option.schema()
   for _, page in ipairs(schema.pages) do
     for _, o in ipairs(page.options) do
       if o.key == "appearance.theme" then
@@ -139,7 +138,7 @@ end
 local Problems = { title = "Problems", icon = "symbol:exclamationmark.triangle", size = { w = 660 } }
 
 local function current_problems(load)
-  local list = N.problems()
+  local list = zwei.dev.problems()
   for _, collision in ipairs(N.alias_conflicts(load)) do
     list[#list + 1] = "Alias conflict: “" .. collision.alias .. "” belongs to " .. table.concat(collision.owners, ", ")
   end
@@ -175,21 +174,6 @@ function Problems:ui()
   return ui.scroll(body)
 end
 
-local function problems()
-  local out = {}
-  for _, e in ipairs(current_problems()) do
-    local origin, msg = e:match("^([^:]+): (.*)$")
-    local file, line = (msg or e):match("([%w_/%.%-]+%.lua):(%d+):")
-    out[#out + 1] = { title = (msg or e):match("^[^\n]*"), subtitle = origin, icon = "symbol:exclamationmark.triangle.fill",
-                      text = e, preview = { text = e, mono = true },
-                      action = file and "Open in Editor" or "Copy",
-                      run = function()
-                        if file then zwei.edit(file, tonumber(line)) else zwei.clip.set(e) end
-                      end }
-  end
-  return out
-end
-
 return {
   name = "zwei", title = "Zwei", icon = "symbol:command.square", order = 0,
   sources = {
@@ -213,17 +197,12 @@ return {
       end },
     { "Settings", icon = "symbol:gearshape", keywords = { "preferences", "config" },
       keep_open = true, run = function() zwei.settings.open() end },
-    { "Edit Config", icon = "symbol:doc.text", keywords = { "init.lua", "config", "lua" }, run = function() zwei.edit(N.paths.init) end },
+    { "Edit Config", icon = "symbol:doc.text", keywords = { "init.lua", "config", "lua" }, run = function() zwei.edit(zwei.paths.init) end },
     { "Reset Learned Ranking", icon = "symbol:arrow.counterclockwise", keywords = { "clear search history", "usage", "suggestions", "frecency" },
       keep_open = true, run = function()
         if not zwei.confirm("Clear learned ranking and recent usage?", { ok = "Reset Ranking", danger = true }) then return end
-        local ok, err = pcall(N.frecency_reset)
-        if ok then
-          zwei.toast("Learned ranking cleared")
-        else
-          N.report("Reset Learned Ranking", tostring(err))
-          zwei.toast("Could not clear learned ranking", { kind = "error" })
-        end
+        N.frecency_reset()
+        zwei.toast("Learned ranking cleared")
       end },
     { "Reload Config", icon = "symbol:arrow.clockwise", keywords = { "refresh", "restart" }, run = function() zwei.reload() end },
     { "Packages", icon = "symbol:shippingbox", keywords = { "plugins", "extensions" },
@@ -235,7 +214,7 @@ return {
       local src = zwei.ask("Package", { placeholder = "user/repo, git URL or folder" })
       if src and src ~= "" then
         zwei.toast("Installing " .. src)
-        zwei._rpc["pkg.install"] { source = src }
+        zwei.pkg.install(src)
       end
     end },
     { "Themes", icon = "symbol:paintpalette", keywords = { "appearance", "look" },
@@ -243,7 +222,7 @@ return {
     { "Problems", icon = "symbol:exclamationmark.triangle", keywords = { "errors", "log" },
       state = function() local n = #current_problems(false) return n > 0 and (n .. " problem" .. (n == 1 and "" or "s")) or nil end,
       run = function() zwei.push(Problems) end },
-    { "Open Log", icon = "symbol:list.bullet.rectangle", run = function() zwei.edit(N.paths.log) end },
+    { "Open Log", icon = "symbol:list.bullet.rectangle", run = function() zwei.edit(zwei.paths.log) end },
     { "Check for Updates", icon = "symbol:arrow.down.circle", keywords = { "upgrade", "version" },
       run = function() check(true) end },
     { "Update Zwei", icon = "symbol:arrow.triangle.2.circlepath", keywords = { "upgrade" },
@@ -272,10 +251,10 @@ return {
   },
   setup = function()
     if zwei.headless then return end
-    local file = N.paths.data .. "/update-url"
+    local file = zwei.paths.data .. "/update-url"
     local function sync()
       local url = zwei.str.trim(zwei.opt.updates.feed or "")
-      if url ~= "" then N.fs_write(file, url .. "\n") elseif N.fs_exists(file) then N.fs_remove(file) end
+      if url ~= "" then zwei.fs.write(file, url .. "\n") elseif zwei.fs.exists(file) then zwei.fs.rm(file) end
     end
     sync()
     zwei.option.watch("updates.feed", sync)

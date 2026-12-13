@@ -23,7 +23,7 @@ end
 
 zwei._rpc["key.fired"] = function(a)
   local h = bound[a.id]
-  if h and (not h.when or h.when()) then task.go(h.fn) end
+  if h and (not h.when or h.when()) then task.act(h.fn) end
 end
 
 function M.tap(chord, o) return N.host("key.tap", { chord = chord, pid = o and o.pid }) end

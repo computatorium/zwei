@@ -170,7 +170,8 @@ local function coerce(p, v, owner)
     if s:find("^%-") then error(owner .. ": " .. p.name .. " must be a URL", 0) end
     return zwei.url.full(s, true) or s
   elseif k == "date" then
-    return util.date(v)
+    if v == "" then return nil end
+    return zwei.time.date(v, 9) or error(owner .. ": can't read date " .. tostring(v), 0)
   elseif k == "duration" then
     local n = type(v) == "number" and v or zwei.time.parse(v)
     if not n then error(owner .. ": can't read duration " .. tostring(v), 0) end
@@ -220,6 +221,12 @@ local function build(s)
     end
   end
   return setmetatable(k, { __index = Kit.__index, __name = s.name })
+end
+
+---A builtin kit's display title ("VS Code", "iTerm"); nil for other names.
+function M.title(name)
+  local s = type(name) == "string" and BUILTIN[name] and spec(name)
+  return s and s.title or nil
 end
 
 function M.get(name)
@@ -696,19 +703,20 @@ function kit.view(name) end
 ---@return string
 function kit.types() end
 
----Helpers for writing kits.
+---Helpers for writing kits: the library calls with `check = true`, so they raise on failure.
 ---@class zwei.kit.util
 kit.util = {}
 ---@param script string AppleScript; extra args reach `on run argv`
 ---@return string
 function kit.util.osa(script, ...) end
 ---@param script string JXA function body; extra args are `argv`
+---@return any
 function kit.util.jxa(script, ...) end
----@return string stdout; raises on failure
+---@return string stdout
 function kit.util.sh(argv, o) end
----@return string stdout and stderr combined; raises on failure
+---@return string stdout and stderr combined
 function kit.util.exec(argv, o) end
----@return any decoded JSON stdout
+---@return any decoded JSON stdout; {} when empty
 function kit.util.json(argv, o) end
 ---@return any[] one decoded value per line
 function kit.util.jsonl(argv, o) end
@@ -716,20 +724,21 @@ function kit.util.jsonl(argv, o) end
 function kit.util.open(id, target) end
 ---@return boolean
 function kit.util.running(bundle_id) end
----@return integer unix time from "tomorrow 9am", "fri", "in 2h", "2026-12-24 14:30", "17:45"
-function kit.util.date(v) end
+---@generic T
+---@param v T?
+---@param msg string raised when `v` is nil or false
+---@return T
+function kit.util.need(v, msg) end
 ---@return string argument for the `mkdate` AppleScript handler in kit.util.DATE
 function kit.util.asdate(unix) end
 ---@param keys string[]
 ---@return table[] records split on \30 and \31
 function kit.util.rows(out, keys) end
----Keychain secret shared by kits (zwei.store.secret under "kit"); `secret:<key>` works in needs.
+---Keychain secret shared by kits (`zwei.store.secret(key, value, {ns = "kit"})`); `secret:<key>` works in needs.
 ---@return string?
 function kit.util.secret(key, value) end
----Run a command in the first available terminal kit (iTerm, Ghostty, Terminal).
+---`zwei.term(cmd, {dir, app})`.
 function kit.util.term(cmd, dir, app) end
----@return string single-quoted for the shell
-function kit.util.shq(s) end
 ---@return string a free path next to `path` with a new extension
 function kit.util.sibling(path, ext, tag) end
 ---@return string[] non-empty lines
@@ -775,85 +784,13 @@ end
 
 local N <const> = _zwei_native
 
-function util.running(id) return N.host("app.running.one", { id = id }) ~= nil end
+-- Kit helpers raise on failure; each is the library call with `check = true`.
 
-local function clean(err)
-  err = tostring(err or "failed"):gsub("^%d+:%d+: ", ""):gsub("^execution error: ", "")
-  if err:find("%-1743") then
-    return "Zwei isn't allowed to control this app: allow it in Privacy & Security › Automation"
-  end
-  return (err:gsub("%s*%(%-?%d+%)$", ""))
-end
-
-function util.osa(script, ...)
-  local args = table.pack(...)
-  local argv = {}
-  for i = 1, args.n do argv[i] = args[i] == nil and "" or tostring(args[i]) end
-  local out, err = zwei.auto.osa(script, { args = argv, timeout = 15 })
-  if not out then error(clean(err), 0) end
-  return out
-end
-
-function util.jxa(script, ...)
-  local args = table.pack(...)
-  local argv = {}
-  for i = 1, args.n do argv[i] = args[i] == nil and "" or tostring(args[i]) end
-  local wrapped = "function run(argv){var __r=(function(){" .. script ..
-                  "})();return JSON.stringify(__r===undefined?null:__r);}"
-  local out, err = zwei.auto.osa(wrapped, { lang = "js", args = argv, timeout = 15 })
-  if not out then error(clean(err), 0) end
-  if out == "" then return nil end
-  local v, derr = zwei.json.decode(out)
-  if derr then error("unreadable script result: " .. derr, 0) end
-  return v
-end
-
-util.DATE = [[
-on mkdate(s)
-  set w to words of s
-  set t to current date
-  set day of t to 1
-  set year of t to (item 1 of w) as integer
-  set month of t to (item 2 of w) as integer
-  set day of t to (item 3 of w) as integer
-  set time of t to (item 4 of w) as integer
-  return t
-end mkdate
-]]
-
-function util.asdate(unix)
-  if not unix then return "" end
-  local t = os.date("*t", unix)
-  return string.format("%d %d %d %d", t.year, t.month, t.day, t.hour * 3600 + t.min * 60 + t.sec)
-end
-
-function util.rows(out, keys)
-  local rows = {}
-  for rec in (out or ""):gmatch("[^\30]+") do
-    if rec:find("%S") then
-      local row, i = {}, 0
-      for f in (rec .. "\31"):gmatch("([^\31]*)\31") do
-        i = i + 1
-        if keys[i] then row[keys[i]] = f:gsub("^\n", "") end
-      end
-      rows[#rows + 1] = row
-    end
-  end
-  return rows
-end
-
-function util.sh(argv, o)
-  local out, err = zwei.sh(argv, o)
-  if not out then error(err or "failed", 0) end
-  return out
-end
-
-function util.need(v, msg)
-  if v == nil or v == false then error(msg, 0) end
-  return v
-end
-
-function util.run(argv, o) return zwei.proc.run(argv, o) end
+function util.osa(script, ...) return zwei.auto.osa(script, { args = table.pack(...), timeout = 15, check = true }) end
+function util.jxa(script, ...) return zwei.auto.jxa(script, { args = table.pack(...), timeout = 15, check = true }) end
+function util.sh(argv, o) return zwei.proc.sh(argv, zwei.tbl.merge({ check = true }, o or {})) end
+function util.json(argv, o) return zwei.proc.json(argv, zwei.tbl.merge({ check = true }, o or {})) or {} end
+function util.jsonl(argv, o) return zwei.proc.json(argv, zwei.tbl.merge({ check = true, lines = true }, o or {})) or {} end
 
 function util.exec(argv, o)
   local r = zwei.proc.run(argv, o)
@@ -862,32 +799,9 @@ function util.exec(argv, o)
   return out
 end
 
-function util.sibling(path, ext, tag)
-  local dir, stem = zwei.path.dir(path), zwei.path.stem(path)
-  local out = zwei.path.join(dir, stem .. (tag or "") .. "." .. ext)
-  local n = 2
-  while zwei.fs.exists(out) do
-    out = zwei.path.join(dir, stem .. (tag or "") .. " " .. n .. "." .. ext)
-    n = n + 1
-  end
-  return out
-end
-
-function util.json(argv, o)
-  local out = util.sh(argv, o)
-  if out == "" then return {} end
-  local v, err = zwei.json.decode(out)
-  if err then error("unreadable output from " .. argv[1] .. ": " .. err, 0) end
+function util.need(v, msg)
+  if v == nil or v == false then error(msg, 0) end
   return v
-end
-
-function util.jsonl(argv, o)
-  local rows = {}
-  for line in util.sh(argv, o):gmatch("[^\n]+") do
-    local v = zwei.json.decode(line)
-    if v then rows[#rows + 1] = v end
-  end
-  return rows
 end
 
 function util.open(id, target)
@@ -896,8 +810,11 @@ function util.open(id, target)
   return util.sh(argv)
 end
 
-function util.url(base, query) return zwei.url.build(base, query) end
-util.enc = zwei.url.encode
+function util.running(id) return zwei.app.running(id) end
+function util.secret(key, value) return zwei.store.secret(key, value, { ns = "kit" }) end
+util.rows, util.DATE = zwei.auto.rows, zwei.auto.DATE
+function util.asdate(unix) return unix and zwei.time.stamp(unix, "applescript") or "" end
+util.sibling = zwei.fs.free
 
 function util.lines(s)
   local out = {}
@@ -905,16 +822,6 @@ function util.lines(s)
     if l:find("%S") then out[#out + 1] = l end
   end
   return out
-end
-
-function util.secret(key, value)
-  local prev = N.owner()
-  N.owner("kit")
-  local ok, r = pcall(zwei.store.secret, key, value)
-  N.owner(prev)
-  if value ~= nil then zwei.has.reset("secret") end
-  if not ok then error(r, 0) end
-  return r
 end
 
 zwei.has.define("secret", function(key)
@@ -927,28 +834,86 @@ zwei.has.define("secret", function(key)
   end }
 end)
 
-util.shq = zwei.str.shell
+local ROLES <const> = {
+  editor = { key = "launcher.editor", legacy = { "finder.editor" }, group = "Editors",
+             auto = { "zed", "cursor", "vscode", "sublime", "nova", "textmate", "emacs" } },
+  terminal = { key = "launcher.terminal", legacy = { "agents.terminal", "finder.terminal", "system.terminal", "files.terminal" },
+               group = "Terminals", auto = { "iterm", "ghostty", "warp", "terminal" } },
+}
 
-util.TERMINALS = { "iterm", "ghostty", "terminal" }
-
-function util.term(cmd, dir, app)
-  for _, name in ipairs(app and { app } or util.TERMINALS) do
-    if zwei.has("kit:" .. name) then return M.get(name).run { cmd = cmd or "", dir = dir } end
+local function role_kit(role, v)
+  if type(v) ~= "string" or v == "" or v == "auto" or v == "background" then return nil end
+  local low = v:lower()
+  local a = zwei.app.find(v)
+  for _, name in ipairs(order) do
+    local s = spec(name)
+    if s and s.group == role.group and (name == low or s.title:lower() == low or (a and zwei.tbl.index(s.ids, a.id))) then
+      return name
+    end
   end
-  error("no terminal app available", 0)
 end
 
-function util.date(v)
-  if v == nil or v == "" then return nil end
-  return zwei.time.date(v, 9) or error("can't read date " .. tostring(v), 0)
+---The kit for the user's editor or terminal: the setting, an older package setting, else the first installed.
+---nil and the chosen app when it has no kit; nil, nil, reason when there is none.
+function M.choose(kind, want)
+  local role = assert(ROLES[kind], "kind is editor or terminal")
+  local v = want or zwei.option.get(role.key)
+  if v == "" or v == "auto" then
+    for _, k in ipairs(role.legacy) do
+      if zwei.option.origin(k) ~= "default" then v = zwei.option.get(k) break end
+    end
+  end
+  local name = role_kit(role, v)
+  if name then
+    local ok, why = zwei.has("kit:" .. name)
+    if ok then return name end
+    return nil, nil, why
+  end
+  if v ~= "" and v ~= "auto" and v ~= "background" and zwei.app.find(v) then return nil, v end
+  for _, n in ipairs(role.auto) do
+    if zwei.has("kit:" .. n) then return n end
+  end
+  return nil, nil, "No " .. kind .. " app found"
 end
 
-function util.iso(unix, time)
-  if not unix then return nil end
-  return os.date(time and "%Y-%m-%d %H:%M" or "%Y-%m-%d", unix)
+---Run `cmd` (a string, or argv to quote) in the user's terminal, or open a window at `o.dir`.
+function M.term(cmd, o)
+  o = o or {}
+  if type(cmd) == "table" then
+    local q = {}
+    for i, a in ipairs(cmd) do q[i] = zwei.str.shell(tostring(a)) end
+    cmd = table.concat(q, " ")
+  end
+  cmd = cmd or ""
+  local name, app, why = M.choose("terminal", o.app)
+  if not name then
+    if not app then error(why, 0) end
+    if cmd ~= "" then error(app .. " can't run commands from Zwei. Choose another terminal in Settings.", 0) end
+    return zwei.app.open(app, { files = { zwei.path.expand(o.dir or "~") } })
+  end
+  local s = spec(name)
+  if cmd ~= "" or not s.index.open then
+    if not s.index.run then error(s.title .. " can't run commands from Zwei. Choose another terminal in Settings.", 0) end
+    return M.get(name).run { cmd = cmd, dir = o.dir }
+  end
+  return M.get(name).open { dir = o.dir or "~" }
 end
 
-function util.clock(unix) return unix and os.date("%H:%M", unix) or nil end
+---Open `path` in the user's editor, at `line` when the editor supports it.
+function M.edit(path, line)
+  path = zwei.path.expand(path)
+  local name, app = M.choose("editor")
+  if name then
+    local s = spec(name)
+    if line and s.index.file then return M.get(name).file { path = path, line = line } end
+    if s.index.open then return M.get(name).open { path = path } end
+    return zwei.app.open(s.ids[1], { files = { path } })
+  end
+  if app then return zwei.open(path, { with = app }) end
+  _zwei_native.host("edit", { path = path, line = line })
+end
+
+function util.term(cmd, dir, app) return M.term(cmd, { dir = dir, app = app }) end
 
 return setmetatable(M, {
   __index = function(_, k)

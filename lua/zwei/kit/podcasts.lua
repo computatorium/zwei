@@ -9,6 +9,6 @@ return {
     { "show", "Open Show", params = { { "url", "url", hint = "podcasts.apple.com link" } },
       run = function(p) u.open(ID, p.url) end },
     { "search", "Search Podcasts", params = { { "query", "string" } },
-      run = function(p) u.open(ID, u.url("https://podcasts.apple.com/search", { term = p.query })) end },
+      run = function(p) u.open(ID, zwei.url.build("https://podcasts.apple.com/search", { term = p.query })) end },
   },
 }

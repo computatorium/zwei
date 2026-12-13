@@ -46,6 +46,7 @@ enum Icons {
         cancelQueued()
         cache.removeAllObjects()
         tiles.removeAllObjects()
+        tinted.removeAllObjects()
     }
 
     private static let loader: OperationQueue = {
@@ -55,7 +56,7 @@ enum Icons {
         q.maxConcurrentOperationCount = 4
         return q
     }()
-    private static var lock = os_unfair_lock()
+    private static let lock = NSLock()
     private static var loading: [NSString: BlockOperation] = [:]
     private static var epoch = 0
     private static var notify = false
@@ -113,11 +114,11 @@ enum Icons {
     }
 
     static func cancelQueued() {
-        os_unfair_lock_lock(&lock)
+        lock.lock()
         epoch += 1
         loading.values.forEach { $0.cancel() }
         loading.removeAll(keepingCapacity: true)
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
     }
 
     /// Wakes IconServices off the main thread so the first real lookup is fast.
@@ -135,9 +136,9 @@ enum Icons {
     }
 
     private static func load(_ spec: String, _ size: CGFloat, _ key: NSString) {
-        os_unfair_lock_lock(&lock)
+        lock.lock()
         guard loading.count < 64, loading[key] == nil else {
-            os_unfair_lock_unlock(&lock)
+            lock.unlock()
             return
         }
         let ticket = epoch
@@ -145,28 +146,28 @@ enum Icons {
             let tt = CACurrentMediaTime()
             let img = make(spec, size: size)
             if Trace.on { Trace.log(String(format: "iconbg %@ %.2f ms%@", spec, (CACurrentMediaTime() - tt) * 1000, img == nil ? " NIL" : "")) }
-            os_unfair_lock_lock(&lock)
+            lock.lock()
             guard ticket == epoch else {
-                os_unfair_lock_unlock(&lock)
+                lock.unlock()
                 return
             }
             store(img, for: key)
             loading.removeValue(forKey: key)
             let fire = !notify
             if fire { notify = true }
-            os_unfair_lock_unlock(&lock)
+            lock.unlock()
             guard fire else { return }
             DispatchQueue.main.async {
-                os_unfair_lock_lock(&lock)
+                lock.lock()
                 notify = false
-                os_unfair_lock_unlock(&lock)
+                lock.unlock()
                 onLoad?()
                 NotificationCenter.default.post(name: didLoad, object: nil)
             }
         }
         loading[key] = operation
         loader.addOperation(operation)
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
     }
 
     private static func raster(_ img: NSImage, _ size: CGFloat) -> NSImage {
@@ -205,6 +206,7 @@ enum Icons {
 
     /// A white symbol on a tinted rounded square.
     static func tile(_ symbolName: String, size: CGFloat, color: NSColor? = nil) -> NSImage? {
+        let size = iconSize(size)
         let key = "\(symbolName)@\(Int(size))|\(color?.description ?? "")" as NSString
         if let hit = tiles.object(forKey: key) { return hit }
         let config = NSImage.SymbolConfiguration(pointSize: size * 0.5, weight: .semibold)
@@ -221,7 +223,7 @@ enum Icons {
             path.lineWidth = 0.5
             path.stroke()
             let s = glyph.size
-            glyph.draw(in: NSRect(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2, width: s.width, height: s.height))
+            glyph.draw(in: NSRect(x: (rect.midX - s.width / 2).rounded(), y: (rect.midY - s.height / 2).rounded(), width: s.width, height: s.height))
             return true
         }
         tiles.setObject(img, forKey: key)

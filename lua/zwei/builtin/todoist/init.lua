@@ -3,31 +3,24 @@ local td = K.todoist
 
 local ICON <const> = "symbol:checklist"
 
-local function save(token)
+local function store(token)
   token = zwei.str.trim(token or "")
-  if token == "" then return end
-  local ok, err = pcall(td.token, token)
-  if not ok then
-    zwei.toast(tostring(err), { kind = "error", icon = ICON })
-    return false
-  end
-  zwei.has.reset("secret")
+  if token == "" or not zwei.store.secret("todoist", token, { ns = "kit" }) then return false end
   zwei.refresh()
   zwei.toast("Todoist token saved to the Keychain", { icon = ICON })
   return true
 end
 
+local function save(token)
+  if zwei.str.trim(token or "") ~= "" and not store(token) then zwei.fail("Could not save the Todoist token to the Keychain") end
+end
+
 local function migrate(value)
-  if type(value) == "string" and value ~= "" then
-    zwei.go(function()
-      if save(value) then zwei.option.reset("todoist.token") end
-    end)
-  end
+  if type(value) == "string" and store(value) then zwei.option.reset("todoist.token") end
 end
 
 local function add(text)
-  local ok, r = pcall(td.add, text)
-  if not ok then return zwei.toast(tostring(r), { kind = "error", icon = ICON }) end
+  local r = td.add(text)
   zwei.toast(r and ("Added “" .. text .. "”") or "Opened in Todoist", { icon = ICON })
 end
 

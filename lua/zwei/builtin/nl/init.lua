@@ -1,4 +1,3 @@
-local N <const> = _zwei_native
 local nl = zwei.nl
 local opt = nl.opt
 
@@ -90,7 +89,7 @@ local ENGINES <const> = { google = "https://www.google.com/search?q=", translate
 
 local function cliptext() return zwei.clip.get() or "" end
 
-local W <const> = require "zwei.builtin.worldclock.zones"
+local W <const> = zwei.time.zone
 local HERE <const> = { here = true, ["local"] = true, ["my time"] = true, ["local time"] = true }
 local SPAN <const> = { days = 86400, day = 86400, weeks = 604800, week = 604800, hours = 3600, hour = 3600,
                        minutes = 60, mins = 60, months = "month", month = "month" }
@@ -101,12 +100,9 @@ local function num(x)
   return (string.format("%.6f", x):gsub("0+$", ""):gsub("%.$", ""))
 end
 
-local function copied(_, m)
-  zwei.clip.set(m.plan.copy)
-  zwei.toast("Copied " .. m.plan.copy)
-end
+local function copied(_, m) zwei.clip.copy(m.plan.copy) end
 
-local function long(t) return os.date("%A, %B ", t) .. os.date("*t", t).day .. os.date(", %Y", t) end
+local function long(t) return zwei.time.stamp(t, "long") end
 
 local function noon(t)
   local x = os.date("*t", t)
@@ -175,7 +171,7 @@ local intents = {
     subtitle = function(S)
       local d = S.d
       local rel = zwei.time.ago(d.t)
-      return os.date("%A, %B ", d.t) .. os.date("*t", d.t).day .. ", " .. os.date("%Y", d.t) .. (d.time and (" · " .. nl.clock(d.t)) or "")
+      return long(d.t) .. (d.time and (" · " .. nl.clock(d.t)) or "")
         .. " · " .. rel
     end,
     act = function(S) return { copy = os.date(S.d.time and "%Y-%m-%d %H:%M" or "%Y-%m-%d", S.d.t) } end,
@@ -393,10 +389,7 @@ local function item(m)
   return {
     id = "nl:" .. m.id, title = m.title, subtitle = m.subtitle, icon = m.icon or "symbol:sparkles",
     score = 30 + m.score, badge = spec.badge, keep_open = spec.keep_open,
-    run = function()
-      local ok, err = pcall(nl.run, m)
-      if not ok then zwei.toast(tostring(err):gsub("^[^\n]-:%d+: ", ""), { kind = "error" }) end
-    end,
+    run = function() nl.run(m) end,
     actions = spec.actions and spec.actions(m.slots, m) or nil,
   }
 end

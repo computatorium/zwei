@@ -13,7 +13,7 @@ Usage: scripts/dev <task>
   bundle [--install [--dir DIR] [--no-launch]]
                              build dist/Zwei.app (and install it)
   release [--public] [--app APP]
-                             archives, dmg, checksums, latest.json, cask
+                             archive, dmg, checksums and cask in dist/
   dmg create|verify|verify-public APP DMG
   notices                    regenerate packaging/ThirdPartyNotices.txt
 USAGE
@@ -31,10 +31,6 @@ load_env() {
   [ -f "$root/release.env" ] && while IFS='=' read -r k v || [ -n "$k" ]; do
     case $k in *[!A-Za-z0-9_]*) ;; ZWEI_*) eval "[ -n \"\${$k:-}\" ] || $k=\$v"; export "$k" ;; esac
   done < "$root/release.env"
-  ZWEI_SITE_URL=${ZWEI_SITE_URL:-}
-  ZWEI_SITE_URL=${ZWEI_SITE_URL%/}
-  [ -z "$ZWEI_SITE_URL" ] || : "${ZWEI_UPDATE_URL:=$ZWEI_SITE_URL/latest.json}"
-  export ZWEI_SITE_URL
   if [ -n "${ZWEI_UPDATE_URL:-}" ]; then export ZWEI_UPDATE_URL; else unset ZWEI_UPDATE_URL; fi
 }
 
@@ -51,25 +47,57 @@ load_sdk() {
   esac
 }
 
+# Maps build paths to neutral ones so binaries carry no home folder or user name.
+load_flags() {
+  load_sdk
+  sep=$(printf '\037')
+  rustflag() { CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$sep}$1; }
+  if [ "${CARGO_ENCODED_RUSTFLAGS+x}" != x ]; then
+    set -f
+    for flag in ${RUSTFLAGS:-}; do rustflag "$flag"; done
+    set +f
+  fi
+  sysroot=$(rustc --print sysroot)
+  cargo_home=${CARGO_HOME:-$HOME/.cargo}
+  # The last matching prefix wins, so the most specific comes last.
+  for map in "$HOME=/home/build" "$cargo_home=/cargo" "$sysroot=/rust" "$root=/zwei" "$target_dir=/zwei/target"; do
+    rustflag "--remap-path-prefix=$map"
+  done
+  export CARGO_ENCODED_RUSTFLAGS
+  case "$HOME$root" in
+    *[[:space:]]*) ;;
+    *) CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$HOME=/home/build -ffile-prefix-map=$root=/zwei"
+       export CFLAGS ;;
+  esac
+}
+
+# swift build with the same path maps as load_flags.
+swift_build() {
+  swift build -c release --package-path app \
+    -Xswiftc -file-prefix-map -Xswiftc "$HOME=/home/build" -Xswiftc -file-prefix-map -Xswiftc "$root=/zwei" \
+    -Xcc "-ffile-prefix-map=$HOME=/home/build" -Xcc "-ffile-prefix-map=$root=/zwei" "$@"
+}
+
 lint() {
   luac=$(command -v luac5.4 || echo "$(brew --prefix lua@5.4 2>/dev/null)/bin/luac")
-  [ -x "$luac" ] || luac=luac
+  [ -x "$luac" ] || luac=$(command -v luac) || fail "Install Lua 5.4: brew install lua@5.4"
+  case "$("$luac" -v 2>&1)" in "Lua 5.4."*) ;; *) fail "Zwei embeds Lua 5.4, but $luac is $("$luac" -v 2>&1). Run: brew install lua@5.4" ;; esac
   find lua -name '*.lua' -exec "$luac" -p {} +
   for f in scripts/dev scripts/bundle.sh site/install.sh; do sh -n "$f"; done
 }
 
 build() {
-  load_sdk
+  load_flags
   cargo build --locked --release
-  swift build -c release --package-path app
+  swift_build
 }
 
 test_all() {
-  load_sdk
+  load_flags
   cargo test --workspace --locked --release --quiet
   cargo build --locked --release --quiet -p zwei-core
   lint
-  swift build -c release --quiet --package-path app
+  swift_build --quiet
   echo ok
 }
 
@@ -94,33 +122,19 @@ bundle() (
   fi
   out="$root/dist/Zwei.app"
   load_env
-  load_sdk
-  sep=$(printf '\037')
-  rustflag() { CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$sep}$1; }
-  if [ "${CARGO_ENCODED_RUSTFLAGS+x}" != x ]; then
-    set -f
-    for flag in ${RUSTFLAGS:-}; do rustflag "$flag"; done
-    set +f
-  fi
-  sysroot=$(rustc --print sysroot)
-  rustflag "--remap-path-prefix=$HOME=/home/build"
-  rustflag "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-  rustflag "--remap-path-prefix=$sysroot=/rust"
-  rustflag "--remap-path-prefix=$root=/zwei"
-  rustflag "--remap-path-prefix=$target_dir=/zwei/target"
-  export CARGO_ENCODED_RUSTFLAGS
+  load_flags
   cargo build --locked --release
   if [ "$ZWEI_LIB_DIR/libzwei_core.a" -nt "$root/app/.build/release/Zwei" ]; then
     rm -f "$root/app/.build/release/Zwei"
   fi
-  swift build -c release --package-path app
+  swift_build
   rm -rf "$out"
   mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources" "$out/Contents/Helpers"
   cp app/.build/release/Zwei "$out/Contents/MacOS/Zwei"
   cp "$ZWEI_LIB_DIR/zwei" "$out/Contents/Helpers/zwei"
   strip -S "$out/Contents/MacOS/Zwei"
   for binary in "$out/Contents/MacOS/Zwei" "$out/Contents/Helpers/zwei"; do
-    for prefix in "$HOME" "$root" "$target_dir"; do
+    for prefix in "$HOME" "$root" "$target_dir" "$cargo_home" "$sysroot"; do
       case "$prefix" in /|'') continue ;; esac
       if LC_ALL=C /usr/bin/grep -aFq -- "$prefix/" "$binary"; then
         fail "Build paths remain in ${binary##*/}. Check compiler path remapping."
@@ -157,8 +171,6 @@ bundle() (
   <key>NSCalendarsFullAccessUsageDescription</key><string>Zwei shows and adds events when you run calendar commands.</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>Zwei shows and adds reminders when you run reminder commands.</string>
   <key>NSContactsUsageDescription</key><string>Zwei searches your contacts when you run contact commands.</string>
-  <key>NSLocationUsageDescription</key><string>Zwei uses your location for commands that ask for it, such as weather.</string>
-  <key>NSLocationWhenInUseUsageDescription</key><string>Zwei uses your location for commands that ask for it, such as weather.</string>
   <key>CFBundleURLTypes</key>
   <array><dict><key>CFBundleURLName</key><string>Zwei</string><key>CFBundleURLSchemes</key><array><string>zwei</string></array></dict></array>
 </dict>
@@ -166,7 +178,8 @@ bundle() (
 PLIST
   sign() {
     code=$1; shift
-    if [ -n "${ZWEI_SIGN_IDENTITY:-}" ]; then
+    # Only --public releases carry a signing identity; every other build is signed ad hoc.
+    if [ "${public:-false}" = true ] && [ -n "${ZWEI_SIGN_IDENTITY:-}" ]; then
       codesign --force --sign "$ZWEI_SIGN_IDENTITY" --options runtime --timestamp --identifier "$id" "$@" "$code"
     else
       codesign --force --sign - --identifier "$id" "$code"
@@ -249,9 +262,10 @@ DATA
 release() (
   load_env
   [ -n "${ZWEI_REPO:-}" ] || fail "Set ZWEI_REPO in release.env, for example owner/zwei."
-  git diff --quiet HEAD -- || fail "Commit your changes first; latest.json records the commit."
-  commit=$(git rev-parse HEAD)
+  [ -z "$(git status --porcelain)" ] || fail "Commit or remove your changes first, so the build matches the tag."
   v=$(version)
+  tagged=$(git rev-parse -q --verify "refs/tags/v$v^{commit}" || true)
+  [ -z "$tagged" ] || [ "$tagged" = "$(git rev-parse HEAD)" ] || fail "Tag v$v points at another commit. Check out v$v, or move the tag."
   dist="$root/dist"
   mkdir -p "$dist"
   public=false app=
@@ -262,6 +276,7 @@ release() (
       *) usage ;;
     esac
   done
+  case "$app" in /*|'') ;; *) app="$OLDPWD/$app" ;; esac
   work=$(mktemp -d "$dist/.release.XXXXXXXX")
   trap 'rm -rf "$work"' EXIT
   notarize() {
@@ -296,7 +311,7 @@ release() (
   done
   if "$public"; then
     codesign -d --entitlements - "$app" > "$work/entitlements.plist"
-    for key in com.apple.security.automation.apple-events com.apple.security.personal-information.addressbook com.apple.security.personal-information.calendars com.apple.security.personal-information.location; do
+    for key in com.apple.security.automation.apple-events com.apple.security.personal-information.addressbook com.apple.security.personal-information.calendars; do
       [ "$(/usr/libexec/PlistBuddy -c "Print :$key" "$work/entitlements.plist")" = true ] || fail "Missing resource entitlement $key."
     done
     xcrun stapler validate "$app"
@@ -308,14 +323,19 @@ release() (
   base="Zwei-$v-macos-$arch"
   name="$base.tar.gz"
   image="$base.dmg"
-  # macOS tar preserves the stapled ticket and bundle metadata.
-  tar -czf "$work/$name" --uid 0 --gid 0 --uname root --gname wheel -C "$(dirname "$app")" Zwei.app
+  # Zwei.app at the archive root, without AppleDouble files; the stapled ticket lives inside the bundle.
+  COPYFILE_DISABLE=1 tar -czf "$work/$name" --uid 0 --gid 0 --uname root --gname wheel -C "$(dirname "$app")" Zwei.app
+  # What `zwei update` (0.1.0 and later) checks after unpacking.
+  mkdir "$work/unpacked"
+  tar -xzf "$work/$name" -C "$work/unpacked"
+  [ "$(ls -A "$work/unpacked")" = Zwei.app ] || fail "The archive must hold only Zwei.app."
+  unpacked="$work/unpacked/Zwei.app"
+  [ "$(plutil -extract CFBundleShortVersionString raw -o - "$unpacked/Contents/Info.plist")" = "$v" ] || fail "The archived app is not version $v."
+  [ -x "$unpacked/Contents/MacOS/Zwei" ] && [ -x "$unpacked/Contents/Helpers/zwei" ] || fail "The archived app and CLI must be executable."
+  codesign --verify --strict --deep -R "=identifier \"$id\"" "$unpacked"
   dmg create "$app" "$work/$image"
   verify=verify
   if "$public"; then
-    mkdir "$work/unpacked"
-    tar -xzf "$work/$name" -C "$work/unpacked"
-    codesign --verify --strict --deep "$work/unpacked/Zwei.app"
     xcrun stapler validate "$work/unpacked/Zwei.app"
     syspolicy_check distribution "$work/unpacked/Zwei.app"
     codesign --force --sign "$ZWEI_SIGN_IDENTITY" --timestamp --identifier "$id" "$work/$image"
@@ -328,21 +348,11 @@ release() (
   sha=$(shasum -a 256 "$work/$name" | cut -d' ' -f1)
   echo "$sha  $name" > "$work/$name.sha256"
   (cd "$work" && shasum -a 256 "$image" > "$image.sha256")
-  cat > "$work/latest.json" <<JSON
-{
-  "version": "$v",
-  "commit": "$commit",
-  "notes": "",
-  "assets": {
-    "$arch": { "url": "download/$name", "sha256": "$sha" }
-  }
-}
-JSON
   sed -e "s/@VERSION@/$v/g" -e "s/@SHA256@/$sha/g" -e "s#@REPO@#$ZWEI_REPO#g" \
     -e "s/@ARCH@/$arch/g" -e "s/@CASK_ARCH@/$cask_arch/g" packaging/homebrew/zwei.rb > "$work/zwei.rb"
   mv "$work/$name" "$work/$name.sha256" "$work/$image" "$work/$image.sha256" "$work/zwei.rb" "$dist/"
-  mv "$work/latest.json" "$dist/latest.json"
-  printf '%s\n' "$dist/$name" "$dist/$image"
+  printf '%s\n' "$dist/$name" "$dist/$name.sha256" "$dist/$image" "$dist/$image.sha256"
+  echo "Built for $arch only. Other Macs install with the install script, which builds from source." >&2
 )
 
 notices() {

@@ -358,7 +358,8 @@ final class Switcher: NSObject, ObservableObject {
         if let front = NSWorkspace.shared.frontmostApplication { setFront(front) }
         let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyUp.rawValue)
         let cb: CGEventTapCallBack = { _, type, event, refcon in
-            let me = Unmanaged<Switcher>.fromOpaque(refcon!).takeUnretainedValue()
+            guard let refcon else { return Unmanaged.passUnretained(event) }
+            let me = Unmanaged<Switcher>.fromOpaque(refcon).takeUnretainedValue()
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 me.interruptCapture()
                 return Unmanaged.passUnretained(event)
@@ -422,6 +423,7 @@ final class Switcher: NSObject, ObservableObject {
         zorderSnapshot = []
         badges = [:]
         tabs = [:]
+        tabsAt = [:]
         snapshotAt = .distantPast
     }
 
@@ -1451,6 +1453,7 @@ final class Switcher: NSObject, ObservableObject {
         tabsLoading.remove(pid)
         if let list { (tabs[pid], tabsAt[pid]) = (list, Date()) }
         tabs = tabs.filter { p, _ in p == pid || NSRunningApplication(processIdentifier: p) != nil }
+        tabsAt = tabsAt.filter { p, _ in tabs[p] != nil }
         guard active else { return }
         let here = drill?.tabs == true && drill?.pid == pid && drill?.native.isEmpty == true
         if list == nil {
@@ -1606,7 +1609,8 @@ final class Switcher: NSObject, ObservableObject {
             if e.modifierFlags.contains(.control) { f.insert(.maskControl) }
             self?.key(Int(e.keyCode), f, e.characters ?? "")
         }
-        view.icon = { it, size in SwitchIcons.get(it.path, it.app) }
+        view.icon = { it, size in SwitchIcons.get(it.path, it.app, size: size) }
+        SwitchIcons.onLoad = { [weak self] in self?.view.needsDisplay = true }
         view.thumb = { Thumbs.get($0.previewID, memo: $0.memo, style: $1) }
         return p
     }
@@ -1946,18 +1950,21 @@ enum SLS {
 }
 
 enum SwitchIcons {
-    private static var lock = os_unfair_lock()
+    private static let lock = NSLock()
     private static var cache: [String: NSImage] = [:]
     private static var pending = Set<String>()
     private static let queue = DispatchQueue(label: "zwei.switcher.icons", qos: .utility)
 
-    static func get(_ path: String, _ app: NSRunningApplication?) -> NSImage? {
-        os_unfair_lock_lock(&lock)
+    static var onLoad: (() -> Void)?
+
+    /// The cached icon, else the app's own or a placeholder while the bundle icon loads off the main thread.
+    static func get(_ path: String, _ app: NSRunningApplication?, size: CGFloat) -> NSImage? {
+        lock.lock()
         let hit = cache[path]
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
         if let hit { return hit }
         if !path.isEmpty { load(path) }
-        return app?.icon ?? (path.isEmpty ? nil : NSWorkspace.shared.icon(forFile: path))
+        return app?.icon ?? Icons.image("symbol:app.dashed", size: size)
     }
 
     static func warm(_ apps: [NSRunningApplication]) {
@@ -1965,9 +1972,9 @@ enum SwitchIcons {
     }
 
     private static func load(_ path: String) {
-        os_unfair_lock_lock(&lock)
+        lock.lock()
         let go = cache[path] == nil && pending.insert(path).inserted
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
         guard go else { return }
         queue.async {
             let src = NSWorkspace.shared.icon(forFile: path)
@@ -1985,11 +1992,12 @@ enum SwitchIcons {
                 img = NSImage(size: NSSize(width: 128, height: 128))
                 img.addRepresentation(rep)
             }
-            os_unfair_lock_lock(&lock)
+            lock.lock()
             if cache.count >= 96, let first = cache.keys.first { cache[first] = nil }
             cache[path] = img
             pending.remove(path)
-            os_unfair_lock_unlock(&lock)
+            lock.unlock()
+            DispatchQueue.main.async { onLoad?() }
         }
     }
 }
@@ -2028,6 +2036,7 @@ enum Thumbs {
             guard idle == i else { return }
             cache.removeAll()
             memos.removeAll()
+            windows.removeAll()
         }
     }
 
@@ -2204,7 +2213,7 @@ enum Tabs {
         let script = """
         set d to character id 9
         set out to ""
-        tell application id "\(id)"
+        tell application id "\(quoted(id))"
           repeat with wi from 1 to count of windows
             try
               set w to window wi
@@ -2241,23 +2250,23 @@ enum Tabs {
         case "chrome": body = "set active tab index of window \(w) to \(t)\nset index of window \(w) to 1"
         default: body = "tell tab \(t) of window \(w) to select"
         }
-        return run("tell application id \"\(id)\"\n\(body)\nactivate\nend tell") != nil
+        return run("tell application id \"\(quoted(id))\"\n\(body)\nactivate\nend tell") != nil
     }
 
+    private static func quoted(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
+    /// Runs on the browser's in-process OSA lane (scripts stay compiled); gives up after 3 s.
     private static func run(_ script: String) -> String? {
-        let p = Process()
-        let pipe = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", script]
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return nil }
-        let kill = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: kill)
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        kill.cancel()
-        return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
+        let lane = OSA.lane(script)
+        var out: String?
+        let done = DispatchSemaphore(value: 0)
+        lane.q.async {
+            out = try? OSA.run(script, js: false, args: [], lane: lane)
+            done.signal()
+        }
+        return done.wait(timeout: .now() + 3) == .success ? out : nil
     }
 }
 

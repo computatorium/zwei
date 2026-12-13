@@ -5,13 +5,10 @@ local ID <const> = "com.sublimetext.4"
 
 local function cli() return E.bundled(ID, "Contents/SharedSupport/bin/subl", "subl") end
 
-local function subl(args)
+local function subl(path, line)
   local c = cli()
-  if c then
-    table.insert(args, 1, c)
-    return u.sh(args)
-  end
-  u.open(ID, args[#args])
+  if c then return u.sh { c, line and (path .. ":" .. line) or path } end
+  u.open(ID, path)
 end
 
 local function recent()
@@ -33,5 +30,4 @@ local function recent()
 end
 
 return E.simple({ name = "sublime", title = "Sublime Text", id = ID, cli = "subl", url = "https://www.sublimetext.com" },
-  function(path) subl { path } end,
-  function(path, line) subl { path .. ":" .. line } end, recent)
+  subl, subl, recent)

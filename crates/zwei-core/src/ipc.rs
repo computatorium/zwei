@@ -38,7 +38,12 @@ pub fn serve(paths: &Paths, spawner: Spawner) -> Result<(), ServeError> {
         });
     }
     let _ = std::fs::remove_file(&paths.socket);
-    let listener = UnixListener::bind(&paths.socket).map_err(ServeError::Io)?;
+    // The socket is born 0600: no moment where another user could connect.
+    // SAFETY: umask only changes this process's file creation mask; restored right after.
+    let old = unsafe { libc::umask(0o177) };
+    let bound = UnixListener::bind(&paths.socket);
+    unsafe { libc::umask(old) };
+    let listener = bound.map_err(ServeError::Io)?;
     std::fs::set_permissions(&paths.socket, std::fs::Permissions::from_mode(0o600))
         .map_err(ServeError::Io)?;
     std::thread::Builder::new()

@@ -1,6 +1,6 @@
 //! Natives behind the `zwei` Lua library (`_zwei_native`). The public API is
 //! assembled in Lua on top of these (lua/zwei).
-use crate::conv::{from_json, num_field, str_field, to_json};
+use crate::conv::{bool_field, from_json, num_field, str_field, to_json};
 use crate::options::{OptionDef, Page};
 use crate::state::{ChildPid, Proc, State, Timer};
 use crate::{apps, engine, packages, power, runtime, worker};
@@ -279,6 +279,7 @@ fn option_def(st: &State, t: &Table) -> mlua::Result<OptionDef> {
         subgroup: str_field(t, "subgroup"),
         order: num_field(t, "order").unwrap_or(0.0) as i64,
         package: st.owner.borrow().clone(),
+        hidden: bool_field(t, "hidden") == Some(true),
     };
     def.default = match def.kind.as_str() {
         "multiselect" => crate::options::coerce(&def, def.default.clone()).map_err(rt)?,
@@ -802,6 +803,22 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             Ok(())
         }
     );
+    native!(
+        "flow_design",
+        |lua, _st, src: String| match crate::flow::design(&src) {
+            Some(v) => from_json(lua, &v),
+            None => Ok(LV::Nil),
+        }
+    );
+    native!(
+        "flow_design_set",
+        |_lua, _st, (src, tree): (String, LV)| Ok(
+            match crate::flow::set_design(&src, &to_json(&tree)) {
+                Ok(s) => (Some(s), None),
+                Err(e) => (None, Some(e)),
+            }
+        )
+    );
     native!("alias_key", |_lua, _st, text: String| Ok(
         engine::alias_key(&text)
     ));
@@ -1264,6 +1281,7 @@ fn text_transform(op: &str, s: &str) -> Result<String, &'static str> {
             out
         }
         "reverse" => s.graphemes(true).rev().collect(),
+        "chars" => s.graphemes(true).count().to_string(),
         "count" => {
             let chars = s.graphemes(true).count();
             let words = s.split_whitespace().count();
@@ -1577,18 +1595,25 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
     pure!("expand", |_l, p: String| Ok(crate::paths::expand(&p)
         .to_string_lossy()
         .into_owned()));
-    pure!(
-        "fs_read",
-        |lua, p: String| match std::fs::read(crate::paths::expand(&p)) {
+    pure!("fs_read", |lua, (p, max): (String, Option<u64>)| {
+        let path = crate::paths::expand(&p);
+        let read = match max {
+            Some(n) => std::fs::File::open(&path).and_then(|f| {
+                let mut b = Vec::new();
+                std::io::Read::read_to_end(&mut std::io::Read::take(f, n), &mut b).map(|_| b)
+            }),
+            None => std::fs::read(&path),
+        };
+        match read {
             Ok(b) => Ok((LV::String(lua.create_string(&b)?), LV::Nil)),
             Err(e) => fail(lua, e),
         }
-    );
+    });
     pure!("fs_write", |lua,
-                       (p, data, append): (
+                       (p, data, mode): (
         String,
         mlua::LuaString,
-        Option<bool>
+        Option<String>
     )| {
         let path = crate::paths::expand(&p);
         if let Some(dir) = path.parent() {
@@ -1597,14 +1622,14 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
         let bytes = data.as_bytes();
         done(
             lua,
-            if append.unwrap_or(false) {
-                std::fs::OpenOptions::new()
+            match mode.as_deref() {
+                Some("append") => std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(&path)
-                    .and_then(|mut f| f.write_all(&bytes))
-            } else {
-                std::fs::write(&path, &*bytes)
+                    .and_then(|mut f| f.write_all(&bytes)),
+                Some("atomic") => crate::writer::atomic(&path, &bytes),
+                _ => std::fs::write(&path, &*bytes),
             },
         )
     });

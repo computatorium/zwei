@@ -1,123 +1,40 @@
 local F <const> = zwei.files
 local fs, path = zwei.fs, zwei.path
-local N <const> = _zwei_native
 local WORKER <const> = "zwei.builtin.files.scan"
 local Scan <const> = require(WORKER)
 
 local M = { sort = "name" }
-local cache, order, pending = {}, {}, {}
-local cancelled_key, cancelled_at
+local MEM <const> = { mem = true }
 local stack = {}
 local menu
 
-local function home() return path.expand("~") end
+local short <const> = path.short
 
-local function short(p)
-  local h = home()
-  if p == h then return "~" end
-  if p:sub(1, #h + 1) == h .. "/" then return "~" .. p:sub(#h + 1) end
-  return p
-end
-
-local function remember(key, page, result)
-  local folder = cache[key]
-  if not folder then
-    order[#order + 1] = key
-    if #order > 8 then cache[table.remove(order, 1)] = nil end
-  end
-  if not folder or folder.stamp ~= result.stamp or result.small then
-    folder = { stamp = result.stamp, pages = {} }
-    cache[key] = folder
-  end
-  local pages = folder.pages
-  for i, entry in ipairs(pages) do
-    if entry.page == page then table.remove(pages, i) break end
-  end
-  result.at, result.page = N.now(), page
-  table.insert(pages, 1, result)
-  pages[4] = nil
-end
-
----A filtered page with size and date. Cache whole listings only for small folders.
+---A filtered page with size and date. Small folders are cached whole, so any filter or sort reuses one scan.
 function M.list(dir, hidden, text, limit, offset, full)
   if hidden == nil then hidden = zwei.opt.files.hidden end
   local sort = text == "" and M.sort or "name"
-  local key = dir .. "\0" .. tostring(hidden)
-  local page = sort .. "\0" .. limit .. "\0" .. text
-  if offset then page = page .. "\0" .. offset .. "\0" .. full end
-  local function cached()
-    local stamp = N.fs_dir_stamp(dir)
-    local folder = cache[key]
-    if folder and folder.stamp == stamp then
-      local now = N.now()
-      for i, entry in ipairs(folder.pages) do
-        if now - entry.at < 3 and (entry.small or entry.page == page) then
-          if i > 1 then table.insert(folder.pages, 1, table.remove(folder.pages, i)) end
-          return entry, stamp
-        end
-      end
-    end
-    return nil, stamp
+  local key = "files\0" .. dir .. "\0" .. tostring(hidden) .. "\0" .. (fs.stamp(dir) or "")
+  local page = table.concat({ sort, limit, text, offset or "", full or "" }, "\0")
+  local function scan()
+    local r, err = zwei.worker(WORKER, { dir = dir, hidden = hidden, text = text, sort = sort,
+                                         limit = limit, small = 512, offset = offset, full = full })
+    if r and r.error then return nil, r.error end
+    if r then r.page = page end
+    return r, err
   end
-  local entry, stamp = cached()
-  if not entry and text ~= "" and cancelled_key == key and N.now() - cancelled_at < 0.1 then
-    zwei.wait(0.012)
-    entry, stamp = cached()
+  local function cached(k) return zwei.store.cache(k, 3, scan, MEM) end
+  local entry, err = cached(key)
+  if err == "cancelled" then entry, err = cached(key) end
+  if entry and not entry.small and entry.page ~= page then
+    if text == "" then entry, err = cached(key .. "\0" .. page) else entry, err = scan() end
   end
-  local err
-  if not entry then
-    local request = key .. "\0" .. (stamp or "") .. "\0" .. page
-    entry, err = zwei._task.suspend(function(done)
-      local job = pending[request]
-      if job then
-        job.waiters[done] = true
-      else
-        job = { waiters = { [done] = true } }
-        pending[request] = job
-        local function complete(result, problem)
-          if pending[request] ~= job then return end
-          pending[request] = nil
-          if result and result.stamp then remember(key, page, result) end
-          for notify in pairs(job.waiters) do notify(result, problem) end
-        end
-        local ok, handle = pcall(zwei.worker, WORKER, { dir = dir, hidden = hidden, text = text, sort = sort,
-                                                       limit = limit, small = 512, offset = offset, full = full }, complete)
-        if ok then job.handle = handle else complete(nil, tostring(handle)) end
-      end
-      return function()
-        job.waiters[done] = nil
-        if not next(job.waiters) and pending[request] == job then
-          pending[request] = nil
-          cancelled_key, cancelled_at = key, N.now()
-          job.handle:cancel()
-        end
-      end
-    end)
-  end
-  if not entry or not entry.entries then return {}, entry and entry.error or err end
+  if not entry or not entry.entries then return {}, err end
   if entry.small then
     local entries, first, more = Scan.sorted(entry.entries, text, sort, limit, false, offset, full)
     return entries, nil, first, more
   end
   return entry.entries, nil, entry.offset, entry.more
-end
-
-local function when(t)
-  if not t or t == 0 then return nil end
-  local d = os.time() - t
-  if d < 60 then return "Just now" end
-  if d < 3600 then return math.floor(d / 60) .. " min ago" end
-  if d < 86400 then return math.floor(d / 3600) .. " h ago" end
-  local date = os.date(d < 86400 * 300 and "%b %d" or "%b %d, %Y", t)
-  return (date:gsub(" 0(%d)", " %1"))
-end
-
-local function bytes(n)
-  if not n or n < 0 then return nil end
-  local u = { "bytes", "KB", "MB", "GB", "TB" }
-  local i = 1
-  while n >= 1000 and i < #u do n, i = n / 1000, i + 1 end
-  return i == 1 and (n .. " bytes") or string.format(n < 10 and "%.1f %s" or "%.0f %s", n, u[i])
 end
 
 -- MARK: recent folders and locations
@@ -142,7 +59,7 @@ function M.recent()
 end
 
 function M.locations()
-  local h = home()
+  local h = path.home
   local favs = { h, h .. "/Desktop", h .. "/Documents", h .. "/Downloads", "/Applications", h .. "/Projects", h .. "/Pictures",
                  h .. "/Movies", h .. "/Music", h .. "/Library/Mobile Documents/com~apple~CloudDocs", "/" }
   local out = {}
@@ -200,8 +117,8 @@ local function buffer()
     for _, a in ipairs(require("zwei.drag").actions { files = files }) do items[#items + 1] = a end
   end
   items[#items + 1] = { title = "Clear Buffer", icon = "symbol:xmark.circle", run = function() F.buffer_clear() zwei.toast("Buffer cleared") end }
-  zwei.push { title = #files .. " file" .. (#files == 1 and "" or "s") .. " in Buffer", icon = "symbol:tray.full",
-              placeholder = "Act on " .. #files .. " files", items = items }
+  zwei.push { title = zwei.str.plural(#files, "file") .. " in Buffer", icon = "symbol:tray.full",
+              placeholder = "Act on " .. zwei.str.plural(#files, "file"), items = items }
   return false
 end
 M.buffer = buffer
@@ -242,10 +159,11 @@ end
 function M.item(p, isdir, ctx)
   menu = menu or require("zwei.builtin.files.actions").menu
   local e = ctx and ctx.entry
-  local detail = isdir and "Folder" or bytes(e and e.size)
+  local size = e and e.size
+  local detail = isdir and "Folder" or size and size >= 0 and zwei.str.bytes(size) or nil
   local sub = short(path.dir(p))
   if e then
-    local date = when(e.mtime)
+    local date = e.mtime and e.mtime > 0 and zwei.time.ago(e.mtime) or nil
     sub = detail and date and (detail .. " · " .. date) or detail or date or ""
   end
   local drill = isdir and function() return open(p) end or nil
@@ -339,13 +257,13 @@ function M.locations_view()
   for i, d in ipairs(M.recent()) do if i <= 8 then add(d, "Recent") end end
   for _, d in ipairs(M.locations()) do add(d, "Locations") end
   if #F.buffer() > 0 then
-    items[#items + 1] = { title = "Buffer", subtitle = #F.buffer() .. " files", icon = "symbol:tray.full", section = "Locations", run = buffer }
+    items[#items + 1] = { title = "Buffer", subtitle = zwei.str.plural(#F.buffer(), "file"), icon = "symbol:tray.full", section = "Locations", run = buffer }
   end
   zwei.push { title = "Folders", icon = "symbol:folder", placeholder = "Recent folders and locations", items = items }
   return false
 end
 
-M.short, M.parent = short, parent
+M.parent = parent
 
 function M.setup()
   M.sort = store().sort or "name"

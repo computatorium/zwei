@@ -2,6 +2,8 @@ import AppKit
 
 final class HUDPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// Glass draws its active look, as in the key launcher, even when shown without taking focus (⌘Tab, toasts).
+    @objc func _hasActiveAppearance() -> Bool { true }
 
     /// A borderless overlay drawn with the theme's surface, as the launcher is: toasts, Large Type, progress.
     static func overlay(level: NSWindow.Level, radius: CGFloat) -> HUDPanel {
@@ -101,13 +103,13 @@ final class Backdrop: NSView {
         applyCorner()
     }
 
-    /// Liquid Glass renders short views as denser, greyer controls. The glass keeps at least this
-    /// height, reaching above the clipped bounds, so a one-line launcher looks like a full one.
-    static let glassFloor: CGFloat = 80
+    /// Liquid Glass tints by size: short views come out denser and greyer. The glass keeps at least this
+    /// height, reaching above the clipped bounds, so a one-line surface tints as a full one does.
+    var glassFloor: CGFloat = 80 { didSet { if glassFloor != oldValue { applyCorner() } } }
 
     private func applyCorner() {
         if let g = surface as? NSGlassEffectView {
-            let f = NSRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height, Self.glassFloor))
+            let f = NSRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height, glassFloor))
             if g.frame != f { g.frame = f }
         }
         let r = shape == nil ? Theme.clampedRadius(requestedRadius, for: bounds.size) : 0
@@ -217,7 +219,7 @@ final class Backdrop: NSView {
         e.path = path
         e.lineWidth = 2 / scale
         effectiveAppearance.performAsCurrentDrawingAppearance { e.strokeColor = Theme.hairline.cgColor }
-        e.mask?.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - band))
+        e.mask?.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - band - 1 / scale))
         if !had, let theme { apply(theme) }
     }
 

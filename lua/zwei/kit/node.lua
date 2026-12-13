@@ -35,7 +35,7 @@ return {
       run = function(p) return scripts(p.dir) end,
       item = function(s)
         return { title = s.name, subtitle = s.cmd, icon = "symbol:play", action = "Run in Terminal",
-                 run = function() u.term(manager(s.dir) .. " run " .. u.shq(s.name), s.dir) end }
+                 run = function() u.term(manager(s.dir) .. " run " .. zwei.str.shell(s.name), s.dir) end }
       end },
   },
 }

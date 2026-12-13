@@ -236,6 +236,11 @@ final class SelectionPill: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsDisplay = true
+    }
+
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance { paint() }
     }

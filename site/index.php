@@ -1,23 +1,73 @@
 <?php
-require_once __DIR__ . '/lib.php';
+// Shell clients get a redirect to the installer on GitHub; browsers get a page with the install command.
+ini_set('display_errors', '0');
+header_remove('X-Powered-By');
+header('Cache-Control: no-store');
 header('Vary: User-Agent, Accept');
-method();
-$type = index_type($_SERVER['HTTP_ACCEPT'] ?? '', $_SERVER['HTTP_USER_AGENT'] ?? '');
-if ($type === null) stop(406);
-if ($type === 'shell') {
-    $negotiated = true;
-    require __DIR__ . '/install.php';
-    return;
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: no-referrer');
+
+$base = PHP_SAPI === 'cli-server' ? '' : rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/');
+$path = explode('?', $_SERVER['REQUEST_URI'] ?? '/', 2)[0];
+if (PHP_SAPI === 'cli-server' && $path === '/logo.svg') return false;
+$repo = getenv('ZWEI_REPO') ?: 'computatorium/zwei';
+$shell = wants_shell($_SERVER['HTTP_ACCEPT'] ?? '', $_SERVER['HTTP_USER_AGENT'] ?? '');
+
+function stop(int $status, bool $shell): void {
+    http_response_code($status);
+    $why = $status >= 500 ? 'The Zwei site is misconfigured. Try again later.'
+        : "The Zwei site returned error $status. Check the address, then try again.";
+    // `curl … | sh` runs whatever comes back, so even errors are a script that explains itself.
+    header('Content-Type: ' . ($shell ? 'text/x-shellscript' : 'text/plain') . '; charset=utf-8');
+    echo $shell ? "#!/bin/sh\nprintf '%s\\n' '$why' >&2\nexit 1\n" : "$why\n";
+    exit;
 }
+
+/** Whether the client prefers a shell script (curl, wget) over a page. */
+function wants_shell(string $accept, string $agent): bool {
+    $weights = [];
+    foreach (explode(',', strtolower($accept ?: '*/*')) as $entry) {
+        $parts = array_map('trim', explode(';', $entry));
+        $type = array_shift($parts);
+        $q = 1.0;
+        foreach ($parts as $param) {
+            if (str_starts_with($param, 'q=')) {
+                $value = substr($param, 2);
+                $q = is_numeric($value) && $value >= 0 && $value <= 1 ? (float) $value : 0.0;
+            }
+        }
+        $weights[$type] = max($weights[$type] ?? 0, $q);
+    }
+    $any = $weights['text/*'] ?? $weights['*/*'] ?? 0;
+    $html = $weights['text/html'] ?? $any;
+    $script = $weights['text/x-shellscript'] ?? $any;
+    if ($html != $script) return $script > $html;
+    if (isset($weights['text/x-shellscript']) !== isset($weights['text/html'])) return isset($weights['text/x-shellscript']);
+    return (bool) preg_match('~^(?:curl|wget2?|fetch|httpie)(?:/|\s|$)~i', $agent);
+}
+
+if (!in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'HEAD'], true)) {
+    header('Allow: GET, HEAD');
+    stop(405, $shell);
+}
+if (!preg_match('~^[\w-]+/[\w.-]+$~D', $repo)) stop(503, $shell);
+if ($shell) {
+    header("Location: https://raw.githubusercontent.com/$repo/main/site/install.sh", true, 302);
+    exit;
+}
+if (!in_array($path, ["$base/", "$base/index.php"], true) && $path !== $base) stop(404, false);
+
+$host = strtolower($_SERVER['HTTP_HOST'] ?? '');
+$host = preg_match('~^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$~D', $host) ? preg_replace('~:443$~', '', $host) : '';
+$site = $host !== '' && preg_match('~^(?:/[\w.-]+)*$~D', $base) ? $host . $base : '';
+$command = $site !== ''
+    ? 'curl -fsSL https://' . $site . ($base !== '' ? '/' : '') . ' | sh'
+    : "curl -fsSL https://raw.githubusercontent.com/$repo/main/site/install.sh | sh";
+$logo = file_get_contents(__DIR__ . '/logo.svg') ?: '';
+$e = static fn(string $s): string => htmlspecialchars($s, ENT_QUOTES);
 header('Content-Type: text/html; charset=utf-8');
 $nonce = base64_encode(random_bytes(18));
 header("Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'nonce-$nonce'; script-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
-$site = site_address();
-$command = $site !== null
-    ? "curl --proto '=https' -fsSL https://" . $site . (str_contains($site, '/') ? '/' : '') . ' | sh'
-    : "curl --proto '=https' -fsSL https://raw.githubusercontent.com/{$config['repo']}/main/site/install.sh | sh";
-$logo = file_get_contents(__DIR__ . '/logo.svg') ?: '';
-$e = static fn(string $s): string => htmlspecialchars($s, ENT_QUOTES);
 ?><!doctype html>
 <html lang="en">
 <head>
@@ -85,7 +135,7 @@ footer a:hover { color: var(--ink); }
   </button>
   <span id="status" class="sr" role="status"></span>
 </main>
-<footer><a href="https://github.com/<?= $e($config['repo']) ?>">GitHub</a></footer>
+<footer><a href="https://github.com/<?= $e($repo) ?>">GitHub</a></footer>
 <script nonce="<?= $nonce ?>">
 const button = document.getElementById('copy');
 const command = document.getElementById('command');

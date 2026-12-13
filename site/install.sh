@@ -3,8 +3,6 @@
 set -eu
 
 repo='computatorium/zwei'
-# "vX.Y.Z <commit>" from the site's release feed; that tag must build exactly that commit.
-pin=''
 case "${HOME:-}" in /?*) [ -d "$HOME" ] ;; *) false ;; esac || { echo "Set HOME to your home folder, then run this again." >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || { echo "Run this without sudo. It asks for your password only if it needs it." >&2; exit 1; }
 bundle_id='net.computatorium.zwei'
@@ -67,6 +65,8 @@ cleanup() {
         if [ "$was_running" = yes ] && [ -n "$reopen" ]; then open "$reopen" 2>/dev/null; fi
     fi
     [ "$locked" = no ] || rm -rf "$cache.lock"
+    # An uninstall leaves no empty cache folders behind.
+    if [ "$status" -eq 0 ] && [ "$mode" = uninstall ]; then rmdir "$cache" "$(dirname "$cache")" 2>/dev/null; fi
     [ "$tty" = no ] || printf '\r%s' "$CL" 2>/dev/null
     exit "$status"
 }
@@ -155,7 +155,9 @@ lock() {
     mkdir -p "$(dirname "$cache")"
     if ! mkdir "$cache.lock" 2>/dev/null; then
         other=$(cat "$cache.lock/pid" 2>/dev/null || true)
-        if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
+        # A live pid counts only while it is still a shell; pids are reused after a crash or restart.
+        if [ -n "$other" ] && kill -0 "$other" 2>/dev/null &&
+            case "$(ps -o comm= -p "$other" 2>/dev/null)" in *sh) true ;; *) false ;; esac; then
             fail "Another Zwei install is running (process $other)." "Wait for it to finish."
         fi
         if [ -z "$other" ] && [ -z "$(find "$cache.lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
@@ -217,13 +219,9 @@ check_apple_tools() {
     printf '#include <string.h>\nint main(void) { return (int)strlen(""); }\n' > "$probe/t.c"
     if ! "$CC" -isysroot "$SDKROOT" -o "$probe/t" "$probe/t.c" > "$probe/out" 2>&1; then
         cat "$probe/out" >> "$log"
-        reinstall="sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install"
         if grep -q "file not found" "$probe/out" && [ "$(xcode-select -p)" = /Library/Developer/CommandLineTools ]; then
-            if confirm "C headers are missing. Delete and reinstall Command Line Tools (asks for your password)?"; then
-                sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install >/dev/null 2>&1 || true
-                fail "Command Line Tools are being reinstalled." "Finish Apple's installer window."
-            fi
-            fail "The C compiler can't find system headers." "Reinstall Command Line Tools:" "  $reinstall"
+            fail "The C compiler can't find system headers." "Reinstall Command Line Tools:" \
+                "  sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install"
         fi
         show_log_tail
         fail "The C compiler doesn't work."
@@ -263,7 +261,7 @@ check_rust() {
         fail "Zwei needs Rust 1.88 or later for $host with rust-docs." "Run: rustup toolchain install $toolchain --profile minimal --component rust-docs"
     run "Installing Rust" "$manager" toolchain install "$toolchain" --profile minimal --component rust-docs ||
         { show_log_tail; fail "rustup could not install Rust."; }
-    compiler=$("$manager" which --toolchain "$toolchain" rustc)
+    compiler=$("$manager" which --toolchain "$toolchain" rustc) || fail "rustup could not find the Rust it installed."
     PATH="$(dirname "$compiler"):$PATH"
     export PATH
     rust_ready || fail "Rust 1.88 or later for $host, Cargo and rust-docs are required." \
@@ -305,10 +303,6 @@ get_source() {
         warn "The cached download looks damaged. Starting fresh."
         rm -rf "$src"
         run "Downloading Zwei ${tag#v}" fetch_source || { show_log_tail; fail "Could not download Zwei ${tag#v} from GitHub." "Check your connection."; }
-    fi
-    if [ -n "$pin" ] && [ "${pin%% *}" = "$tag" ] && [ "$(git -C "$src" rev-parse HEAD)" != "${pin#* }" ]; then
-        rm -rf "$src"
-        fail "Zwei $tag on GitHub isn't the commit this site published." "Don't install it. Report it at https://github.com/$repo/issues"
     fi
     version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$src/Cargo.toml" | head -1)
     [ "v$version" = "$tag" ] || fail "Cargo.toml version ($version) differs from the release tag ($tag)."
@@ -435,6 +429,10 @@ install_app() {
     if [ -e "$target_dir/Zwei.app" ] && ! is_zwei "$target_dir/Zwei.app"; then
         fail "$target_dir/Zwei.app exists but isn't Zwei." "Move it away, then run this again."
     fi
+    # `zwei install` stages copies beside the app; one cut off by a crash or power loss is left over.
+    find "$target_dir" -maxdepth 1 -type d -name '.zwei-install.??*' -mmin +60 2>/dev/null | while IFS= read -r stale; do
+        rm -rf "$stale" && note "Removed a leftover $stale"
+    done
     drop_cask=no
     if cask_installed; then
         warn "Homebrew also manages a Zwei install."
@@ -481,7 +479,7 @@ finish() {
         *) if [ -L "$HOME/.local/bin/zwei" ]; then hint "Add ~/.local/bin to your PATH to use the zwei command."; fi ;;
     esac
     say ""
-    say "  ${D}Zwei updates itself. Run this command again any time to repair it.${R}"
+    say "  ${D}Update with zwei update, or run this command again. It also repairs Zwei.${R}"
 }
 
 # Only removes paths that are clearly Zwei's: a folder named zwei that isn't home or above it.
@@ -502,16 +500,20 @@ uninstall_zwei() {
     helper=$(zwei_copies | while IFS= read -r copy; do
         if "$copy/Contents/Helpers/zwei" --version >/dev/null 2>&1; then say "$copy/Contents/Helpers/zwei"; break; fi
     done)
+    if [ -n "$helper" ] && pgrep -xu "$(id -u)" Zwei >/dev/null 2>&1; then "$helper" eval "_zwei_native.host('login.unregister', {})" </dev/null >> "$log" 2>&1 || true; fi
     quit_zwei "$helper"
+    cleaned=no
     if [ -n "$helper" ]; then
         logged zwei uninstall
         if [ "$purge" = yes ]; then set -- --purge; else set --; fi
         if out=$("$helper" uninstall --yes "$@" </dev/null 2>> "$log"); then
+            cleaned=yes
             printf '%s\n' "$out" | tee -a "$log" | sed -n 's/^removed //p' | while IFS= read -r gone; do ok "Removed $gone"; done
         else
             warn "zwei uninstall stopped early. Cleaning up directly."
         fi
-    elif [ "$purge" = yes ]; then
+    fi
+    if [ "$cleaned" = no ] && [ "$purge" = yes ]; then
         purge_dir "${ZWEI_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/zwei}"
         purge_dir "${ZWEI_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zwei}"
     fi
@@ -522,6 +524,8 @@ uninstall_zwei() {
         if rm -f "$link" 2>/dev/null; then ok "Removed $link"; else warn "Run: sudo rm $link"; fi
     done
     rm -rf "$cache/source" "$cache/target" "$cache/probe" "$cache/release.json"
+    rmdir "$previous" 2>/dev/null || true
+    if [ "$purge" = yes ] && [ -d "$(dirname "$log")" ] && trash "$(dirname "$log")" "Zwei logs"; then ok "Moved $(dirname "$log") to the Trash"; fi
     printf '\n  %s%s✓ Zwei is uninstalled.%s\n' "$B" "$GRN" "$R"
     if [ "$purge" = no ]; then hint "Your settings are kept. Add --purge to remove them too."; fi
 }

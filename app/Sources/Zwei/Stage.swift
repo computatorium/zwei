@@ -438,7 +438,7 @@ final class TextNode: NSTextField, Node {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ n: [String: Any], _ stage: StageView) {
-        let t = Theme.current
+        let t = Theme.of(stage.window)
         let style = UI.textStyle(n.str("style"), size: CGFloat(n.num("size")), weight: n.str("weight"), design: n.str("design"), theme: t)
         font = style.font
         textColor = n.str("color").isEmpty ? style.color : t.color(n.str("color"))
@@ -466,7 +466,7 @@ final class IconNode: NSImageView, Node {
         let size = CGFloat(n.num("size", 18))
         image = Icons.image(n.str("icon"), size: size)
         imageScaling = .scaleProportionallyUpOrDown
-        contentTintColor = n.str("color").isEmpty ? Theme.current.dim : Theme.current.color(n.str("color"))
+        contentTintColor = n.str("color").isEmpty ? Theme.of(stage.window).dim : Theme.of(stage.window).color(n.str("color"))
         pin(.width, size, \.width)
         pin(.height, size, \.height)
     }
@@ -484,18 +484,18 @@ final class ButtonNode: NSButton, Node {
         cell?.lineBreakMode = .byTruncatingTail
         let style = n.str("style")
         keyEquivalent = style == "primary" ? "\r" : ""
-        bezelColor = style == "primary" ? Theme.current.accent : nil
+        bezelColor = style == "primary" ? Theme.of(stage.window).accent : nil
         contentTintColor = nil
         controlSize = n.str("size") == "small" ? .small : n.str("size") == "large" ? .large : .regular
         if style == "plain" || style == "icon" {
             isBordered = false
-            contentTintColor = n.str("color").isEmpty ? Theme.current.dim : Theme.current.color(n.str("color"))
+            contentTintColor = n.str("color").isEmpty ? Theme.of(stage.window).dim : Theme.of(stage.window).color(n.str("color"))
         } else {
             isBordered = true
-            bezelStyle = style == "push" || Theme.current.material == "solid" ? .push : .glass
+            bezelStyle = style == "push" || Theme.of(stage.window).material == "solid" ? .push : .glass
         }
         image = Icons.image(n.str("icon"), size: CGFloat(n.num("icon_size", 16)))
-        if title.isEmpty, isBordered { contentTintColor = Theme.current.text }
+        if title.isEmpty, isBordered { contentTintColor = Theme.of(stage.window).text }
         imagePosition = title.isEmpty ? .imageOnly : (image == nil ? .noImage : .imageLeading)
         setAccessibilityLabel(title.isEmpty ? n.str("tip").nilIfEmpty : nil)
         isEnabled = n.str("disabled").isEmpty && n["enabled"] as? Bool != false
@@ -701,7 +701,7 @@ final class DividerNode: NSBox, Node {
     func apply(_ n: [String: Any], _ stage: StageView) {
         boxType = .custom
         borderWidth = 0
-        fillColor = Theme.current.hair
+        fillColor = Theme.of(stage.window).hair
     }
 
     override var intrinsicContentSize: NSSize {
@@ -735,7 +735,7 @@ final class CardNode: NSView, Node, Container, FillColumn {
     }
 
     func apply(_ n: [String: Any], _ stage: StageView) {
-        let t = Theme.current
+        let t = Theme.of(stage.window)
         var s = n.str("style").isEmpty ? "fill" : n.str("style")
         if s == "glass" || s == "clear", t.material == "solid" { s = "fill" }
         let radius = CGFloat(n.num("radius", 12))
@@ -796,11 +796,11 @@ final class CardNode: NSView, Node, Container, FillColumn {
     /// Resolves the dynamic colours for this view's appearance in one place.
     private func paint() {
         guard let l = surface?.layer, !(surface is NSGlassEffectView) else { return }
-        let t = Theme.current
+        let t = Theme.of(window)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             l.backgroundColor = (tint.isEmpty ? t.color(style == "plain" ? "clear" : "surface") : t.color(tint)).cgColor
             l.borderColor = t.line.cgColor
-            l.borderWidth = style != "plain" && t.material == "solid" && tint.isEmpty ? 1 : 0
+            l.borderWidth = style != "plain" && t.material == "solid" && tint.isEmpty ? px : 0
         }
     }
 
@@ -912,7 +912,7 @@ final class KeyNode: NSButton, Node {
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
         chord = n.str("value")
-        bezelStyle = Theme.current.material == "solid" ? .push : .glass
+        bezelStyle = Theme.of(stage.window).material == "solid" ? .push : .glass
         controlSize = .small
         target = self
         action = #selector(toggle)
@@ -971,7 +971,7 @@ final class ColorNode: NSColorWell, Node {
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
         colorWellStyle = .minimal
-        if !isActive { color = NSColor(hex: n.str("value")) ?? Theme.current.accent }
+        if !isActive { color = NSColor(hex: n.str("value")) ?? Theme.of(stage.window).accent }
         target = self
         action = #selector(changed)
         pin(.width, 38, \.width)
@@ -1012,7 +1012,7 @@ final class StepperNode: NSStackView, Node, NSTextFieldDelegate {
         field.delegate = self
         field.translatesAutoresizingMaskIntoConstraints = false
         field.widthAnchor.constraint(equalToConstant: duration ? 84 : 64).isActive = true
-        unit.textColor = Theme.current.dim
+        unit.textColor = Theme.of(window).dim
         stepper.target = self
         stepper.action = #selector(stepped)
         stepper.valueWraps = false

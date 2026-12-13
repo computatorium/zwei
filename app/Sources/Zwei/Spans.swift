@@ -42,11 +42,7 @@ extension Theme {
                 var hue = (h + d).truncatingRemainder(dividingBy: 1)
                 if hue < 0 { hue += 1 }
                 let base = NSColor(colorSpace: .sRGB, hue: hue, saturation: max(s, 0.45), brightness: max(v, 0.55), alpha: 1)
-                let bl = Theme.lum(b)
-                func contrast(_ c: NSColor) -> CGFloat {
-                    let l = Theme.lum(c)
-                    return (max(l, bl) + 0.05) / (min(l, bl) + 0.05)
-                }
+                func contrast(_ c: NSColor) -> CGFloat { Theme.contrast(c, b) }
                 var c = base
                 for f in stride(from: CGFloat(0), through: 0.8, by: 0.1) {
                     c = base.blended(withFraction: f, of: t.withAlphaComponent(1)) ?? base
@@ -82,6 +78,9 @@ class SpanTextView: NSTextView {
         restyle()
     }
 
+    /// Spans belong to the text they came with: a swapped-in or edited text shows none until fresh ones arrive.
+    private var live: Bool { spannedText == string }
+
     private func restyle() {
         guard let lm = layoutManager else { return }
         let all = NSRange(location: 0, length: (string as NSString).length)
@@ -89,7 +88,7 @@ class SpanTextView: NSTextView {
             lm.removeTemporaryAttribute(key, forCharacterRange: all)
         }
         let style = theme.tokenStyle
-        if style != "off" {
+        if style != "off", live {
             let marked = hasMarkedText() ? markedRange() : NSRange(location: NSNotFound, length: 0)
             for (r, k) in spans where NSMaxRange(r) <= all.length {
                 if marked.location != NSNotFound, NSIntersectionRange(r, marked).length > 0 || r.location == marked.location { continue }
@@ -106,7 +105,7 @@ class SpanTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard theme.tokenStyle == "chip", let lm = layoutManager, let tc = textContainer else { return }
+        guard theme.tokenStyle == "chip", live, !hasMarkedText(), let lm = layoutManager, let tc = textContainer else { return }
         let n = (string as NSString).length
         let origin = textContainerOrigin
         for (r, k) in spans where Spans.chips.contains(k) && NSMaxRange(r) <= n {
@@ -115,11 +114,12 @@ class SpanTextView: NSTextView {
             lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
                                        in: tc) { box, _ in
                 let line = lm.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-                var b = box.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -1.5, dy: 0)
+                var b = box.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -UI.Space.xxs, dy: 0)
                 b.size.height = min(b.height, line.height)
+                b = self.snap(b)
                 guard b.intersects(rect) else { return }
                 fill.setFill()
-                NSBezierPath(roundedRect: b, xRadius: 4, yRadius: 4).fill()
+                NSBezierPath(roundedRect: b, xRadius: UI.Radius.chip, yRadius: UI.Radius.chip).fill()
             }
         }
     }

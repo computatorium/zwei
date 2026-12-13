@@ -6,6 +6,9 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
     weak var stage: StageView?
     private let text = PadTextView()
     private var focused = false
+    /// Changes go to Lua at most once per `gap`: each one evaluates the whole pad and saves it.
+    private var pending: DispatchWorkItem?
+    private var sent = 0.0, gap = 0.08
 
     init() {
         super.init(frame: .zero)
@@ -34,14 +37,12 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
 
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
-        let t = Theme.current
-        let size = max(t.fontSize, 15) + 1
-        let font = t.mono ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
-            : t.fontName.isEmpty ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular) : t.font(size)
+        let t = Theme.of(stage.window ?? window)
+        let font = UI.digits(t.font(max(t.fontSize, 15) + 1))
         if text.font != font { text.font = font }
         text.textColor = t.text
         text.insertionPointColor = t.accent
-        if window?.firstResponder !== text, text.string != n.str("value") { text.string = n.str("value") }
+        if window?.firstResponder !== text, pending == nil, text.string != n.str("value") { text.string = n.str("value") }
         text.theme = t
         text.answers = n["answers"] as? [[String: Any]] ?? []
         text.apply(spans: Spans.parse(n["spans"] as? [Any] ?? []))
@@ -54,6 +55,11 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
         if window != nil, !focused { focus() }
     }
 
+    override func viewWillMove(toWindow w: NSWindow?) {
+        if w == nil { flush() }
+        super.viewWillMove(toWindow: w)
+    }
+
     private func focus() {
         guard window != nil else { return }
         focused = true
@@ -63,7 +69,33 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
         }
     }
 
-    func textDidChange(_ notification: Notification) { stage?.emit(box.id, "change", ["value": text.string]) }
+    func textDidChange(_ notification: Notification) {
+        guard pending == nil else { return }
+        let wait = sent + gap - CACurrentMediaTime()
+        guard wait > 0 else { return send() }
+        let w = DispatchWorkItem { [weak self] in self?.send() }
+        pending = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: w)
+    }
+
+    func textDidEndEditing(_ notification: Notification) { flush() }
+
+    /// Sends a change still waiting, so closing or hiding never loses the last keystrokes.
+    func flush() { if pending != nil { send() } }
+
+    /// Every pad in `view`, flushed: the launcher calls it before a view closes.
+    static func flush(in view: NSView) {
+        if let p = view as? PadNode { p.flush() } else { view.subviews.forEach { flush(in: $0) } }
+    }
+
+    private func send() {
+        pending?.cancel()
+        pending = nil
+        let t0 = CACurrentMediaTime()
+        stage?.emit(box.id, "change", ["value": text.string])
+        sent = CACurrentMediaTime()
+        gap = min(0.4, max(0.08, (sent - t0) * 3))
+    }
 
     private func key(_ e: NSEvent) -> Bool {
         let chord = Keys.chord(e)
@@ -150,38 +182,46 @@ final class PadTextView: SpanTextView {
         storage.endEditing()
     }
 
+    /// Answers right-aligned in the reserved column, on their line's baseline, only for lines in `dirtyRect`.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         hits = []
-        guard let lm = layoutManager, let font else { return }
+        guard let lm = layoutManager, let tc = textContainer, let font else { return }
         let starts = starts()
         let n = (string as NSString).length
+        let origin = textContainerOrigin
         let right = bounds.width - textContainerInset.width
-        let small = NSFont.monospacedDigitSystemFont(ofSize: max(11, font.pointSize - 3), weight: .regular)
-        for (i, a) in answers.enumerated() where i < starts.count {
-            let err = a.str("err")
+        let small = UI.digits(theme.font(max(UI.Size.caption, font.pointSize - 3)))
+        let shownFont = UI.digits(font)
+        var box = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        box.size.height += 1
+        let chars = lm.characterRange(forGlyphRange: lm.glyphRange(forBoundingRect: box, in: tc), actualGlyphRange: nil)
+        let first = max(0, (starts.lastIndex { $0 <= chars.location }) ?? 0)
+        for i in first..<min(answers.count, starts.count) {
+            if starts[i] > NSMaxRange(chars) { break }
+            let a = answers[i], err = a.str("err")
             let shown = err.isEmpty ? a.str("text") : err
             guard !shown.isEmpty else { continue }
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: err.isEmpty ? font : small,
-                .foregroundColor: err.isEmpty ? (flash == i ? theme.text : theme.accent) : theme.faint,
-            ]
-            let str = NSAttributedString(string: shown, attributes: attrs)
-            let line: NSRect
+            let f = err.isEmpty ? shownFont : small
+            let line: NSRect, base: CGFloat
             if starts[i] < n {
-                line = lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: starts[i]), effectiveRange: nil)
+                let g = lm.glyphIndexForCharacter(at: starts[i])
+                line = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+                base = lm.location(forGlyphAt: g).y
             } else {
                 line = lm.extraLineFragmentRect
+                base = lm.defaultBaselineOffset(for: font)
             }
             guard line.height > 0 else { continue }
-            let size = str.size()
-            let w = min(size.width, reserve - 12)
-            let box = NSRect(x: right - w, y: line.minY + textContainerOrigin.y + (line.height - size.height) / 2,
-                             width: w, height: size.height)
-            if box.intersects(dirtyRect) {
-                str.draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            let str = NSAttributedString(string: shown, attributes: [
+                .font: f, .foregroundColor: err.isEmpty ? (flash == i ? theme.text : theme.accent) : theme.faint,
+            ])
+            let w = min(ceil(str.size().width), reserve - UI.Space.m)
+            let r = snap(NSRect(x: right - w, y: line.minY + origin.y + base - f.ascender, width: w, height: UI.lineHeight(f)))
+            if r.intersects(dirtyRect) {
+                str.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             }
-            if err.isEmpty { hits.append((box.insetBy(dx: -4, dy: -2), i)) }
+            if err.isEmpty { hits.append((r.insetBy(dx: -UI.Space.xs, dy: -UI.Space.xxs), i)) }
         }
     }
 

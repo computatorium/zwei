@@ -11,6 +11,7 @@ struct Kind {
     let fields: [[String: Any]]
     let keywords: String
     let summary: String
+    let help: String
     let passive: Bool
     let labels: [String: String]
     let dynamic: String
@@ -28,6 +29,7 @@ struct Kind {
         fields = d.list("fields")
         keywords = d.str("keywords")
         summary = d.str("summary")
+        help = d.str("help")
         passive = d.bool("passive")
         labels = d["labels"] as? [String: String] ?? [:]
         dynamic = d.str("dynamic")
@@ -149,17 +151,22 @@ final class InspectorModel: ObservableObject {
     @Published var focusName = false
     @Published var tick = 0
 
-    var flush: [() -> Void] = []
+    /// Uncommitted field edits by field, run before the selection moves.
+    var flush: [String: () -> Void] = [:]
 
     func select(_ id: String?) {
-        let pending = flush
-        flush = []
-        pending.forEach { $0() }
+        commitPending()
         self.id = id
         tick += 1
     }
 
     func refresh() { tick += 1 }
+
+    func commitPending() {
+        let pending = flush
+        flush = [:]
+        pending.values.forEach { $0() }
+    }
 
     var node: FNode? { id.flatMap { editor?.graph.node($0) } }
     var kind: Kind? { node.flatMap { editor?.kinds[$0.kind] } }
@@ -298,16 +305,48 @@ struct InspectorView: View {
     }
 }
 
+/// A one-line field that commits on Return, on losing focus, and before the selection moves.
+struct CommitField: View {
+    @ObservedObject var model: InspectorModel
+    let title: String
+    let key: String
+    let value: String
+    var mono = false
+    var focus = false
+    let commit: (String) -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(title, text: $text)
+            .font(mono ? .system(size: 12, design: .monospaced) : .body)
+            .focused($focused)
+            .onAppear { text = value; claim() }
+            .onChange(of: value) { _, v in text = v }
+            .onChange(of: text) { _, v in
+                guard v != value else { model.flush[key] = nil; return }
+                model.flush[key] = { commit(v) }
+            }
+            .onChange(of: model.focusName) { _, _ in claim() }
+            .onChange(of: focused) { _, f in if !f { done() } }
+            .onSubmit(done)
+    }
+
+    private func claim() {
+        guard focus, model.focusName else { return }
+        model.focusName = false
+        focused = true
+    }
+
+    private func done() { model.flush.removeValue(forKey: key)?() }
+}
+
 struct NameField: View {
     @ObservedObject var model: InspectorModel
     let id: String
-    @State private var text = ""
 
     var body: some View {
-        TextField("Name", text: $text)
-            .onAppear { text = id }
-            .onChange(of: id) { _, v in text = v }
-            .onSubmit { model.editor?.rename(id, text) }
+        CommitField(model: model, title: "Name", key: "name", value: id, focus: true) { model.editor?.rename(id, $0) }
     }
 }
 
@@ -316,12 +355,9 @@ struct MetaField: View {
     let title: String
     let key: String
     let value: String
-    @State private var text = ""
 
     var body: some View {
-        TextField(title, text: $text)
-            .onAppear { text = value }
-            .onSubmit { model.editor?.editMetadata(key, text) }
+        CommitField(model: model, title: title, key: "meta." + key, value: value) { model.editor?.editMetadata(key, $0) }
     }
 }
 
@@ -427,9 +463,7 @@ struct FieldRow: View {
             } else if isBool {
                 Toggle(title, isOn: Binding(get: { text == "true" }, set: { text = $0 ? "true" : "false"; commit() })).labelsHidden()
             } else {
-                TextField(field.str("hint"), text: $text)
-                    .font(type == "expr" ? .system(size: 12, design: .monospaced) : .body)
-                    .onSubmit(commit)
+                CommitField(model: model, title: field.str("hint"), key: "field\(index)", value: text, mono: type == "expr") { text = $0; commit($0) }
             }
         }
         .onAppear(perform: load)
@@ -518,11 +552,12 @@ struct FieldRow: View {
         let target = model.id
         let w = DispatchWorkItem { if model.id == target { commit() } }
         work = w
-        model.flush.append { w.perform() }
+        model.flush["field\(index)"] = { w.perform() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
     }
 
-    private func commit() {
+    private func commit(_ typed: String? = nil) {
+        let text = typed ?? text
         if code || type == "code" {
             model.set(index, value: nil, code: text)
             return

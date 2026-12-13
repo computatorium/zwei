@@ -44,12 +44,12 @@ zwei.designer = {}
 ---@return zwei.DesignerComponent[]
 function zwei.designer.catalog() end
 
----Read the managed form block as data.
+---Read the form tree from the Designed Form block's `design` argument, or from an older `zwei:designer v1` comment.
 ---@param source string
 ---@return zwei.DesignerNode? tree, string? error
 function zwei.designer.read(source) end
 
----Preserve unchanged source or rewrite its managed block. Scaffold an empty source using the root panel title.
+---Preserve unchanged source or store the tree as Lua in the Designed Form block. Scaffold an empty source using the root panel title.
 ---@param source string
 ---@param tree zwei.DesignerNode
 ---@param opts {scaffold: boolean?}?

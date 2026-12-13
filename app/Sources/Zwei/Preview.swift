@@ -25,7 +25,7 @@ final class PreviewHeader: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let s = spec, s.header else { return }
-        let t = theme ?? Theme.current
+        let t = theme ?? Theme.of(window)
         let w = bounds.width
         s.icon?.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
         let tx: CGFloat = s.icon == nil ? 16 : 62
@@ -89,7 +89,7 @@ final class Gutter: NSRulerView {
             let mid = (lo + hi + 1) / 2
             if starts[mid] <= chars.location { lo = mid } else { hi = mid - 1 }
         }
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.current.faint]
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.of(window).faint]
         let inset = tv.textContainerOrigin.y
         let end = NSMaxRange(chars)
         var line = lo
@@ -140,7 +140,7 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         self.rows = rows
         self.icons = icons
         table.headerView = header ? NSTableHeaderView() : nil
-        let font = Theme.current.font(11)
+        let font = Theme.of(window).font(11)
         for (i, name) in columns.enumerated() {
             let c = NSTableColumn(identifier: .init("\(i)"))
             c.title = name
@@ -165,7 +165,7 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
             let c = NSTableCellView()
             c.identifier = id
             let t = NSTextField(labelWithString: "")
-            t.font = Theme.current.font(11)
+            t.font = Theme.of(window).font(11)
             t.lineBreakMode = .byTruncatingMiddle
             t.translatesAutoresizingMaskIntoConstraints = false
             c.addSubview(t)
@@ -185,7 +185,7 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         }()
         let r = rows[row]
         cell.textField?.stringValue = col < r.count ? r[col] : ""
-        cell.textField?.textColor = col == 0 ? Theme.current.text : Theme.current.dim
+        cell.textField?.textColor = col == 0 ? Theme.of(window).text : Theme.of(window).dim
         if col == 0 { cell.imageView?.image = icons.indices.contains(row) ? icons[row] : nil }
         return cell
     }
@@ -232,7 +232,7 @@ final class MediaView: NSView {
         self.url = url
         self.video = video
         let fallback = NSImage(systemSymbolName: video ? "film" : "music.note", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 64, weight: .light).applying(.init(hierarchicalColor: Theme.current.faint)))
+            .withSymbolConfiguration(.init(pointSize: 64, weight: .light).applying(.init(hierarchicalColor: Theme.of(window).faint)))
         poster.image = img ?? fallback
         poster.imageScaling = img == nil ? .scaleNone : .scaleProportionallyUpOrDown
         button.isHidden = false
@@ -381,7 +381,7 @@ final class PreviewView: NSView {
         code.textContainer?.containerSize = maximum
         codeScroll.hasHorizontalScroller = true
         codeScroll.drawsBackground = true
-        codeScroll.backgroundColor = Syntax.codeBg(Theme.current)
+        codeScroll.backgroundColor = Syntax.codeBg(Theme.of(window))
         codeScroll.wantsLayer = true
         codeScroll.layer?.cornerRadius = UI.Radius.tile
         codeScroll.layer?.cornerCurve = .continuous
@@ -452,7 +452,7 @@ final class PreviewView: NSView {
     }
 
     private func codeStyle() -> (font: String, size: CGFloat) {
-        let t = Theme.current
+        let t = Theme.of(window)
         let custom = Core.option("files.preview.font") as? String ?? ""
         let font = custom.isEmpty && t.mono ? t.fontName : custom
         let size = max(10, t.fontSize - 3)
@@ -462,7 +462,7 @@ final class PreviewView: NSView {
 
     /// Follows material, background and Reduce Transparency; called on every theme apply.
     func restyle() {
-        codeScroll.backgroundColor = Syntax.codeBg(Theme.current)
+        codeScroll.backgroundColor = Syntax.codeBg(Theme.of(window))
     }
 
     func reloadOptions() {
@@ -492,11 +492,11 @@ final class PreviewView: NSView {
         }
         var key = ""
         if let fallback {
-            key = "item:" + (JSON.string(["id", "title", "subtitle", "icon"].map { fallback.str($0) }) ?? "")
+            key = "item:" + ["id", "title", "subtitle", "icon"].map { fallback.str($0) }.joined(separator: "\u{1f}")
         } else if let s = value as? String {
             key = "s:" + s
         } else if let d = value as? [String: Any] {
-            key = JSON.string(d) ?? ""
+            key = JSON.string(d, sorted: true) ?? UUID().uuidString
         }
         if !force, key == current, !isHidden { return }
         loading?.cancel()
@@ -506,7 +506,7 @@ final class PreviewView: NSView {
         dragFile = nil
         isHidden = false
         let style = codeStyle()
-        let theme = Theme.current
+        let theme = Theme.of(window)
         let token = UUID()
         self.token = token
         fallbackIcon = nil
@@ -521,7 +521,7 @@ final class PreviewView: NSView {
         if let s = value as? String {
             let spec = Spec()
             spec.header = false
-            spec.body = .prose(NSAttributedString(string: s, attributes: [.font: Theme.current.font(13), .foregroundColor: Theme.current.text]))
+            spec.body = .prose(NSAttributedString(string: s, attributes: [.font: Theme.of(window).font(13), .foregroundColor: Theme.of(window).text]))
             return show(spec)
         }
         guard let d = value as? [String: Any] else { isHidden = true; return }
@@ -535,7 +535,7 @@ final class PreviewView: NSView {
             quick.icon = Icons.cached("file:" + path, size: 36)
             quick.subtitle = " "
             header.spec = quick
-            let highlight = Theme.current.previewHighlight, archives = Theme.current.previewArchives
+            let highlight = Theme.of(window).previewHighlight, archives = Theme.of(window).previewArchives
             let w = DispatchWorkItem { [weak self] in
                 guard let self, self.token == token else { return }
                 self.renderAfterTracking { preview in
@@ -665,7 +665,7 @@ final class PreviewView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        PreviewHeader.drawDivider(in: bounds, previewLeft: Theme.current.previewLeft)
+        PreviewHeader.drawDivider(in: bounds, previewLeft: Theme.of(window).previewLeft)
         if header.height > 0, body != "none" {
             UI.hairline(NSRect(x: UI.Space.l, y: header.frame.minY, width: bounds.width - UI.Space.l * 2, height: 0), in: self)
         }

@@ -1,15 +1,16 @@
 local N <const> = _zwei_native
+local K <const> = require "zwei.kit"
 local open_source <const> = require "zwei.builtin.develop.source"
 
 local EDITORS <const> = {
-  { "VS Code", app = "Visual Studio Code", id = "com.microsoft.VSCode", lua = true },
-  { "Zed", app = "Zed", id = "dev.zed.Zed", lua = true },
-  { "Cursor", app = "Cursor", id = "com.todesktop.230313mzl4w4u92", lua = true },
-  { "Neovim", cli = "nvim", run = "nvim .", icon = "symbol:terminal", lua = true },
-  { "TextMate", app = "TextMate", id = "com.macromates.TextMate" },
-  { "Xcode", app = "Xcode", id = "com.apple.dt.Xcode" },
-  { "Terminal", app = "Terminal", id = "com.apple.Terminal", kit = "terminal" },
-  { "iTerm", app = "iTerm", id = "com.googlecode.iterm2", kit = "iterm" },
+  { "VS Code", kit = "vscode", lua = true },
+  { "Zed", kit = "zed", lua = true },
+  { "Cursor", kit = "cursor", lua = true },
+  { "Neovim", kit = "nvim", run = "nvim .", lua = true },
+  { "TextMate", kit = "textmate" },
+  { "Xcode", kit = "xcode" },
+  { "Terminal", kit = "terminal", term = true },
+  { "iTerm", kit = "iterm", term = true },
 }
 
 local NAMES <const> = { "Finder" }
@@ -18,16 +19,8 @@ for _, t in ipairs(EDITORS) do NAMES[#NAMES + 1] = t[1] end
 local function agents() return require("zwei.builtin.agents") end
 
 local function terminal_reason()
-  local terminals = require("zwei.kit").util.TERMINALS
-  local pick = zwei.opt.agents.terminal
-  if pick ~= "auto" then
-    local _, why = zwei.has("kit:" .. pick)
-    return why
-  end
-  for _, name in ipairs(terminals) do
-    if zwei.has("kit:" .. name) then return nil end
-  end
-  return "Needs a terminal app"
+  local name, app, why = K.choose "terminal"
+  if not name then return why or (app .. " can't run commands from Zwei") end
 end
 
 local function editor(name)
@@ -35,9 +28,8 @@ local function editor(name)
 end
 
 local function editor_reason(t)
-  local req = t.kit and ("kit:" .. t.kit) or t.cli and ("cli:" .. t.cli) or ("app:" .. t.app)
-  local ok, why = zwei.has(req)
-  if not ok then return why end
+  local m = K.meta(t.kit)
+  if not m.available then return m.reason end
   if t.run then return terminal_reason() end
 end
 
@@ -61,9 +53,9 @@ local function open(name, dir, project)
       if not r.ok then zwei.toast(zwei.str.trim(r.stderr), { kind = "warn" }) end
     end
   end
-  if t.kit then return require("zwei.kit").util.term("", dir, t.kit) end
-  if t.run then return agents().term(t.run, dir) end
-  return zwei.open(dir, { with = zwei.headless and t.app or t.id })
+  if t.term then return zwei.term(nil, { dir = dir, app = t.kit }) end
+  if t.run then return zwei.term(t.run, { dir = dir }) end
+  return K.get(t.kit).open { path = dir }
 end
 
 ---Open `dir` in an editor or tool by name ("Finder", "VS Code", …) or a harness id ("claude", …).
@@ -75,7 +67,7 @@ local function editor_menu(dir, prep, project)
   local out = { { "Finder", icon = "bundle:com.apple.finder", run = go("Finder") } }
   for _, t in ipairs(EDITORS) do
     local why = editor_reason(t)
-    out[#out + 1] = { t[1], icon = t.icon or ("bundle:" .. t.id), disabled = why, run = not why and go(t[1]) or nil }
+    out[#out + 1] = { t[1], icon = K.meta(t.kit).icon, disabled = why, run = not why and go(t[1]) or nil }
   end
   out[#out + 1] = { header = "Agents" }
   local why = terminal_reason()
@@ -126,9 +118,9 @@ local function open_choices(title, dir, prep)
       else
         local name = a[1]
         local t = editor(name)
-        local keywords = { kind, t and (t.cli or t.app) or nil }
+        local keywords = { kind, t and t.kit or nil }
         if name == "Finder" then keywords = { "file manager" } end
-        if t and t.kit then keywords = { "terminal", "shell" } end
+        if t and t.term then keywords = { "terminal", "shell" } end
         out[#out + 1] = { title = name, icon = a.icon, keywords = keywords, disabled = a.disabled, run = a.run }
       end
     end
@@ -207,9 +199,9 @@ local function create()
   if not choice then return end
 
   -- The CLI reloads before returning. Get the path from Core first.
-  local request = N.json_encode { method = "pkg.new", args = { name = name } }
+  local request = zwei.json.encode { method = "pkg.new", args = { name = name } }
   local reply, err = zwei.proc.sh({ "/usr/bin/nc", "-U", zwei.paths.socket }, { stdin = request .. "\n", timeout = 8 })
-  local result = reply and N.json_decode(reply)
+  local result = reply and zwei.json.decode(reply)
   if not result or not result.ok then
     zwei.toast((result and result.error) or err or "Could not create package", { kind = "error" })
     return

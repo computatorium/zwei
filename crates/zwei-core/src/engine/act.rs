@@ -17,7 +17,7 @@ fn resolve(st: &State, client: Client, index: usize, gen: u64) -> Result<ResultR
         .ok_or_else(|| "no such result".to_string())
 }
 
-fn children(v: Option<&Table>, key: &str) -> Vec<LV> {
+fn children(st: &State, v: Option<&Table>, key: &str) -> Vec<LV> {
     match v.map(|t| t.raw_get::<LV>(key)) {
         Some(Ok(LV::Table(a))) => a.sequence_values::<LV>().flatten().collect(),
         Some(Ok(LV::Function(f))) => match f.call::<LV>(()) {
@@ -26,6 +26,10 @@ fn children(v: Option<&Table>, key: &str) -> Vec<LV> {
                     let _ = t.raw_set(key, a.clone());
                 }
                 a.sequence_values::<LV>().flatten().collect()
+            }
+            Err(e) => {
+                st.report(key, &e.to_string());
+                Vec::new()
             }
             _ => Vec::new(),
         },
@@ -95,6 +99,7 @@ fn drill(lua: &Lua, item: Option<&Table>, source: Option<&Table>) -> Option<LV> 
 
 fn actions(
     lua: &Lua,
+    st: &State,
     item: &LV,
     spec: Option<&Table>,
     payload: &Map<String, JV>,
@@ -104,8 +109,8 @@ fn actions(
     } else {
         None
     };
-    let mut out = children(t, "actions");
-    out.extend(children(spec, "actions"));
+    let mut out = children(st, t, "actions");
+    out.extend(children(st, spec, "actions"));
     let drill_index = drill(lua, t, spec).map(|action| {
         let index = out.len();
         out.push(action);
@@ -182,7 +187,12 @@ impl MenuAction {
     }
 }
 
-fn menu_actions(list: &[LV], depth: usize, drill_index: Option<usize>) -> Vec<MenuAction> {
+fn menu_actions(
+    st: &State,
+    list: &[LV],
+    depth: usize,
+    drill_index: Option<usize>,
+) -> Vec<MenuAction> {
     if depth >= 32 {
         return Vec::new();
     }
@@ -207,7 +217,7 @@ fn menu_actions(list: &[LV], depth: usize, drill_index: Option<usize>) -> Vec<Me
                     info,
                     run: function(t.raw_get::<LV>("run")),
                     keep_open: bool_field(t, "keep_open") == Some(true),
-                    children: menu_actions(&children(Some(t), "items"), depth + 1, None),
+                    children: menu_actions(st, &children(st, Some(t), "items"), depth + 1, None),
                 }
             }
             _ => MenuAction::label(json!({ "separator": true })),
@@ -250,8 +260,8 @@ fn menu(
         act.keep_open = t.is_some_and(|t| bool_field(t, "keep_open") == Some(true));
         list.push(act);
     }
-    let (actions, drill_index) = actions(lua, item, spec, payload);
-    list.extend(menu_actions(&actions, 0, drill_index));
+    let (actions, drill_index) = actions(lua, st, item, spec, payload);
+    list.extend(menu_actions(st, &actions, 0, drill_index));
     list
 }
 
@@ -385,7 +395,7 @@ pub fn detail(lua: &Lua, st: &State, client: Client, index: usize, gen: u64) -> 
     json!({ "actions": list, "preview": preview, "drag": drag })
 }
 
-fn find_key(list: &[LV], key: &str, depth: usize) -> Option<Table> {
+fn find_key(st: &State, list: &[LV], key: &str, depth: usize) -> Option<Table> {
     if depth >= 32 {
         return None;
     }
@@ -395,7 +405,7 @@ fn find_key(list: &[LV], key: &str, depth: usize) -> Option<Table> {
             return Some(t.clone());
         }
         if disabled(t).is_none() {
-            if let Some(hit) = find_key(&children(Some(t), "items"), key, depth + 1) {
+            if let Some(hit) = find_key(st, &children(st, Some(t), "items"), key, depth + 1) {
                 return Some(hit);
             }
         }
@@ -425,7 +435,10 @@ pub fn activate(
             None
         };
         return match fix {
-            Some(f) => run_action(st, &item, f, None).map(|_| json!({ "hide": false })),
+            Some(f) => match run_action(st, &item, f, None) {
+                Ok(_) => Ok(json!({ "hide": false })),
+                Err(e) => failed(client, e),
+            },
             None => Ok(json!({ "hide": false, "toast": why })),
         };
     }
@@ -440,11 +453,11 @@ pub fn activate(
         let (run, _) = drill_target(t, spec.as_ref()).ok_or("no drill action")?;
         return execute(st, client, None, &item, run, true, &query);
     }
-    let (list, _) = actions(lua, &item, spec.as_ref(), &payload(&item));
+    let (list, _) = actions(lua, st, &item, spec.as_ref(), &payload(&item));
     let main = primary(lua, st, client, &item, spec.as_ref());
     let mut keep_open = matches!(&item, LV::Table(t) if bool_field(t, "keep_open") == Some(true));
     let chosen: Option<Table> = if !key.is_empty() && key != "enter" {
-        Some(find_key(&list, &key, 0).ok_or_else(|| format!("nothing bound to {key}"))?)
+        Some(find_key(st, &list, &key, 0).ok_or_else(|| format!("nothing bound to {key}"))?)
     } else if path.is_empty() || (path == [0] && main.is_some()) {
         None
     } else {
@@ -459,7 +472,7 @@ pub fn activate(
             if let Some(why) = disabled(&cur) {
                 return Ok(json!({ "hide": false, "toast": why }));
             }
-            cur = match children(Some(&cur), "items").get(i) {
+            cur = match children(st, Some(&cur), "items").get(i) {
                 Some(LV::Table(t)) => t.clone(),
                 _ => return Err("no such action".into()),
             };
@@ -490,13 +503,26 @@ fn run_action(st: &State, item: &LV, run: Function, input: Option<&str>) -> Resu
         .map(|t| t.run.clone())
         .ok_or("not ready")?;
     let reply = match input {
-        Some(text) => tramp.call::<(bool, LV)>((run, item.clone(), text)),
-        None => tramp.call::<(bool, LV)>((run, item.clone())),
+        Some(text) => tramp.call::<(bool, LV, Option<String>)>((run, item.clone(), text)),
+        None => tramp.call::<(bool, LV, Option<String>)>((run, item.clone())),
     };
-    reply.map(|(_, ret)| ret).map_err(|e| {
-        st.report("action", &e.to_string());
-        e.to_string()
-    })
+    match reply {
+        Ok((_, _, Some(err))) => Err(err),
+        Ok((_, ret, None)) => Ok(ret),
+        Err(e) => {
+            st.report("action", &e.to_string());
+            Err(e.to_string())
+        }
+    }
+}
+
+/// In the launcher an action's error is a toast; other clients get it as the reply's error.
+fn failed(client: Client, err: String) -> Result<JV, String> {
+    if client == Client::Ui {
+        Ok(json!({ "hide": false, "toast": err }))
+    } else {
+        Err(err)
+    }
 }
 
 fn execute(
@@ -510,7 +536,10 @@ fn execute(
 ) -> Result<JV, String> {
     let before = st.view_gen.get();
     let input = result.and_then(|r| r.input.as_deref());
-    let ret = run_action(st, item, run, input)?;
+    let ret = match run_action(st, item, run, input) {
+        Ok(ret) => ret,
+        Err(e) => return failed(client, e),
+    };
     if let Some(r) = result.filter(|r| r.rooted && r.dynamic.is_none() && client == Client::Ui) {
         let tracked = st
             .sources

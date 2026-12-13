@@ -3,8 +3,10 @@ local TEXT_ICON <const> = "symbol:textformat"
 local BASE64_ICON <const> = "symbol:lock.doc"
 local TRANSFORM_ICON <const> = "symbol:wand.and.stars"
 
-local function native(op)
-  return function(s) return _zwei_native.text_transform(op, s) end
+local function count(s)
+  local lines = select(2, s:gsub("\n", "")) + 1
+  local words = select(2, s:gsub("\194\160", " "):gsub("%S+", ""))
+  return str.join(" · ", str.plural(str.len(s), "character"), str.plural(words, "word"), str.plural(lines, "line"))
 end
 
 local function decode64(s)
@@ -21,12 +23,12 @@ local function decode64(s)
 end
 
 local CASE <const> = {
-  { "Uppercase", "textformat.size.larger", native("upper") },
-  { "Lowercase", "textformat.size.smaller", native("lower") },
-  { "Title Case", "textformat", native("title") },
+  { "Uppercase", "textformat.size.larger", function(s) return str.case(s, "upper") end },
+  { "Lowercase", "textformat.size.smaller", function(s) return str.case(s, "lower") end },
+  { "Title Case", "textformat", function(s) return str.case(s, "title") end },
   { "Trim Whitespace", "scissors", str.trim },
   { "Slug", "link", str.slug },
-  { "Reverse", "arrow.left.arrow.right", native("reverse") },
+  { "Reverse", "arrow.left.arrow.right", str.reverse },
 }
 local URL <const> = {
   { "URL Encode", "percent", zwei.url.encode },
@@ -37,12 +39,9 @@ local BASE64 <const> = {
   { "Base64 Decode", "lock.open", decode64 },
 }
 local INSPECT <const> = {
-  { "Format JSON", "curlybraces", native("json") },
-  { "SHA-256", "number", function(s)
-    local ok, h = pcall(zwei.str.hash, s)
-    return ok and h or nil
-  end },
-  { "Count", "number", native("count"), show = true },
+  { "Format JSON", "curlybraces", zwei.json.format },
+  { "SHA-256", "number", str.hash },
+  { "Count", "number", count, show = true },
 }
 
 local function transform(op, input, paste)
@@ -186,11 +185,10 @@ local function copy_password(length, charset)
     zwei.toast("Could not generate a password", { kind = "error" })
     return false
   end
-  if not zwei.clip.set(value, { transient = true }) then
+  if not zwei.clip.copy(value, { concealed = true, clear = zwei.opt.text.password_clear, toast = "password" }) then
     zwei.toast("Could not copy the password", { kind = "error" })
     return false
   end
-  zwei.toast("Password copied")
   return true
 end
 
@@ -218,11 +216,6 @@ local function password_options()
   }
 end
 
-local function copy(v)
-  zwei.clip.set(v)
-  zwei.toast("Copied " .. v)
-end
-
 local function show_base64(item)
   show_operations(item, operations(BASE64))
 end
@@ -240,7 +233,7 @@ local function groups(item, input, generators)
 end
 
 local uuid_command <const> = { "Generate UUID", icon = "symbol:number", keywords = { "guid", "id" },
-                               run = function() copy(uuid()) end }
+                               run = function() zwei.clip.copy(uuid()) end }
 local password_command <const> = {
   "Generate Password", icon = PASSWORD_ICON, keywords = { "random", "secret" }, action = "Copy Password",
   run = function()
@@ -269,6 +262,7 @@ return {
   options = {
     { "password_length", 24, min = MIN_LENGTH, max = MAX_LENGTH, title = "Password Length", group = "Generators" },
     { "password_charset", CHARSET_NAMES[1], choices = CHARSET_NAMES, title = "Password Characters", group = "Generators" },
+    { "password_clear", 30, type = "int", min = 0, max = 600, step = 5, unit = "s", title = "Clear Password After", group = "Generators" },
   },
   commands = {
     { "Text", icon = TEXT_ICON, keywords = { "transform", "case", "encode", "generate" },

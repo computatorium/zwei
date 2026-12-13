@@ -792,6 +792,9 @@ final class Lexer {
     }
 
     func code(_ l: Lang, _ s: Int, _ e: Int) {
+        depth += 1
+        defer { depth -= 1 }
+        guard depth < 64 else { return }
         var i = s
         var pending: Tok? = nil
         var lineStart = true
@@ -1180,6 +1183,9 @@ final class Lexer {
     }
 
     func jsx(_ l: Lang, _ i: Int, _ e: Int) -> Int {
+        depth += 1
+        defer { depth -= 1 }
+        guard depth < 64 else { return e }
         put(i, i + 1, .punct)
         var j = i + 1
         let ns = j

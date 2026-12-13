@@ -18,12 +18,7 @@ local function sample()
   for k, list in pairs(H) do push(list, now[k]) end
 end
 
-local function rate(n)
-  n = n or 0
-  if n >= 1e6 then return string.format("%.1fM", n / 1e6) end
-  if n >= 1e3 then return string.format("%.0fK", n / 1e3) end
-  return string.format("%.0fB", n)
-end
+local function rate(n) return (zwei.str.bytes(n):gsub(" ", ""):gsub("(%a)B$", "%1")) end
 
 local function pct(v) return string.format("%d%%", math.floor((v or 0) * 100 + 0.5)) end
 
@@ -85,10 +80,8 @@ local function chart(list, color, top, label)
 end
 
 local function kill(p, force)
-  zwei.go(function()
-    local r = zwei.proc.run(force and { "kill", "-9", tostring(p.pid) } or { "kill", tostring(p.pid) })
-    if not r.ok then zwei.toast("Can't quit " .. p.name .. ". It may belong to macOS.", { kind = "error" }) end
-  end)
+  local r = zwei.proc.run(force and { "kill", "-9", tostring(p.pid) } or { "kill", tostring(p.pid) })
+  if not r.ok then zwei.fail("Can't quit " .. p.name .. ". It may belong to macOS.") end
 end
 
 local function top()
@@ -97,7 +90,7 @@ local function top()
   local out = {}
   for i = 1, math.min(8, #list) do
     local p = list[i]
-    out[i] = { p.name, detail = string.format("%.1f%% · %d MB", p.cpu, p.mem // 1048576), items = {
+    out[i] = { p.name, detail = string.format("%.1f%% · %s", p.cpu, zwei.str.bytes(p.mem)), items = {
       { "Quit", icon = "symbol:xmark.circle", run = function() kill(p) end },
       { "Force Quit", icon = "symbol:bolt.circle", run = function() kill(p, true) end },
     } }
@@ -141,7 +134,7 @@ return {
         "-",
         { "Show", items = styles },
         { "Open Activity Monitor", icon = "symbol:gauge.with.dots.needle.33percent",
-          run = function() zwei.sh { "open", "-b", "com.apple.ActivityMonitor" } end },
+          run = function() zwei.app.open("com.apple.ActivityMonitor") end },
       }
     end,
   }, battery.bar, focus.bar },

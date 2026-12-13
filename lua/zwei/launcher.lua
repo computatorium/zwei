@@ -15,9 +15,27 @@ end)
 
 function zwei.visible() return visible end
 function zwei.show(query) N.host("ui.show", { query = query, keep = N.view_depth() > 0 }) end
-function zwei.hide() N.host("ui.hide", {}) end
+---Inside a task, waits (up to 0.3 s) until the previous app is frontmost again.
+function zwei.hide()
+  local was = visible
+  N.host("ui.hide", {})
+  if not was or zwei.headless or not task.current() then return end
+  local me = zwei.app.self()
+  for _ = 1, 15 do
+    local f = N.host("app.front", {})
+    if not f or f.path ~= me then return end
+    task.wait(0.02)
+  end
+end
 function zwei.toggle() N.host("ui.toggle", {}) end
-function zwei.refresh(name) N.refresh(name) end
+---Reload a source, or everything a package shows: its commands, sources and bar items.
+function zwei.refresh(name)
+  local p = name and require("zwei.pkg").get(name)
+  if not p or p.name ~= name then return N.refresh(name) end
+  for _, ns in ipairs(p.command_sources) do N.refresh(ns .. ":commands") end
+  for _, s in ipairs(p.spec.sources or {}) do N.refresh(s.name) end
+  if package.loaded["zwei.bar"] then zwei.bar._refresh(name) end
+end
 
 function zwei.query(text)
   if text then N.host("ui.query", { text = text }) end
@@ -48,7 +66,7 @@ local function push_list(v)
   local close <const> = task.tasked(v.close)
   local id
   id = N.view_push {
-    title = v.title, placeholder = v.placeholder, text = v.text, limit = v.limit,
+    title = v.title, placeholder = v.placeholder, text = v.text, limit = v.limit, debounce = v.debounce,
     source = v.source, sources = v.sources,
     items = v.items, query = v.query, run = v.run, actions = v.actions, preview = v.preview, icon = v.icon,
     action = v.action, pick = v.pick, drill = v.drill, drill_title = v.drill_title,
@@ -71,7 +89,7 @@ end
 
 zwei._rpc["view.empty"] = function()
   local run = blanks[N.view_id()]
-  if run then task.go(run) end
+  if run then task.act(run) end
 end
 
 function zwei.pop(n)
@@ -84,7 +102,7 @@ local function prompt(push, done)
   local opened = not visible and presentation
   local id
   local function dismiss()
-    if N.view_remove(id) and opened == presentation and N.view_depth() == 0 then zwei.hide() end
+    if N.view_remove(id) and opened == presentation and N.view_depth() == 0 then N.host("ui.hide", {}) end
   end
   local function settle(remove, value)
     local complete = done
@@ -266,6 +284,16 @@ function zwei.toast(text, opts)
   N.host("ui.toast", { text = tostring(text), icon = opts.icon, kind = opts.kind, secs = opts.secs })
 end
 
+---Stop an action with a message for the user: a toast, no traceback in problems.
+function zwei.fail(msg) error(tostring(msg), 0) end
+
+function task.fail(owner, err, trace)
+  local msg, bug = task.plain(err)
+  if bug then N.report(owner, trace) end
+  local p = owner and require("zwei.pkg").get(owner)
+  zwei.toast(msg, { kind = "error", icon = p and p.spec.icon or nil })
+end
+
 function zwei.open(target, opts)
   opts = opts or {}
   if zwei.headless then
@@ -283,11 +311,8 @@ function zwei.reload() N.reload() end
 function zwei.call(method, args) return N.host("core.call", { method = method, args = args or {} }) end
 function zwei.host_op(op, args) return N.host(op, args or {}) end
 
-function zwei.edit(path, line)
-  local app = zwei.opt.launcher.editor
-  if app ~= "" then return zwei.open(N.expand(path), { with = app }) end
-  N.host("edit", { path = N.expand(path), line = line })
-end
+function zwei.edit(path, line) return require("zwei.kit").edit(path, line) end
+function zwei.term(cmd, o) return require("zwei.kit").term(cmd, o) end
 
 function zwei.largetype(text) N.host("ui.largetype", { text = tostring(text) }) end
 
@@ -304,7 +329,7 @@ zwei._rpc.show = function(a)
   end
   zwei.show(a.query)
 end
-zwei._rpc.hide = zwei.hide
+zwei._rpc.hide = function() N.host("ui.hide", {}) end
 zwei._rpc.toggle = zwei.toggle
 zwei._rpc.run = function(a)
   local ok, err = require("zwei.pkg").run(a.name, a.args)
@@ -331,3 +356,5 @@ zwei._rpc.cancel = function(a)
     t:cancel()
   end
 end
+
+if not zwei.headless then zwei.on("zwei.ready", function() return zwei.app end) end

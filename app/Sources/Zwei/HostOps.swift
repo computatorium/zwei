@@ -62,14 +62,8 @@ extension Host {
             Redraw.request(menu: a["menu"] as? String, tree: a.bool("tree"))
             return nil
         }
-        on("ui.toast") { a in
-            DispatchQueue.main.async { Toast.show(a.str("text"), icon: a.str("icon"), kind: a.str("kind"), secs: a.num("secs", 0)) }
-            return nil
-        }
-        on("ui.largetype") { a in
-            DispatchQueue.main.async { LargeType.show(a.str("text")) }
-            return nil
-        }
+        later("ui.toast") { a in Toast.show(a.str("text"), icon: a.str("icon"), kind: a.str("kind"), secs: a.num("secs", 0)) }
+        later("ui.largetype") { a in LargeType.show(a.str("text")) }
         on("text.measure") { a in
             let font = UI.textStyle(a.str("style"), size: CGFloat(a.num("size", 0)), weight: a.str("weight"), design: a.str("design")).font
             let s = NSAttributedString(string: a.str("text"), attributes: [.font: font])
@@ -77,14 +71,8 @@ extension Host {
             let r = s.boundingRect(with: CGSize(width: w > 0 ? w : 10_000, height: 10_000), options: [.usesLineFragmentOrigin, .usesFontLeading])
             return ["w": ceil(r.width), "h": ceil(r.height)]
         }
-        on("settings.open") { a in
-            DispatchQueue.main.async { Settings.shared.show(page: a["page"] as? String) }
-            return nil
-        }
-        on("flows.open") { a in
-            DispatchQueue.main.async { FlowEditor.open(a["path"] as? String) }
-            return nil
-        }
+        later("settings.open") { a in Settings.shared.show(page: a["page"] as? String) }
+        later("flows.open") { a in FlowEditor.open(a["path"] as? String) }
         later("flows.source") { a in PluginSourceEditor.open(path: a.str("path"), root: a.str("root")) }
         on("flow.trace") { a in
             FlowEditor.trace(a)
@@ -93,10 +81,6 @@ extension Host {
         on("menu.add") { a in MenuBar.shared.add(a); return nil }
         on("menu.set") { a in MenuBar.shared.set(a); return nil }
         on("menu.remove") { a in MenuBar.shared.remove(a.str("id")); return nil }
-        on("menu.open") { a in
-            DispatchQueue.main.async { MenuBar.shared.open(a.str("id")) }
-            return nil
-        }
         on("bar") { a in MenuBar.shared.op(a) }
         on("reset") { _ in
             SecretPrompt.reset()
@@ -107,16 +91,11 @@ extension Host {
             Watchers.reset()
             return nil
         }
-        on("config.changed") { a in
-            DispatchQueue.main.async { AppDelegate.shared?.configChanged(a.str("key")) }
-            return nil
-        }
+        later("config.changed") { a in AppDelegate.shared?.configChanged(a.str("key")) }
         on("core.call") { a in Core.call(a.str("method"), a.dict("args")) }
         on("app.bundle") { _ in Bundle.main.bundleIdentifier == nil ? nil : Bundle.main.bundlePath }
-        on("app.terminate") { _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-            return nil
-        }
+        later("app.terminate") { _ in NSApp.terminate(nil) }
+        on("login.unregister") { _ in (try? AppDelegate.login(false)) != nil }
         on("status") { _ in
             let shortcut = LauncherShortcut.shared.status
             let capture = Switcher.shared.capture
@@ -288,7 +267,10 @@ extension Host {
                 }
                 return nil
             }
-            reply(a, AX.selectedText(pid: front?.processIdentifier).map { ["text": $0] })
+            AX.q.async {
+                let text = AX.selectedText()
+                DispatchQueue.main.async { reply(a, text.map { ["text": $0] }) }
+            }
             return nil
         }
     }
@@ -452,6 +434,7 @@ extension Host {
         let text = a.str("text")
         var ok = pb.setString(text, forType: .string)
         if a.bool("transient") { ok = pb.setString("", forType: .init("org.nspasteboard.TransientType")) && ok }
+        if a.bool("concealed") { ok = pb.setString("", forType: .init("org.nspasteboard.ConcealedType")) && ok }
         Observers.lastChange = pb.changeCount
         return ok
     }
@@ -537,9 +520,10 @@ extension Host {
     private static func installFiles() {
         on("fs.trash") { a in
             do {
-                try FileManager.default.trashItem(at: URL(fileURLWithPath: a.str("path")), resultingItemURL: nil)
+                try FileManager.default.trashItem(at: url(a.str("path")), resultingItemURL: nil)
                 return true
             } catch {
+                Log.warn("fs.trash: \(error.localizedDescription)")
                 return false
             }
         }
@@ -551,6 +535,7 @@ extension Host {
 }
 
 enum AX {
+    static let q = DispatchQueue(label: "zwei.ax", qos: .userInitiated)
     typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
     static let getWindow: GetWindow? = {
         guard let h = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY),
@@ -729,7 +714,7 @@ enum AX {
         return true
     }
 
-    static func selectedText(pid: pid_t?) -> String? {
+    static func selectedText() -> String? {
         let sys = AXUIElementCreateSystemWide()
         guard let focused = element(attr(sys, kAXFocusedUIElementAttribute)) else { return nil }
         let s = attr(focused, kAXSelectedTextAttribute) as? String
@@ -797,7 +782,7 @@ enum AX {
 /// Menu bar items per app, walked off the main thread and reused until the app changes focus or 10 s pass.
 enum MenuCache {
     private static let queue = DispatchQueue(label: "zwei.menus", qos: .userInitiated)
-    private static var lock = os_unfair_lock()
+    private static let lock = NSLock()
     private static var entries: [pid_t: (at: Date, items: [[String: Any]])] = [:]
     private static var pending: [pid_t: DispatchSemaphore] = [:]
     private static var observers: [NSObjectProtocol] = []
@@ -808,33 +793,33 @@ enum MenuCache {
             for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
                 observers.append(nc.addObserver(forName: n, object: nil, queue: nil) { note in
                     guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                    os_unfair_lock_lock(&lock)
+                    lock.lock()
                     entries[app.processIdentifier] = nil
-                    os_unfair_lock_unlock(&lock)
+                    lock.unlock()
                     if n == NSWorkspace.didActivateApplicationNotification, app.processIdentifier != getpid() { warm(app.processIdentifier) }
                 })
             }
         }
-        os_unfair_lock_lock(&lock)
+        lock.lock()
         if let e = entries[pid], Date().timeIntervalSince(e.at) < 10 {
-            os_unfair_lock_unlock(&lock)
+            lock.unlock()
             return e.items
         }
         let stale = entries[pid]?.items
         let sem = start(pid)
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
         if let stale { return stale }
         if sem.wait(timeout: .now() + 1.5) == .success { sem.signal() }
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
+        lock.lock()
+        defer { lock.unlock() }
         return entries[pid]?.items ?? []
     }
 
     /// Walks an app's menus ahead of use when it becomes active, so the launcher rarely waits.
     private static func warm(_ pid: pid_t) {
-        os_unfair_lock_lock(&lock)
+        lock.lock()
         _ = start(pid)
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
     }
 
     /// Call with `lock` held.
@@ -844,10 +829,10 @@ enum MenuCache {
         pending[pid] = sem
         queue.async {
             let items = AX.menuItems(pid: pid)
-            os_unfair_lock_lock(&lock)
+            lock.lock()
             entries[pid] = (Date(), items)
             pending[pid] = nil
-            os_unfair_lock_unlock(&lock)
+            lock.unlock()
             sem.signal()
         }
         return sem
@@ -894,7 +879,7 @@ enum Notifier {
                                             intentIdentifiers: []))
             content.categoryIdentifier = cat
         }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        center?.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 }
 

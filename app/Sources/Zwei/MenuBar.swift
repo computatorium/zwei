@@ -18,6 +18,8 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
     private var monitor: Any?
     private var popover: NSPopover?
     private var popID = ""
+    private var pops: [ObjectIdentifier: String] = [:]
+    private var scrolls: [String: CGFloat] = [:]
     private var panel: StageView?
     private var closed: (String, CFTimeInterval) = ("", 0)
     private var stages: [StageView] = []
@@ -99,7 +101,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         if s.bool("drawn") {
             if redraw || b.image == nil { draw(id, frame: nil) }
         } else {
-            b.image = Self.symbol(s.str("icon"))
+            setIcon(b, s.str("icon"))
         }
         title(id)
     }
@@ -121,8 +123,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
     // MARK: drawing
 
     func redraw(_ id: String) { draw(id, frame: nil) }
-
-    func redrawAll() { specs.keys.forEach(redraw) }
 
     private func phase(_ s: [String: Any]) -> Int {
         Int(CACurrentMediaTime() * s.num("fps", 30)) % max(1, s.int("frames"))
@@ -208,23 +208,17 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         }
     }
 
-    private static var symbols: [String: NSImage] = [:]
-
-    static func symbol(_ spec: String) -> NSImage? {
-        guard !spec.isEmpty else { return nil }
-        if let hit = symbols[spec] { return hit }
+    /// Bare names and `symbol:` specs are template SF Symbols sized for the menu bar; others go through `Icons`.
+    private func setIcon(_ b: NSStatusBarButton, _ spec: String) {
         let bare = !spec.contains(":") && !spec.hasPrefix("/") && !spec.hasPrefix("~")
-        let name = spec.hasPrefix("symbol:") ? String(spec.dropFirst(7)) : bare ? spec : nil
-        var img: NSImage?
-        if let name {
-            img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
-            img?.isTemplate = true
-        } else {
-            img = Icons.image(spec, size: 18)
+        guard let name = spec.hasPrefix("symbol:") ? String(spec.dropFirst(7)) : bare ? spec : nil else {
+            Icons.resolve(spec, size: 18, fallback: "") { [weak b] in b?.image = $0 }
+            return
         }
-        symbols[spec] = img
-        return img
+        let img = name.isEmpty ? nil : NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+        img?.isTemplate = true
+        b.image = img
     }
 
     // MARK: clicks
@@ -293,13 +287,11 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
                 it.view = BarSlider(a) { v in Core.call("bar.slide", ["id": id, "ref": a.str("ref"), "value": v]) }
                 m.addItem(it)
             } else {
-                let (mods, key) = Keys.split(a.str("key"))
-                let it = NSMenuItem(title: a.str("name"), action: #selector(picked(_:)),
-                                    keyEquivalent: key == "enter" ? "" : Keys.equivalent(key))
-                it.keyEquivalentModifierMask = Keys.modifiers(mods)
+                let it = NSMenuItem(title: "", action: #selector(picked(_:)), keyEquivalent: "")
+                Menus.key(it, a.str("key"))
                 it.target = self
                 it.representedObject = [id, a.str("ref")]
-                update(it, a)
+                Menus.apply(it, a)
                 let kids = a.list("children")
                 if !kids.isEmpty {
                     let sub = NSMenu()
@@ -309,17 +301,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
                 m.addItem(it)
             }
         }
-    }
-
-    private func update(_ it: NSMenuItem, _ a: [String: Any]) {
-        if it.title != a.str("name") { it.title = a.str("name") }
-        it.state = a.bool("checked") ? .on : a.bool("mixed") ? .mixed : .off
-        let reason = a.str("disabled")
-        it.isEnabled = reason.isEmpty
-        let sub = a.str("detail").isEmpty ? reason : a.str("detail")
-        if it.subtitle != (sub.isEmpty ? nil : sub) { it.subtitle = sub.isEmpty ? nil : sub }
-        it.badge = a.str("badge").isEmpty ? nil : NSMenuItemBadge(string: a.str("badge"))
-        it.image = Icons.image(a.str("icon"), size: 18)
     }
 
     private func refreshMenu() {
@@ -332,7 +313,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
     private func patch(_ m: NSMenu, _ list: [[String: Any]]) {
         guard m.items.count == list.count else { return }
         for (it, a) in zip(m.items, list) where !it.isSeparatorItem && it.view == nil && a["ref"] != nil {
-            update(it, a)
+            Menus.apply(it, a)
             if let sub = it.submenu { patch(sub, a.list("children")) }
         }
     }
@@ -379,6 +360,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         st.onClose = { [weak p] in p?.performClose(nil) }
         popover = p
         popID = id
+        pops[ObjectIdentifier(p)] = id
         panel = st
         NSApp.activate()
         p.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
@@ -386,11 +368,13 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ n: Notification) {
-        let id = popID
-        items[id]?.button?.highlight(false)
-        popover = nil
-        panel = nil
-        popID = ""
+        guard let p = n.object as? NSPopover, let id = pops.removeValue(forKey: ObjectIdentifier(p)) else { return }
+        if p === popover {
+            popover = nil
+            panel = nil
+            popID = ""
+        }
+        if popID != id { items[id]?.button?.highlight(false) }
         closed = (id, CACurrentMediaTime())
         Core.call("bar.closed", ["id": id, "panel": true])
     }
@@ -425,7 +409,14 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             guard let self else { return e }
             for (id, item) in self.items where item.button?.window === e.window {
                 let dy = e.scrollingDeltaY
-                if abs(dy) > 0.5 { Core.call("bar.scroll", ["id": id, "dy": dy]) }
+                guard abs(dy) > 0.5 else { return nil }
+                if self.scrolls[id] == nil {
+                    DispatchQueue.main.async {
+                        guard let dy = self.scrolls.removeValue(forKey: id) else { return }
+                        Core.call("bar.scroll", ["id": id, "dy": dy])
+                    }
+                }
+                self.scrolls[id, default: 0] += dy
                 return nil
             }
             return e

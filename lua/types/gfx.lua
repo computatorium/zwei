@@ -104,6 +104,10 @@ function zwei.ui.row(spec) end
 function zwei.ui.card(spec) end
 function zwei.ui.glass(spec) end
 function zwei.ui.scroll(spec) end
+---A text editor with an answer column, as in the Calculator pad. `on(text)` runs on every edit.
+---@param spec {value: string, answers: zwei.CalcLine[]?, spans: zwei.Span[]?, on: fun(text: string)?, focus: boolean?, grow: boolean?}
+---@return table
+function zwei.ui.pad(spec) end
 function zwei.ui.section(spec) end
 ---@param spec string|{[1]: string, style: "title"|"headline"|"body"|"caption"|"label"|"mono"|"digits"?, size: number?, weight: string?, color: zwei.Color?, lines: integer?, align: string?}
 ---@return table
