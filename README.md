@@ -35,7 +35,7 @@ Update with `zwei update`, or run the install command again. Remove with `zwei u
 <table>
   <tr>
     <td width="50%"><img src=".github/images/launcher.png" alt="Launcher with System Information, System Settings and Safari as the top results for s" width="100%"><br><b>Launcher</b><br>Press Command-Space, type an app or command, and press Return.</td>
-    <td width="50%"><img src=".github/images/switcher.png" alt="App switcher with blurred previews of TextEdit, Activity Monitor and Finder" width="100%"><br><b>Switcher</b><br>Command-Tab between apps, with optional window previews.</td>
+    <td width="50%"><img src=".github/images/switcher.png" alt="App switcher with System Settings selected, then Finder, Preview and Notes" width="100%"><br><b>Switcher</b><br>Command-Tab between apps, with optional window previews.</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/images/folder.png" alt="Launcher listing the contents of a folder: an image, a text file and a subfolder" width="100%"><br><b>Files</b><br>Browse folders from the launcher with the arrow keys.</td>
