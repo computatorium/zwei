@@ -208,6 +208,22 @@ fn top(hits: &mut Vec<Hit>, n: usize, compare: &impl Fn(&Hit, &Hit) -> Ordering)
     hits.sort_unstable_by(compare);
 }
 
+/// Everything a rooted empty-query ranking depends on.
+#[derive(PartialEq)]
+pub struct EmptyKey {
+    pub client: usize,
+    pub limit: usize,
+    pub suggestions: usize,
+    pub browse: bool,
+    pub frecency: (u64, u64),
+    /// Per active source: uid, when its items loaded, and its dynamic revision.
+    pub sources: Vec<(u64, Option<std::time::Instant>, u64)>,
+    pub priorities: Vec<usize>,
+    pub weights: Vec<Option<f32>>,
+}
+
+pub type Cached = (EmptyKey, Vec<Hit>, usize);
+
 pub struct Scope<'a> {
     pub pattern: Option<&'a Pattern>,
     pub rooted: bool,

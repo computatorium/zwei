@@ -113,25 +113,32 @@ enum Keychain {
          kSecAttrAccount as String: a.str("account")]
     }
 
+    private static let lane = DispatchQueue(label: "zwei.keychain", qos: .userInitiated)
+
+    /// Sync, or off the main thread with a reply when called with `host_async` (a Keychain prompt then can't freeze the app).
     static func install() {
-        Host.on("kc.get") { a in
-            var q = query(a)
-            q[kSecReturnData as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            var out: CFTypeRef?
-            guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-            return String(data: d, encoding: .utf8)
+        Host.on("kc.get") { a in Host.off(a, lane) { get(a) } }
+        Host.on("kc.set") { a in Host.off(a, lane) { set(a) } }
+    }
+
+    private static func get(_ a: [String: Any]) -> Any? {
+        var q = query(a)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+
+    private static func set(_ a: [String: Any]) -> Any? {
+        let q = query(a), data = Data(a.str("value").utf8)
+        var st = SecItemUpdate(q as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if st == errSecItemNotFound {
+            var add = q
+            add[kSecValueData as String] = data
+            if let l = a["label"] as? String { add[kSecAttrLabel as String] = l }
+            st = SecItemAdd(add as CFDictionary, nil)
         }
-        Host.on("kc.set") { a in
-            let q = query(a), data = Data(a.str("value").utf8)
-            var st = SecItemUpdate(q as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-            if st == errSecItemNotFound {
-                var add = q
-                add[kSecValueData as String] = data
-                if let l = a["label"] as? String { add[kSecAttrLabel as String] = l }
-                st = SecItemAdd(add as CFDictionary, nil)
-            }
-            return st == errSecSuccess
-        }
+        return st == errSecSuccess
     }
 }

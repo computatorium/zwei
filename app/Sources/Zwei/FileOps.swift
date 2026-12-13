@@ -166,22 +166,20 @@ extension Host {
             let paths = a["paths"] as? [String] ?? []
             let list = paths.map { "POSIX file \"\($0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
             let verb = a.str("verb")
-            guard verb == "info" || verb == "delete" else { return ["error": "Unknown Finder verb: \(verb)"] }
+            func fail(_ e: String) -> Any? { reply(a, ["error": e]); return ["error": e] }
+            guard verb == "info" || verb == "delete" else { return fail("Unknown Finder verb: \(verb)") }
             let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.finder")
-            if AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, a.bool("ask")) != noErr { return ["error": "denied"] }
+            if AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, a.bool("ask")) != noErr { return fail("denied") }
             let script = verb == "info" ? "tell application \"Finder\"\nactivate\nrepeat with f in {\(list)}\nopen information window of (f as alias)\nend repeat\nend tell"
                 : "tell application \"Finder\" to delete {\(list)}"
             let lane = OSA.lane(script)
             guard verb == "info" else {
-                // Lua waits for the result; Finder gets 15 s before the launcher stops waiting.
-                var failure: String? = "Finder didn’t answer in time"
-                let done = DispatchSemaphore(value: 0)
                 lane.q.async {
-                    do { _ = try OSA.run(script, js: false, args: [], lane: lane); failure = nil } catch { failure = error.localizedDescription }
-                    done.signal()
+                    var r: Any = true
+                    do { _ = try OSA.run(script, js: false, args: [], lane: lane) } catch { r = ["error": error.localizedDescription] }
+                    DispatchQueue.main.async { reply(a, r) }
                 }
-                guard done.wait(timeout: .now() + 15) == .success else { return ["error": "Finder didn’t answer in time"] }
-                return failure.map { ["error": $0] } ?? true
+                return nil
             }
             lane.q.async {
                 do { _ = try OSA.run(script, js: false, args: [], lane: lane) } catch {
@@ -249,12 +247,6 @@ extension Host {
                 return ["path": out]
             }
             return nil
-        }
-        on("files.copyimage") { a in
-            guard let img = NSImage(contentsOf: url(a.str("path"))) else { return false }
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            return pb.writeObjects([img])
         }
         on("files.wallpaper") { a in
             let u = url(a.str("path"))

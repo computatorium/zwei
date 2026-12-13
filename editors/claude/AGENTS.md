@@ -73,7 +73,7 @@ Spec fields (`zwei.Package`):
 - `menus` is a list of `zwei.MenuSpec` for menu bar extras: `{ id, title, icon, tooltip, items=list|fn(menu), click, right_click, scroll, draw=fn(w,h,dt,menu), w }`.
 - `bar` is a `zwei.BarSpec` or a list of them: a menu bar status item `{ id, name, order, default, show, state=fn→{icon, title, tooltip, hidden}, on=events, every=secs, menu=list|fn, panel, draw=fn(w,h), click }`. Settings › Menu Bar gets a switch for each. `zwei.bar.add(spec)` adds one from code; `zwei.bar.get(id):update()` re-runs `state`.
 - `events` is a table: `{ ["app.launch"] = fn, ... }` (see `zwei.on`).
-- `apps` is a table: `{ ["bundle.id"] = adapter }`. An adapter is active only when that app is installed.
+- `intents` is a list of natural-language intents `{ "focus for {duration}", id, title, run=fn(slots, match) }` (see `zwei.nl.define`; `zwei.nl` also parses dates and durations).
 - `setup(pkg)` runs in a task after every package has loaded. `teardown(pkg)` runs before a reload or quit.
 
 An item (`zwei.Item`) has `title subtitle icon badge section keywords alias id score disabled fix action run actions preview file url text keep_open mark`. An action (`zwei.Action`) has `{ "Name", icon, key, run=fn(item), items, checked, disabled, keep_open, header }`.
@@ -112,8 +112,9 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
   - `spawn(cmd, {cwd, env, on_out, on_err, on_exit, detach}) → {pid, write, kill}`, `which(name)`, `list()`. `detach` drops the pipes and keeps the command running through reloads and after Zwei quits; `kill` can't reach it.
   - `zwei.sh` is `proc.sh`. `cmd` is a string (run by sh) or an argv list.
 - **zwei.fs**:
-  - `read(p, {max}) → data?, err`, `write(p, data, {append, atomic})`, `exists`, `stat → {size, dir, link, mtime}`, `list(p, opts) → {name, path, dir}[]`, `glob(pat)`, `stamp(dir)`
+  - `read(p, {max}) → data?, err`, `write(p, data, {append, atomic})` (atomic unless `atomic = false`), `exists`, `stat → {size, dir, link, mtime}`, `list(p, opts) → {name, path, dir}[]`, `glob(pat)`, `stamp(dir)`
   - `mkdir rm trash`, `move(a, b, {exclusive})`, `copy(a, b, {clone})`, `free(p)` (a name like `p` not yet taken), `tmp(name?)`, `watch(p, fn, {recursive}) → {stop}`, async `search(spec)`, async `choose{folder, multiple, prompt, types, at}`
+- **zwei.sql**: `open(path, {readonly, copy}) → db` with `db:query db:one db:exec db:close`, `read(path, sql, params)`
 - **zwei.path**: `join dir base stem ext split expand short home`
 - **zwei.json**: `encode(v, pretty?)`, `decode(s) → v, err`, `format(text)`
 - **zwei.http** (async):
@@ -138,7 +139,7 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **zwei.screen**: `list main at(x, y)`
 - **zwei.key**: `bind(chord, fn, opts) → {off}`, `tap(chord)`, `type(text)`, `paste(text)`, `mods()`, `display(chord) → "⌘⇧K"`
 - **zwei.mouse**: `pos move click scroll`
-- **zwei.auto** (async): `osa(script, {lang, args, timeout, check})`, `jxa(script, opts)`, `tell(app|bundle_id, body, opts)`, `shortcut(name, input)`. They return `nil, err` with a readable message (Automation denials say how to allow them); `check = true` raises. `shortcuts()` and `rows(out, keys)` are not async.
+- **zwei.auto** (async): `osa(script, {lang, args, fill, timeout, check})` (`fill` passes `{placeholder}` values as script arguments), `jxa(script, opts)`, `tell(app|bundle_id, body, opts)`, `shortcut(name, input)`. They return `nil, err` with a readable message (Automation denials say how to allow them); `check = true` raises. `shortcuts()` and `rows(out, keys)` are not async.
 - **zwei.sys**:
   - `dark(on?) battery lid idle thermal wifi(on?) bluetooth(on?) info perm(name)`
   - `lock sleep displaysleep screensaver logout restart shutdown emptytrash`

@@ -111,8 +111,21 @@ local function bookmarks()
   return working(gather(with("bookmarks"), "bookmarks", { profile = profile() }))
 end
 
+-- The last history rows. A longer query that contains the last one filters them instead of reading the
+-- databases again, while that read was complete (under the row limit) and less than 30 seconds old.
+local last = {}
+
 local function history(text)
-  local out = gather(with("history"), "history", { query = text ~= "" and text or nil, profile = profile() })
+  local low, key = text:lower(), epoch .. ":" .. tostring(profile())
+  local out
+  if last.key == key and last.complete and os.time() - last.at < 30 and low:find(last.text, 1, true) then
+    out = zwei.tbl.filter(last.rows, function(it)
+      return (it.url or ""):lower():find(low, 1, true) or (it.title or ""):lower():find(low, 1, true)
+    end)
+  else
+    out = gather(with("history"), "history", { query = text ~= "" and text or nil, profile = profile() })
+    last = { key = key, text = low, rows = out, at = os.time(), complete = text ~= "" and #out < 200 }
+  end
   table.sort(out, function(a, b) return (a.time or 0) > (b.time or 0) end)
   local seen = {}
   return zwei.tbl.filter(out, function(it)

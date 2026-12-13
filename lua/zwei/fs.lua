@@ -6,9 +6,10 @@ local M = { exists = N.fs_exists, stat = N.fs_stat, mkdir = N.fs_mkdir, rm = N.f
 ---Contents, or the first `max` bytes; nil, err when unreadable.
 function M.read(path, o) return N.fs_read(path, o and o.max) end
 
----`append` adds to the end; `atomic` replaces the file in one step, so readers never see half of it.
+---Replaces the file in one step, so readers never see half of it; `append` adds to the end, `atomic = false` writes in place.
 function M.write(path, data, o)
-  return N.fs_write(path, data, o and (o.append and "append" or o.atomic and "atomic") or nil)
+  o = o or {}
+  return N.fs_write(path, data, o.append and "append" or o.atomic ~= false and "atomic" or nil)
 end
 
 ---`exclusive` fails (nil, err, true) instead of replacing an existing `b`.

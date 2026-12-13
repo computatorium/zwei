@@ -779,6 +779,13 @@ function kit.util.term(cmd, dir, app) end
 function kit.util.sibling(path, ext, tag) end
 ---@return string[] non-empty lines
 function kit.util.lines(s) end
+---@return string `cmd` run in `dir`: `cd dir && cmd`
+function kit.util.cdline(cmd, dir) end
+---Playback actions (play, pause, toggle, next, prev, now, volume) for a scriptable player app.
+---@param extra {[1]: string, [2]: string}[]? `{field, AppleScript on track t}` that `now` also returns
+---@param o {tracks: boolean?, ms: boolean?}? `tracks = false` drops next/prev; `ms`: durations in milliseconds
+---@return table[] actions
+function kit.util.player(id, extra, o) end
 ---@type string AppleScript `mkdate(s)` handler
 kit.util.DATE = ""
 
@@ -851,6 +858,52 @@ function util.secret(key, value) return zwei.store.secret(key, value, { ns = "ki
 util.rows, util.DATE = zwei.auto.rows, zwei.auto.DATE
 function util.asdate(unix) return unix and zwei.time.stamp(unix, "applescript") or "" end
 util.sibling = zwei.fs.free
+
+---`cmd` run in `dir` (`cd dir && cmd`), for terminals that take one command line.
+function util.cdline(cmd, dir)
+  if not dir then return cmd or "" end
+  return "cd " .. zwei.str.shell(dir) .. (cmd and cmd ~= "" and (" && " .. cmd) or "")
+end
+
+local function num(s) return tonumber(((s or ""):gsub(",", "."))) end
+
+---Playback actions for a scriptable player: play, pause, toggle, next and prev (unless `o.tracks == false`), now and
+---volume. `extra` lists `{ field, AppleScript expression on track t }` that `now` returns besides title, len, pos and
+---playing; `o.ms` means durations come in milliseconds.
+function util.player(id, extra, o)
+  o = o or {}
+  local T <const> = { check = true }
+  local fields = { { "title", "name of t" } }
+  for _, f in ipairs(extra or {}) do fields[#fields + 1] = f end
+  for _, f in ipairs { { "len", "duration of t" }, { "pos", "player position" }, { "playing", "player state as string" } } do
+    fields[#fields + 1] = f
+  end
+  local names, exprs = {}, {}
+  for i, f in ipairs(fields) do names[i], exprs[i] = f[1], "(" .. f[2] .. ")" end
+  local now <const> = 'if player state is stopped then return ""\nset US to character id 31\nset t to current track\nreturn '
+    .. table.concat(exprs, " & US & ")
+  local function tell(s) return function() zwei.auto.tell(id, s, T) end end
+  local a = { { "play", "Play", run = tell "play" }, { "pause", "Pause", run = tell "pause" },
+              { "toggle", "Play/Pause", run = tell "playpause" } }
+  if o.tracks ~= false then
+    a[#a + 1] = { "next", "Next Track", run = tell "next track" }
+    a[#a + 1] = { "prev", "Previous Track", run = tell "previous track" }
+  end
+  a[#a + 1] = { "now", "Now Playing", returns = "{" .. table.concat(names, ", ") .. "} or nil", run = function()
+    if not util.running(id) then return nil end
+    local out = zwei.auto.tell(id, now, T)
+    if out == "" then return nil end
+    local f, r = zwei.str.split(out, "\31", true), {}
+    for i, n in ipairs(names) do r[n] = f[i] end
+    r.len, r.pos, r.playing = num(r.len), num(r.pos), r.playing == "playing"
+    if o.ms and r.len then r.len = r.len / 1000 end
+    return r
+  end }
+  a[#a + 1] = { "volume", "Set Volume", params = { { "level", "number", hint = "0–100" } }, run = function(p)
+    zwei.auto.tell(id, "set sound volume to " .. math.floor(math.max(0, math.min(100, p.level))), T)
+  end }
+  return a
+end
 
 function util.lines(s)
   local out = {}

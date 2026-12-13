@@ -217,6 +217,11 @@ fn handle(stream: UnixStream, spawner: Spawner) {
     }
 }
 
+/// Whether an app is listening on the control socket.
+pub fn running(paths: &Paths) -> bool {
+    UnixStream::connect(&paths.socket).is_ok()
+}
+
 /// `Ok(None)` when no app is listening. `wait` bounds how long to wait for
 /// the answer; interactive requests pass `None`.
 pub fn request(

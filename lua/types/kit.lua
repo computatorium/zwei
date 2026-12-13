@@ -277,6 +277,13 @@ function kit.util.term(cmd, dir, app) end
 function kit.util.sibling(path, ext, tag) end
 ---@return string[] non-empty lines
 function kit.util.lines(s) end
+---@return string `cmd` run in `dir`: `cd dir && cmd`
+function kit.util.cdline(cmd, dir) end
+---Playback actions (play, pause, toggle, next, prev, now, volume) for a scriptable player app.
+---@param extra {[1]: string, [2]: string}[]? `{field, AppleScript on track t}` that `now` also returns
+---@param o {tracks: boolean?, ms: boolean?}? `tracks = false` drops next/prev; `ms`: durations in milliseconds
+---@return table[] actions
+function kit.util.player(id, extra, o) end
 ---@type string AppleScript `mkdate(s)` handler
 kit.util.DATE = ""
 
@@ -2576,18 +2583,18 @@ function spotify.next() end
 function spotify.prev() end
 
 ---Now Playing
----@return any # {title, artist, album, len, pos, playing, uri} or nil
+---@return any # {title, artist, album, uri, len, pos, playing} or nil
 function spotify.now() end
-
----Play URI
----@param uri string Uri, spotify:track:… or open.spotify.com link
----@overload fun(p: {uri: string}): any
-function spotify.uri(uri) end
 
 ---Set Volume
 ---@param level number Level, 0–100
 ---@overload fun(p: {level: number}): any
 function spotify.volume(level) end
+
+---Play URI
+---@param uri string Uri, spotify:track:… or open.spotify.com link
+---@overload fun(p: {uri: string}): any
+function spotify.uri(uri) end
 
 ---Shuffle
 ---@param on boolean Shuffle

@@ -729,6 +729,15 @@ local function define(text, o)
   return r, err
 end
 
+-- Words that can make text without digits or symbols a calculation.
+local BARE <const> = { pi = true, tau = true, phi = true, e = true, many = true }
+local function plausible(text)
+  for w in text:gmatch("%a+") do
+    if BARE[w] or BARE[w:lower()] then return true end
+  end
+  return false
+end
+
 ---Evaluate text: nil, or { q, src?, conv?, mixed?, radix?, places?, trivial? } and an error table for
 ---dimension mismatches ({ dim, title, subtitle }) or missing exchange rates ({ rates }).
 ---`o.env = { vars, funcs }` adds variables, `name = expr` and `f(x) = expr`; `ans` is the last result.
@@ -738,6 +747,7 @@ function M.run(text, o)
     local r, err = define(text, o)
     if r or err then return r, err end
   end
+  if not (o.env or text:find("[%d\128-\255]") or plausible(text)) then return nil end
   local s = strip(text)
   if s == "" or #s > 300 then return nil end
   local l = s:lower()

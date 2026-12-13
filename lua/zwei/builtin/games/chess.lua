@@ -4,7 +4,7 @@ local core <const> = require "zwei.builtin.games.chesscore"
 local P <const>, N <const>, B <const>, R <const>, Q <const>, K <const> = 1, 2, 3, 4, 5, 6
 
 local Ch = game.new {
-  id = "chess", title = "Chess", icon = "symbol:crown", flip = true, panel = 132,
+  id = "chess", module = "zwei.builtin.games.chess", title = "Chess", icon = "symbol:crown", flip = true, panel = 132,
   firsts = { "white", "black", "alternate" }, first = "Play As",
   board = { cols = 8, rows = 8, cell = 54, gap = 0, pad = 14 },
   levels = { easy = { depth = 1, noise = 220 }, medium = { depth = 4, budget = 0.8 }, hard = { depth = 64, budget = 2.5 } },

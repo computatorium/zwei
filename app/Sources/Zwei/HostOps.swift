@@ -25,6 +25,16 @@ extension Host {
         Core.call("host.reply", ["id": id, "value": value ?? NSNull()])
     }
 
+    /// Runs `work` on `q` and replies on the main thread when Lua called with `host_async`; inline otherwise.
+    static func off(_ a: [String: Any], _ q: DispatchQueue = AX.q, _ work: @escaping () -> Any?) -> Any? {
+        guard a["_reply"] != nil else { return work() }
+        q.async {
+            let r = work()
+            DispatchQueue.main.async { reply(a, r) }
+        }
+        return nil
+    }
+
     static func install() {
         installUI()
         installApps()
@@ -225,12 +235,18 @@ extension Host {
         on("app.show") { a in running(a)?.unhide() ?? false }
         on("app.focus") { a in running(a)?.activate(from: NSRunningApplication.current, options: [.activateAllWindows]) ?? false }
         on("app.menu") { a in
-            guard let app = running(a) else { return [] }
-            return MenuCache.get(app.processIdentifier)
+            guard let pid = running(a)?.processIdentifier else { reply(a, []); return [] }
+            let sync = a["_reply"] == nil
+            var now: [[String: Any]]?, later = false
+            MenuCache.get(pid) { items in
+                if !sync { reply(a, items) } else if later { Launcher.shared.scheduleRefresh(view: false) } else { now = items }
+            }
+            later = true
+            return sync ? now ?? [] : nil
         }
         on("app.click") { a in
-            guard let app = running(a), let path = a["path"] as? [String] else { return false }
-            return AX.press(pid: app.processIdentifier, path: path)
+            let pid = running(a)?.processIdentifier, path = a["path"] as? [String]
+            return off(a) { pid.flatMap { pid in path.map { AX.press(pid: pid, path: $0) } } ?? false }
         }
         on("open") { a in
             let target = (a.str("target") as NSString).expandingTildeInPath
@@ -280,20 +296,23 @@ extension Host {
     // MARK: windows
 
     private static func installWindows() {
-        on("win.list") { a in AX.windows(pid: (a["pid"] as? NSNumber).map { pid_t($0.intValue) }) }
-        on("win.front") { _ in AX.frontWindow() }
-        on("win.focus") { a in AX.focus(a) }
-        on("win.close") { a in AX.withWindow(a) { w, _ in
+        on("win.list") { a in off(a) { AX.windows(pid: (a["pid"] as? NSNumber).map { pid_t($0.intValue) }) } }
+        on("win.front") { a in off(a) { AX.frontWindow() } }
+        on("win.focus") { a in off(a) { AX.focus(a) } }
+        on("win.close") { a in off(a) { AX.withWindow(a) { w, _ in
             guard let b = AX.element(AX.attr(w, kAXCloseButtonAttribute)) else { return false }
             return AXUIElementPerformAction(b, kAXPressAction as CFString) == .success
-        } }
-        on("win.minimize") { a in AX.withWindow(a) { w, _ in
+        } } }
+        on("win.minimize") { a in off(a) { AX.withWindow(a) { w, _ in
             AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, (a.bool("on", true) ? kCFBooleanTrue : kCFBooleanFalse)) == .success
-        } }
-        on("win.fullscreen") { a in AX.withWindow(a) { w, _ in
+        } } }
+        on("win.fullscreen") { a in off(a) { AX.withWindow(a) { w, _ in
             AXUIElementSetAttributeValue(w, "AXFullScreen" as CFString, (a.bool("on", true) ? kCFBooleanTrue : kCFBooleanFalse)) == .success
-        } }
-        on("win.move") { a in AX.withWindow(a) { w, _ in AX.move(w, a) } }
+        } } }
+        on("win.move") { a in
+            let screens = AX.screens()
+            return off(a) { AX.withWindow(a) { w, _ in AX.move(w, a, screens) } }
+        }
         on("screen.list") { _ in
             let main = NSScreen.screens.first?.frame.height ?? 0
             return NSScreen.screens.map { s -> [String: Any] in
@@ -532,7 +551,6 @@ extension Host {
         on("fs.kind") { a in UTType(filenameExtension: (a.str("path") as NSString).pathExtension)?.identifier ?? "public.data" }
         on("fs.watch") { a in Watchers.add(a) }
         on("fs.unwatch") { a in Watchers.remove(a.int("id")); return nil }
-        on("drag.start") { _ in false }
     }
 }
 
@@ -681,36 +699,38 @@ enum AX {
         if let v = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
     }
 
-    static func move(_ w: AXUIElement, _ a: [String: Any]) -> Bool {
-        guard let cur = frame(w) else { return false }
+    /// Visible screen frames in top-left coordinates; read on the main thread.
+    static func screens() -> [CGRect] {
         let main = NSScreen.screens.first?.frame.height ?? 0
-        func flipped(_ s: NSScreen) -> CGRect {
+        return NSScreen.screens.map { s in
             let v = s.visibleFrame
             return CGRect(x: v.minX, y: main - v.maxY, width: v.width, height: v.height)
         }
-        let screens = NSScreen.screens
-        guard !screens.isEmpty else { return false }
+    }
+
+    static func move(_ w: AXUIElement, _ a: [String: Any], _ screens: [CGRect]) -> Bool {
+        guard let cur = frame(w), !screens.isEmpty else { return false }
         let center = CGPoint(x: cur.midX, y: cur.midY)
-        let here = screens.firstIndex { flipped($0).contains(center) } ?? 0
+        let here = screens.firstIndex { $0.contains(center) } ?? 0
         var idx = here
         let gap = CGFloat(a.num("gap", 0))
         switch a.str("preset") {
         case "next", "prev":
             idx = (idx + (a.str("preset") == "next" ? 1 : screens.count - 1)) % screens.count
-            let from = flipped(screens[here]), to = flipped(screens[idx])
+            let from = screens[here], to = screens[idx]
             let rx = (cur.minX - from.minX) / from.width, ry = (cur.minY - from.minY) / from.height
             set(w, CGRect(x: to.minX + rx * to.width, y: to.minY + ry * to.height,
                           width: min(cur.width, to.width), height: min(cur.height, to.height)))
             return true
         case "center":
-            let v = flipped(screens[idx])
+            let v = screens[idx]
             set(w, CGRect(x: v.midX - cur.width / 2, y: v.midY - cur.height / 2, width: cur.width, height: cur.height))
             return true
         default: break
         }
         guard let f = a["frame"] as? [NSNumber], f.count == 4 else { return false }
         let n = f.map { CGFloat($0.doubleValue) }
-        let v = flipped(screens[idx])
+        let v = screens[idx]
         let target = a.bool("unit")
             ? CGRect(x: v.minX + v.width * n[0], y: v.minY + v.height * n[1], width: v.width * n[2], height: v.height * n[3]).insetBy(dx: gap / 2, dy: gap / 2)
             : CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
@@ -783,63 +803,42 @@ enum AX {
     }
 }
 
-/// Menu bar items per app, walked off the main thread and reused until the app changes focus or 10 s pass.
+/// Menu bar items per app, walked off the main thread and reused until the app changes focus or 10 s pass. Main thread only.
 enum MenuCache {
+    typealias Done = ([[String: Any]]) -> Void
     private static let queue = DispatchQueue(label: "zwei.menus", qos: .userInitiated)
-    private static let lock = NSLock()
     private static var entries: [pid_t: (at: Date, items: [[String: Any]])] = [:]
-    private static var pending: [pid_t: DispatchSemaphore] = [:]
+    private static var waiters: [pid_t: [Done]] = [:]
     private static var observers: [NSObjectProtocol] = []
 
-    static func get(_ pid: pid_t) -> [[String: Any]] {
+    /// Calls `done` at once with cached (or stale while refreshing) items, else once the walk ends.
+    static func get(_ pid: pid_t, _ done: @escaping Done) {
         if observers.isEmpty {
             let nc = NSWorkspace.shared.notificationCenter
             for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-                observers.append(nc.addObserver(forName: n, object: nil, queue: nil) { note in
+                observers.append(nc.addObserver(forName: n, object: nil, queue: .main) { note in
                     guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                    lock.lock()
                     entries[app.processIdentifier] = nil
-                    lock.unlock()
-                    if n == NSWorkspace.didActivateApplicationNotification, app.processIdentifier != getpid() { warm(app.processIdentifier) }
+                    if n == NSWorkspace.didActivateApplicationNotification, app.processIdentifier != getpid() { start(app.processIdentifier) }
                 })
             }
         }
-        lock.lock()
-        if let e = entries[pid], Date().timeIntervalSince(e.at) < 10 {
-            lock.unlock()
-            return e.items
-        }
-        let stale = entries[pid]?.items
-        let sem = start(pid)
-        lock.unlock()
-        if let stale { return stale }
-        if sem.wait(timeout: .now() + 1.5) == .success { sem.signal() }
-        lock.lock()
-        defer { lock.unlock() }
-        return entries[pid]?.items ?? []
+        guard let e = entries[pid] else { return start(pid, done) }
+        if Date().timeIntervalSince(e.at) >= 10 { start(pid) }
+        done(e.items)
     }
 
-    /// Walks an app's menus ahead of use when it becomes active, so the launcher rarely waits.
-    private static func warm(_ pid: pid_t) {
-        lock.lock()
-        _ = start(pid)
-        lock.unlock()
-    }
-
-    /// Call with `lock` held.
-    private static func start(_ pid: pid_t) -> DispatchSemaphore {
-        if let s = pending[pid] { return s }
-        let sem = DispatchSemaphore(value: 0)
-        pending[pid] = sem
+    private static func start(_ pid: pid_t, _ done: Done? = nil) {
+        let busy = waiters[pid] != nil
+        waiters[pid, default: []] += done.map { [$0] } ?? []
+        guard !busy else { return }
         queue.async {
             let items = AX.menuItems(pid: pid)
-            lock.lock()
-            entries[pid] = (Date(), items)
-            pending[pid] = nil
-            lock.unlock()
-            sem.signal()
+            DispatchQueue.main.async {
+                entries[pid] = (Date(), items)
+                waiters.removeValue(forKey: pid)?.forEach { $0(items) }
+            }
         }
-        return sem
     }
 }
 

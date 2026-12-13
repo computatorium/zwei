@@ -21,6 +21,9 @@ pub struct Frecency {
     now: u64,
     #[serde(skip)]
     dirty: bool,
+    /// Bumped whenever a score can change other than by time passing.
+    #[serde(skip)]
+    pub gen: u64,
 }
 
 fn now() -> u64 {
@@ -55,6 +58,11 @@ impl Frecency {
         f
     }
 
+    /// Current time in minutes, for caches of scores.
+    pub fn minute(&self) -> u64 {
+        self.now / 60
+    }
+
     pub fn tick(&mut self) {
         self.now = now();
     }
@@ -73,6 +81,7 @@ impl Frecency {
                 .or_default();
             *count = count.saturating_add(1);
         }
+        self.gen += 1;
         if self.learned.len() > 4000 {
             self.learned
                 .retain(|_, m| m.values().copied().map(u64::from).sum::<u64>() > 1);
@@ -91,6 +100,7 @@ impl Frecency {
         self.items.clear();
         self.learned.clear();
         self.dirty = false;
+        self.gen += 1;
         Ok(())
     }
 

@@ -5,6 +5,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+use zwei_core::ipc::running;
 use zwei_core::paths::Paths;
 
 pub const BUNDLE_ID: &str = "net.computatorium.zwei";
@@ -513,10 +514,6 @@ fn link_cli(app: &Path, local_only: bool) -> PathBuf {
         }
     }
     cli.unwrap_or(helper)
-}
-
-fn running(paths: &Paths) -> bool {
-    std::os::unix::net::UnixStream::connect(&paths.socket).is_ok()
 }
 
 pub fn quit(paths: &Paths) -> Result<(), String> {

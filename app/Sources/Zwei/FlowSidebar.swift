@@ -153,7 +153,7 @@ struct FlowSidebar: View {
         .scrollContentBackground(.hidden)
         .overlay {
             if list.rows.isEmpty {
-                VStack(spacing: 4) {
+                VStack(spacing: UI.Space.xs) {
                     Text("No Workflows").font(.headline).foregroundStyle(.secondary)
                     Text("Workflows you create appear here.").font(.caption).foregroundStyle(.tertiary)
                 }
@@ -174,7 +174,7 @@ struct FlowSidebar: View {
                     .accessibilityLabel("View Options")
             }
             .padding(.horizontal, 10)
-            .padding(.bottom, 8)
+            .padding(.bottom, UI.Space.s)
         }
         .contextMenu(forSelectionType: String.self) { ids in
             if let p = ids.first { menu(p) } else { blank }
@@ -238,7 +238,7 @@ struct FlowRowView: View {
     @ObservedObject var list: FlowList
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: UI.Space.s) {
             ArtworkIcon(spec: row.icon, size: 24, fallback: "point.3.connected.trianglepath.dotted")
                 .foregroundStyle(row.off || row.broken ? .secondary : .primary)
                 .accessibilityHidden(true)
@@ -260,7 +260,7 @@ struct FlowRowView: View {
                 .help(row.off ? "Enable" : "Disable")
                 .accessibilityLabel("\(row.name) enabled")
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, UI.Space.xxs)
         .help(row.broken ? "This workflow couldn’t load. Open it to see the problem." : row.badge)
     }
 }
@@ -310,14 +310,14 @@ struct TemplateGallery: View {
                 Text("Choose a Template").font(.title2.weight(.semibold))
                 Text("Start from a ready-made workflow and make it your own.").foregroundStyle(.secondary)
             }
-            .padding(.top, 24)
-            .padding(.bottom, 16)
+            .padding(.top, UI.Space.xl)
+            .padding(.bottom, UI.Space.l)
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 196), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 196), spacing: UI.Space.m)], spacing: UI.Space.m) {
                     ForEach(items) { t in card(t) }
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 24)
+                .padding(.horizontal, UI.Space.xl)
+                .padding(.bottom, UI.Space.xl)
             }
             Divider()
             HStack {
@@ -326,7 +326,7 @@ struct TemplateGallery: View {
                 Button("Cancel", role: .cancel) { done(nil) }.keyboardShortcut(.cancelAction)
                 Button("Create") { done(sel) }.keyboardShortcut(.defaultAction).disabled(sel == nil)
             }
-            .padding(16)
+            .padding(UI.Space.l)
         }
         .frame(width: 680, height: 540)
         .onAppear { sel = items.first?.id }
@@ -334,17 +334,17 @@ struct TemplateGallery: View {
 
     private func card(_ t: Template) -> some View {
         let on = sel == t.id
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: UI.Space.s) {
             ArtworkIcon(spec: t.icon, size: 40, fallback: "point.3.connected.trianglepath.dotted")
                 .accessibilityHidden(true)
             Text(t.name).font(.headline).lineLimit(1)
             Text(t.summary).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.quaternary.opacity(on ? 0.9 : 0.5)))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(on ? Color.accentColor : .clear, lineWidth: 2))
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(UI.Space.l)
+        .background(RoundedRectangle(cornerRadius: UI.Radius.card, style: .continuous).fill(.quaternary.opacity(on ? 0.9 : 0.5)))
+        .overlay(RoundedRectangle(cornerRadius: UI.Radius.card, style: .continuous).strokeBorder(on ? Color.accentColor : .clear, lineWidth: 2))
+        .contentShape(RoundedRectangle(cornerRadius: UI.Radius.card, style: .continuous))
         .onTapGesture(count: 2) { done(t.id) }
         .onTapGesture { sel = t.id }
         .accessibilityElement(children: .combine)
@@ -382,7 +382,7 @@ struct StagePlaceholder: View {
                 Button("New Workflow") { model.new() }.buttonStyle(.glass)
             }
         case .blank:
-            VStack(spacing: 8) {
+            VStack(spacing: UI.Space.s) {
                 Image(systemName: "plus.square.dashed").font(.system(size: 40, weight: .light)).foregroundStyle(.tertiary)
                 Text("Empty Workflow").font(.title3.weight(.semibold)).foregroundStyle(.secondary)
                 Text("Drag a block here or press Space to add one").foregroundStyle(.tertiary)
@@ -419,7 +419,7 @@ final class MiniMap: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        glass.cornerRadius = 14
+        glass.cornerRadius = UI.Radius.block
         glass.contentView = plot
         plot.map = self
         addSubview(glass)

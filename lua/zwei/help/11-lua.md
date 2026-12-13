@@ -1,19 +1,59 @@
 ---
 icon: chevron.left.forwardslash.chevron.right
-summary: Create packages, status items, previews and workflows in Lua.
+summary: Write init.lua, make a package, and find the API reference.
 ---
 # Lua Guide
 
-Zwei loads `~/.config/zwei/init.lua` at startup. Keep personal settings and short scripts there. Use a package for commands, workflow blocks or other features you want to share. Run `zwei editor install <editor>` to set up your editor and `zwei pkg new sample` for a package scaffold.
+Zwei is configured and extended in Lua 5.4. Commands, sources, settings, menu bar items and workflows are all Lua tables and functions.
 
-## Status items
+## init.lua
 
-Call `zwei.bar.add` from your configuration, or declare a `bar` field in a package. Supply a title or icon and a menu. Keep the returned handle to update or remove an item. See [Menu Bar](menubar.md) and the [Lua API Reference](api.md#zwei-bar).
+Zwei runs `~/.config/zwei/init.lua` at startup and on every reload. It may `require` other files in the same folder. Use it for personal settings and small commands:
 
-## Previews
+```lua
+zwei.opt.appearance.theme = "glass"
 
-Register a preview from a package, or let a source return a preview with each item. Use a text preview for short content or a file preview for the built-in viewer. See [Search and Files](search.md) and the [Lua API Reference](api.md).
+zwei.command { "Say Hello", icon = "symbol:hand.wave", run = function()
+  zwei.toast("Hello")
+end }
+```
 
-## Workflows in Lua
+Run **Edit Config** (alias `ec`) to open it. After saving, run `zwei reload`: it prints script errors and exits 1 when there are any. Errors also show under [Problems](problems.md).
 
-Start with `require "zwei.flow"` and `flow.new`. Create blocks on the flow, connect them with `f:wire(...)` and return the flow. Register a custom block with `flow.kind`. Use `zwei flow check <file>` to validate a workflow, and explore the [Block Reference](blocks.md) for available kinds.
+## The settings block
+
+Settings and `zwei config set` write to a fenced `zwei:settings` block in `init.lua`. Don't edit that block by hand. Code outside it wins over the block: a literal assignment such as `zwei.opt.x.y = 5` is edited in place by Settings, while a computed value links back to its line. See [Settings and init.lua](settings.md).
+
+## Write a package
+
+A package is a folder whose `init.lua` returns a table: its name, commands, sources, options, hotkeys, menu bar items and event handlers.
+
+1. Run `zwei pkg new weather`, or **New Package…** in the launcher. It writes `~/.local/share/zwei/plugins/weather/init.lua` and a `.luarc.json` for your editor.
+2. Edit the file, then run `zwei reload`.
+3. Try it with `zwei query <text>`, `zwei run "<title>"` and `zwei eval '<lua>'`.
+
+```lua
+---@type zwei.Package
+return {
+  name = "weather", title = "Weather", icon = "symbol:cloud.sun",
+  options = { { "city", "Berlin", title = "City" } },
+  commands = {
+    { "Weather: Show", run = function() zwei.toast(zwei.opt.weather.city) end },
+  },
+}
+```
+
+Keep code that waits (shell commands, HTTP, AppleScript) inside actions, sources and tasks; they already run as tasks. Use `needs` to gate a package or command on an app, CLI or permission instead of checking at run time. To work on a folder elsewhere, link it with `zwei pkg add ./folder`. **Browse Package Examples** and **View Builtin Source** show working packages. See [Packages](packages.md) and [Develop](develop.md).
+
+## Status items, previews and workflows
+
+- Status items: `zwei.bar.add{…}` or a package's `bar` field. See [Menu Bar](menubar.md).
+- Previews: `zwei.preview.register{ext, run}`, or a `preview` on each item.
+- Workflows: files in `~/.config/zwei/flows/` built with `require "zwei.flow"`. Add your own block kinds with `flow.kind`. See [Workflows](workflows.md) and the [Block Reference](blocks.md).
+
+## Where the API is
+
+- [Lua API Reference](api.md): every `zwei.*` function, generated from the bundled type annotations.
+- [Kit Reference](kits.md): typed actions for apps and command-line tools.
+- `~/.local/share/zwei/types/` holds the same annotations for your editor; `zwei editor install <editor>` sets the editor up.
+- `~/.config/zwei/AGENTS.md` is a short guide for coding agents. **Agents** can open one in your config folder; see [Agents](agents.md).

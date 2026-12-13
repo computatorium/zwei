@@ -3,8 +3,9 @@ use serde_json::{json, Value as JV};
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use zwei_core::{ipc, packages, paths::Paths, runtime, Client, Core};
+use zwei_core::{ipc, packages, paths::Paths, runtime};
 
+mod engine;
 mod install;
 mod mcp;
 
@@ -235,39 +236,24 @@ enum EditorCmd {
 }
 
 struct Ctx {
-    paths: Paths,
+    e: engine::Engine,
     json: bool,
-    core: Option<std::rc::Rc<Core>>,
+}
+
+impl std::ops::Deref for Ctx {
+    type Target = engine::Engine;
+    fn deref(&self) -> &engine::Engine {
+        &self.e
+    }
+}
+
+impl std::ops::DerefMut for Ctx {
+    fn deref_mut(&mut self) -> &mut engine::Engine {
+        &mut self.e
+    }
 }
 
 impl Ctx {
-    fn running(&self) -> bool {
-        std::os::unix::net::UnixStream::connect(&self.paths.socket).is_ok()
-    }
-
-    fn headless(&mut self) -> std::rc::Rc<Core> {
-        if self.core.is_none() {
-            let core = Core::new(None);
-            core.st.quiet.set(true);
-            core.boot();
-            self.core = Some(core);
-        }
-        self.core.clone().unwrap()
-    }
-
-    fn request(&self, method: &str, args: JV) -> Result<Option<JV>, String> {
-        ipc::request(&self.paths, method, args, Some(Duration::from_secs(10)))
-    }
-
-    fn rpc(&mut self, method: &str, args: JV) -> Result<JV, String> {
-        if let Some(v) = self.request(method, args.clone())? {
-            return Ok(v);
-        }
-        let core = self.headless();
-        core.call(Client::Remote, method, args)
-            .map(|o| o.into_json())
-    }
-
     fn query(&mut self, args: JV) -> Result<JV, String> {
         if let Some(v) = self.request("query", args.clone())? {
             return Ok(v);
@@ -1345,7 +1331,7 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                 return Ok(());
             }
             eprintln!("Updating Zwei {current} → {}…", rel.version);
-            let was = std::os::unix::net::UnixStream::connect(&ctx.paths.socket).is_ok();
+            let was = ctx.running();
             let out = install::update(&ctx.paths, &rel, was, report)?;
             if ctx.json {
                 ctx.print(&out)
@@ -1442,14 +1428,11 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
 fn main() {
     let cli = Cli::parse();
     let mut ctx = Ctx {
-        paths: Paths::discover(),
+        e: engine::Engine::new(Paths::discover(), Duration::from_secs(10)),
         json: cli.json,
-        core: None,
     };
     let res = run(&mut ctx, cli.cmd);
-    if let Some(core) = ctx.core.take() {
-        core.shutdown();
-    }
+    ctx.close();
     if let Err(e) = res {
         if !e.is_empty() {
             let _ = writeln!(std::io::stderr(), "zwei: {e}");

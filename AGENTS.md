@@ -21,6 +21,7 @@ Zwei is a keyboard launcher for macOS 26. A Rust engine embeds Lua 5.4. A Swift 
 | `crates/zwei-core/examples/bench.rs` | Query latency benchmark |
 | `crates/zwei-core/build.rs` | Embeds `lua/**` (`FILES`) and `editors/**` (`EDITORS`) into the binary |
 | `crates/zwei-cli/src/main.rs` | The `zwei` CLI. It talks to the app over IPC, or boots a headless `Core` |
+| `crates/zwei-cli/src/engine.rs` | IPC to the running app, else a headless `Core` (shared by the CLI and MCP) |
 | `crates/zwei-cli/src/install.rs` | Installing, updating and uninstalling the app |
 | `crates/zwei-cli/src/mcp.rs` | `zwei mcp` (stdio MCP server) and MCP registration for `zwei editor install` |
 | `crates/zwei-cli/tests/` | `cold_open`: `zwei show` with no app running opens the bundle the CLI lives in |

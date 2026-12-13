@@ -41,13 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleURL(_:reply:)),
                                                      forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.3)
-        if Bundle.main.bundleIdentifier == "net.computatorium.zwei",
-           let previous = UserDefaults.standard.persistentDomain(forName: "dev.zwei.app") {
-            let preferences = previous.filter { key, _ in
-                key.hasPrefix("zwei.") || ((key.hasPrefix("NSWindow") || key.hasPrefix("NSSplitView") || key.hasPrefix("NSStatusItem")) && key.contains("zwei."))
-            }
-            UserDefaults.standard.register(defaults: preferences)
-        }
         Trace.span("installMenu") { installMenu() }
         Trace.span("configChanged") { configChanged("") }
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
@@ -253,8 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        Core.call("event", ["name": "zwei.quit"])
-        Core.call("gc")
+        zwei_shutdown()
     }
 }
 

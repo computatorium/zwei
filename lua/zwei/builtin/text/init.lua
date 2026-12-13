@@ -32,7 +32,7 @@ local CASE <const> = {
 }
 local URL <const> = {
   { "URL Encode", "percent", zwei.url.encode },
-  { "URL Decode", "percent", zwei.url.decode },
+  { "URL Decode", "percent", zwei.url.unescape },
 }
 local BASE64 <const> = {
   { "Base64 Encode", "lock", str.b64 },

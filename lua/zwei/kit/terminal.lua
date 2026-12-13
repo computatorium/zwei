@@ -24,18 +24,13 @@ on run argv
   end tell
 end run]]
 
-local function line(cmd, dir)
-  if not dir then return cmd or "" end
-  return "cd " .. zwei.str.shell(dir) .. (cmd and cmd ~= "" and (" && " .. cmd) or "")
-end
-
 return {
   name = "terminal", title = "Terminal", app = ID, summary = "New windows, run commands, switch windows",
   actions = {
     { "open", "New Window Here", params = { { "dir", "file", "Folder", dir = true, default = "~" } },
       run = function(p) u.open(ID, p.dir) end },
     { "run", "Run Command", params = { { "cmd", "string", "Command" }, { "dir", "file", "Folder", dir = true, opt = true } },
-      run = function(p) u.osa(RUN, line(p.cmd, p.dir)) end },
+      run = function(p) u.osa(RUN, u.cdline(p.cmd, p.dir)) end },
     { "focus", "Switch to Window", params = { { "id", "number", "Window ID" } }, run = function(p) u.osa(FOCUS, p.id) end },
   },
   sources = {

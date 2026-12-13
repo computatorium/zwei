@@ -13,6 +13,17 @@ function M.bundled(id, rel, cli)
   return path and zwei.fs.exists(path) and path or nil
 end
 
+---Open and open-at-line functions for an editor whose CLI takes `path:line`, falling back to `open -b`; also the CLI finder.
+function M.cli(id, rel, name)
+  local function bin() return M.bundled(id, rel, name) end
+  local function open(path, line)
+    local c = bin()
+    if c then return u.sh { c, line and (path .. ":" .. line) or path } end
+    u.open(id, path)
+  end
+  return open, open, bin
+end
+
 function M.item(open)
   return function(r)
     return {
@@ -54,11 +65,7 @@ end
 
 -- VS Code and forks: Code, Cursor, Windsurf, …
 function M.vscode(o)
-  local function cli() return M.bundled(o.id, "Contents/Resources/app/bin/" .. o.cli, o.cli) end
-  local function open(path)
-    local c = cli()
-    if c then u.sh { c, path } else u.open(o.id, path) end
-  end
+  local open, _, cli = M.cli(o.id, "Contents/Resources/app/bin/" .. o.cli, o.cli)
   local function file(path, line)
     local enc = path:gsub("[^%w/%._~-]", function(c) return string.format("%%%02X", c:byte()) end)
     zwei.open(o.scheme .. "://file" .. enc .. ":" .. line)

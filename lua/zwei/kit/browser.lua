@@ -9,25 +9,15 @@ local apps, loaded = {}, false
 
 local function home(p) return zwei.path.expand("~/Library/Application Support/" .. p) end
 
-function M.sql(db, sql)
-  if not zwei.fs.exists(db) then return {} end
-  local tmp = zwei.fs.tmp()
-  local ok, rows = pcall(function()
-    local copied, err = zwei.fs.copy(db, tmp)
-    if copied and zwei.fs.exists(db .. "-wal") then copied, err = zwei.fs.copy(db .. "-wal", tmp .. "-wal") end
-    if not copied then error("Can't read " .. zwei.path.base(db) .. ": " .. tostring(err), 0) end
-    return u.json({ "sqlite3", "-readonly", "-json", tmp, sql }, { timeout = 10 })
-  end)
-  zwei.fs.rm(tmp)
-  zwei.fs.rm(tmp .. "-wal")
-  if not ok then error(rows, 0) end
-  return rows or {}
+---Rows from a snapshot of another app's database; `{}` when it doesn't exist. Raises on a bad query.
+function M.sql(db, sql, params)
+  local rows, err = zwei.sql.read(db, sql, params)
+  if not rows then error("Can't read " .. zwei.path.base(db) .. ": " .. tostring(err), 0) end
+  return rows
 end
 
-function M.like(q)
-  q = (q or ""):gsub("'", "''"):gsub("[\\%%_]", "\\%0")
-  return "'%" .. q .. "%' ESCAPE '\\'"
-end
+---A LIKE pattern (with `ESCAPE '\'`) matching text that contains `q`, for a bound parameter.
+function M.contains(q) return q and "%" .. q:gsub("[\\%%_]", "\\%0") .. "%" end
 
 function M.page(row)
   local title = (row.title and row.title ~= "") and row.title or row.url
@@ -301,10 +291,10 @@ function M.chromium(o)
   s[#s + 1] = { "history", "History", params = { { "query", "string", opt = true }, PROFILE },
     returns = "{title, url, time}", ttl = 30,
     run = function(p)
-      local where = p.query and ("WHERE url LIKE " .. M.like(p.query) .. " OR title LIKE " .. M.like(p.query)) or ""
+      local where = p.query and [[WHERE url LIKE ?1 ESCAPE '\' OR title LIKE ?1 ESCAPE '\']] or ""
       return M.sql(folder(root(), p.profile) .. "/History",
         "SELECT title, url, last_visit_time / 1000000 - 11644473600 AS time FROM urls " .. where ..
-        " ORDER BY last_visit_time DESC LIMIT 200")
+        " ORDER BY last_visit_time DESC LIMIT 200", { M.contains(p.query) })
     end,
     item = visit(ids, "symbol:clock") }
   s[#s + 1] = { "bookmarks", "Bookmarks", params = { PROFILE }, returns = "{title, url, folder}", ttl = 60,
@@ -345,7 +335,7 @@ function M.gecko(o)
     return best
   end
 
-  local function query(sql) local db = places() return db and M.sql(db, sql) or {} end
+  local function query(sql, params) local db = places() return db and M.sql(db, sql, params) or {} end
 
   return {
     name = o.name, title = o.title, app = ids, url = o.url,
@@ -358,9 +348,9 @@ function M.gecko(o)
     sources = {
       { "history", "History", params = { { "query", "string", opt = true } }, returns = "{title, url, time}", ttl = 30,
         run = function(p)
-          local where = p.query and ("AND (url LIKE " .. M.like(p.query) .. " OR title LIKE " .. M.like(p.query) .. ")") or ""
+          local where = p.query and [[AND (url LIKE ?1 ESCAPE '\' OR title LIKE ?1 ESCAPE '\')]] or ""
           return query("SELECT title, url, last_visit_date / 1000000 AS time FROM moz_places WHERE last_visit_date " ..
-                       "IS NOT NULL " .. where .. " ORDER BY last_visit_date DESC LIMIT 200")
+                       "IS NOT NULL " .. where .. " ORDER BY last_visit_date DESC LIMIT 200", { M.contains(p.query) })
         end,
         item = visit(ids, "symbol:clock") },
       { "bookmarks", "Bookmarks", returns = "{title, url}", ttl = 60,

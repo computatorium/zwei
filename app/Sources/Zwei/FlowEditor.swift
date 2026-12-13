@@ -1139,6 +1139,13 @@ final class FlowCanvas: DrawnView {
     private var wirePreview: (index: Int, original: FWire, wire: FWire)?
     private var menuKinds: [[Int]: Entry] = [:]
     private var menuPick: ((Entry) -> Void)?
+    /// Hit-test geometry in view space as last drawn: ports front to back, wire paths, and their stroked outlines once tested.
+    private struct Geo {
+        var ports: [(CGPoint, Hover)] = []
+        var wires: [(Int, CGPath)] = []
+        var strokes: [Int: CGPath] = [:]
+    }
+    private var geo: Geo?
 
     enum Drag {
         /// Dragged node, start in world space, origins of every node that moves, moved yet.
@@ -1229,6 +1236,7 @@ final class FlowCanvas: DrawnView {
     }
 
     private func place() {
+        geo = nil
         for n in graph.nodes {
             guard let v = nodes[n.id] else { continue }
             let o = toView(n.pos)
@@ -1354,21 +1362,31 @@ final class FlowCanvas: DrawnView {
         return p
     }
 
-    private func hit(_ p: CGPoint) -> Hover {
+    private func geometry() -> Geo {
+        if let geo { return geo }
         let g = graph
-        let r: CGFloat = 12
+        var out = Geo()
         for n in g.nodes.reversed() {
             let kind = editor?.kinds[n.kind]
             for port in editor?.ports(n) ?? ["out"] {
-                if let q = outPort(n.id, port).map(toView), hypot(q.x - p.x, q.y - p.y) < r { return .out(n.id, port) }
+                if let q = outPort(n.id, port) { out.ports.append((toView(q), .out(n.id, port))) }
             }
-            if kind?.trigger != true, kind?.passive != true, let q = inPort(n.id).map(toView), hypot(q.x - p.x, q.y - p.y) < r { return .input(n.id) }
+            if kind?.trigger != true, kind?.passive != true, let q = inPort(n.id) { out.ports.append((toView(q), .input(n.id))) }
         }
+        out.wires = g.wires.indices.compactMap { i in wirePath(i).map { (i, $0) } }
+        geo = out
+        return out
+    }
+
+    private func hit(_ p: CGPoint) -> Hover {
+        let g = geometry()
+        if let h = g.ports.first(where: { hypot($0.0.x - p.x, $0.0.y - p.y) < 12 })?.1 { return h }
         let w = toWorld(p)
-        if let n = g.nodes.last(where: { NSRect(origin: $0.pos, size: Self.size).contains(w) }) { return .node(n.id) }
-        for i in g.wires.indices.reversed() {
-            if let path = wirePath(i), path.boundingBoxOfPath.insetBy(dx: -10, dy: -10).contains(p),
-               path.copy(strokingWithWidth: 14, lineCap: .round, lineJoin: .round, miterLimit: 1).contains(p) { return .wire(i) }
+        if let n = graph.nodes.last(where: { NSRect(origin: $0.pos, size: Self.size).contains(w) }) { return .node(n.id) }
+        for (i, path) in g.wires.reversed() where path.boundingBoxOfPath.insetBy(dx: -10, dy: -10).contains(p) {
+            let stroke = g.strokes[i] ?? path.copy(strokingWithWidth: 14, lineCap: .round, lineJoin: .round, miterLimit: 1)
+            geo?.strokes[i] = stroke
+            if stroke.contains(p) { return .wire(i) }
         }
         return .none
     }
@@ -1394,8 +1412,8 @@ final class FlowCanvas: DrawnView {
         ctx.restoreGState()
         let accent = NSColor.controlAccentColor
         let g = graph
-        for i in g.wires.indices {
-            guard let path = wirePath(i) else { continue }
+        geo = nil
+        for (i, path) in geometry().wires {
             let sel = selected == .wire(i), hov = hover == .wire(i)
             let alt = g.wires[i].port == "no" || g.wires[i].port == "err"
             ctx.addPath(path)
@@ -2225,7 +2243,7 @@ final class NodeBody: DrawnView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
+        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: UI.Radius.block, yRadius: UI.Radius.block)
         NSColor.controlBackgroundColor.setFill()
         card.fill()
         (hovered && !selected ? NSColor.tertiaryLabelColor : NSColor.separatorColor).setStroke()
@@ -2234,7 +2252,7 @@ final class NodeBody: DrawnView {
         if selected || !state.isEmpty {
             let c: NSColor = state == "error" ? .systemRed : state == "run" ? .systemYellow : .controlAccentColor
             c.setStroke()
-            let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.25, dy: 1.25), xRadius: 13.5, yRadius: 13.5)
+            let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.25, dy: 1.25), xRadius: UI.Radius.block - 0.5, yRadius: UI.Radius.block - 0.5)
             p.lineWidth = 2.5
             p.stroke()
         }
@@ -2717,16 +2735,16 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         switch rows[row] {
         case let .group(g):
             t.stringValue = g
-            t.font = .systemFont(ofSize: 11, weight: .semibold)
+            t.font = .systemFont(ofSize: UI.Size.caption, weight: .semibold)
             t.textColor = .secondaryLabelColor
             NSLayoutConstraint.activate([
-                t.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-                t.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -4),
+                t.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: UI.Space.s),
+                t.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -UI.Space.xs),
             ])
             return cell
         case let .sub(key, name, count, reason):
             t.stringValue = name
-            t.font = .systemFont(ofSize: 13, weight: .medium)
+            t.font = .systemFont(ofSize: UI.Size.body, weight: .medium)
             spec = open.contains(key) ? "chevron.down" : "chevron.right"
             detail = "\(count)"
             dim = !reason.isEmpty
@@ -2734,7 +2752,7 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         case let .entry(i, searching):
             let e = entries[i]
             t.stringValue = e.title
-            t.font = .systemFont(ofSize: 13)
+            t.font = .systemFont(ofSize: UI.Size.body)
             spec = e.icon
             if isFavorite(e) { detail = "★" }
             else if searching { detail = e.sub.isEmpty ? e.group : e.sub }
@@ -2752,21 +2770,21 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         img.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(img)
         let d = NSTextField(labelWithString: detail)
-        d.font = .systemFont(ofSize: 11)
+        d.font = .systemFont(ofSize: UI.Size.caption)
         d.textColor = .secondaryLabelColor
         d.lineBreakMode = .byTruncatingTail
         d.translatesAutoresizingMaskIntoConstraints = false
         d.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         cell.addSubview(d)
         NSLayoutConstraint.activate([
-            img.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+            img.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: UI.Space.s),
             img.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             img.widthAnchor.constraint(equalToConstant: 18),
             img.heightAnchor.constraint(equalToConstant: 18),
-            t.leadingAnchor.constraint(equalTo: img.trailingAnchor, constant: 8),
+            t.leadingAnchor.constraint(equalTo: img.trailingAnchor, constant: UI.Space.s),
             t.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             d.leadingAnchor.constraint(greaterThanOrEqualTo: t.trailingAnchor, constant: 6),
-            d.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+            d.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -UI.Space.s),
             d.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
         return cell

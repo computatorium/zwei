@@ -911,9 +911,24 @@ local function required(node, out)
   return out
 end
 
+-- Fewest words a match takes: every literal and slot takes at least one.
+local function least(node)
+  if node.lit or node.kind then return 1 end
+  local n = 0
+  if node.seq then
+    for _, x in ipairs(node.seq) do n = n + least(x) end
+  elseif node.alt then
+    for i, b in ipairs(node.alt) do
+      local m = least({ seq = b })
+      n = i == 1 and m or math.min(n, m)
+    end
+  end
+  return n
+end
+
 local function compile(p)
   local root = alts(lex(p), 1)
-  return { root = root, req = required(root, {}), src = p }
+  return { root = root, req = required(root, {}), least = least(root), src = p }
 end
 M.compile = compile
 
@@ -987,10 +1002,11 @@ local function context(text)
 end
 
 local function try(pat, C)
+  if C.n < pat.least then return nil end
   for _, need in ipairs(pat.req) do
     local hit = false
-    for word in pairs(need) do
-      if C.set[word] then hit = true break end
+    for word in pairs(C.set) do
+      if need[word] then hit = true break end
     end
     if not hit then return nil end
   end

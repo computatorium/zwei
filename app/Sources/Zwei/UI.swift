@@ -8,7 +8,7 @@ enum UI {
     }
 
     enum Radius {
-        static let chip: CGFloat = 5, control: CGFloat = 8, tile: CGFloat = 10, card: CGFloat = 12, hud: CGFloat = 23
+        static let chip: CGFloat = 5, control: CGFloat = 8, tile: CGFloat = 10, card: CGFloat = 12, block: CGFloat = 14, hud: CGFloat = 23
     }
 
     /// Type ramp in points; draw through `Theme.font` so the theme's face and mono apply.

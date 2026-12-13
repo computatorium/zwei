@@ -325,11 +325,11 @@ struct HelpCode: View {
                 Text(highlighted(code, lang))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: true)
-                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .padding(.horizontal, 14).padding(.vertical, UI.Space.m)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+            .background(RoundedRectangle(cornerRadius: UI.Radius.card, style: .continuous).fill(Color.primary.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: UI.Radius.card, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
             Button {
                 NSPasteboard.copy(code)
                 copied = true
@@ -364,7 +364,7 @@ struct HelpBlockView: View {
         case let .list(items):
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, it in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: UI.Space.s) {
                         Text(it.0 > 0 ? "◦" : it.1).foregroundStyle(.secondary).frame(minWidth: 14, alignment: .trailing)
                         Text(inline(it.2)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                     }
@@ -376,7 +376,7 @@ struct HelpBlockView: View {
                 RoundedRectangle(cornerRadius: 2).fill(Color.accentColor.opacity(0.6)).frame(width: 3)
                 Text(inline(text)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, UI.Space.xxs)
         case let .table(rows):
             SwiftUI.Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
@@ -388,8 +388,8 @@ struct HelpBlockView: View {
                     if r == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
                 }
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.035)))
+            .padding(UI.Space.m)
+            .background(RoundedRectangle(cornerRadius: UI.Radius.tile, style: .continuous).fill(Color.primary.opacity(0.035)))
         case .rule:
             Divider()
         }
@@ -476,7 +476,7 @@ struct HelpView: View {
                     Button {
                         model.choose(h)
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: UI.Space.xxs) {
                             Text(h.title).font(.body.weight(.medium)).lineLimit(1)
                             Text(h.pageTitle).font(.caption).foregroundStyle(.tint)
                             Text(h.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -514,7 +514,7 @@ struct HelpView: View {
 
     private var detail: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: UI.Space.s) {
                 ControlGroup {
                     Button { model.goBack() } label: { Image(systemName: "chevron.left") }
                         .disabled(!model.canBack).help("Back")
@@ -530,21 +530,21 @@ struct HelpView: View {
                 Button { searching = true } label: { Image(systemName: "magnifyingglass") }
                     .buttonStyle(.borderless).keyboardShortcut("f", modifiers: .command).help("Search Help")
             }
-            .padding(.horizontal, 14).padding(.vertical, 8)
+            .padding(.horizontal, 14).padding(.vertical, UI.Space.s)
             Divider()
             if model.page == "about" {
                 AboutZweiView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: UI.Space.m) {
                         ForEach(model.blocks) { entry in
                             HelpBlockView(block: entry.block).id(entry.id)
                         }
                     }
                     .scrollTargetLayout()
                     .textSelection(.enabled)
-                    .padding(.horizontal, 32).padding(.vertical, 24)
+                    .padding(.horizontal, 32).padding(.vertical, UI.Space.xl)
                     .frame(maxWidth: 820, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .id(model.page)

@@ -136,11 +136,11 @@ end
 App.hide = op("hide")
 App.show = op("show")
 App.focus = op("focus")
-App.menu = function(a) return N.host("app.menu", identity(a)) or {} end
+App.menu = function(a) return zwei.win._host("app.menu", identity(a)) or {} end
 App.click = function(a, path)
   local args = identity(a)
   args.path = path
-  return N.host("app.click", args)
+  return zwei.win._host("app.click", args)
 end
 App.windows = function(a)
   local pid = N.host("app.running.one", { id = a.id, path = a.path, pid = a.pid, _started = a._started })

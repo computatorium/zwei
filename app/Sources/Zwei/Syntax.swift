@@ -182,10 +182,10 @@ enum Syntax {
             l.at = .variable; l.atom = true; l.regex = true; l.suffix = [63, 33]; l.dollar = true
         }
         add("lua") { l in
-            l.kw = set("and break do else elseif end for function goto if in local not or repeat return then until while")
+            l.kw = LuaHighlight.keywords
             l.consts = set("true false nil self")
-            l.builtins = set("print pairs ipairs next type tostring tonumber require select error assert pcall xpcall setmetatable getmetatable rawget rawset rawequal rawlen unpack load loadfile dofile collectgarbage")
-            l.types = set("table string math os io coroutine utf8 debug _G _ENV zwei")
+            l.builtins = LuaLexer.builtins
+            l.types = LuaLexer.modules
             l.declKw = set("function local"); l.keep = set("function")
             l.comments(["--"], [("--[[", "]]")], doc: ["---"])
         }

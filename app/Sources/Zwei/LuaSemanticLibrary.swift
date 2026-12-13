@@ -207,7 +207,8 @@ struct LuaSemanticLibrary {
     }
 
     private mutating func standardLibrary() {
-        funcs(nil, "assert collectgarbage dofile error getmetatable ipairs load loadfile next pairs pcall print rawequal:boolean rawget rawlen:number rawset require select setmetatable tonumber:number tostring:string type:string warn xpcall")
+        let ret = ["rawequal": "boolean", "rawlen": "number", "tonumber": "number", "tostring": "string", "type": "string"]
+        funcs(nil, LuaLexer.builtins.sorted().map { n in ret[n].map { "\(n):\($0)" } ?? n }.joined(separator: " "))
         for (name, type) in [("_G", "_G"), ("_VERSION", "string"), ("_ENV", "_G")] {
             globals[name] = LuaSymbol(type: type)
         }

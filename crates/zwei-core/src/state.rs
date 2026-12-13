@@ -227,6 +227,8 @@ pub struct State {
     pub view_dirty: Cell<bool>,
     pub flush_scheduled: Cell<bool>,
     pub quiet: Cell<bool>,
+    /// The last rooted empty query's ranking, reused until its inputs change.
+    pub(crate) empty_rank: RefCell<Option<crate::engine::rank::Cached>>,
 }
 
 pub(crate) fn new_matcher() -> nucleo_matcher::Matcher {
@@ -298,6 +300,7 @@ impl State {
             view_dirty: Cell::new(false),
             flush_scheduled: Cell::new(false),
             quiet: Cell::new(false),
+            empty_rank: RefCell::new(None),
         });
         *st.me.borrow_mut() = Rc::downgrade(&st);
         st
@@ -346,11 +349,23 @@ impl State {
     }
 
     pub fn opt_num(&self, key: &str, default: f64) -> f64 {
-        self.opt(key).as_f64().unwrap_or(default)
+        self.options
+            .borrow()
+            .with(key, JV::as_f64)
+            .unwrap_or(default)
     }
 
     pub fn opt_bool(&self, key: &str, default: bool) -> bool {
-        self.opt(key).as_bool().unwrap_or(default)
+        self.options
+            .borrow()
+            .with(key, JV::as_bool)
+            .unwrap_or(default)
+    }
+
+    pub fn opt_is(&self, key: &str, value: &str) -> bool {
+        self.options
+            .borrow()
+            .with(key, |v| v.as_str() == Some(value))
     }
 
     pub fn after(&self, timer: Timer, delay: f64) -> u64 {

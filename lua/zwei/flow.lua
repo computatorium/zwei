@@ -41,7 +41,7 @@ Flow.__index = function(f, k)
 end
 
 function M.new(meta)
-  return setmetatable({ meta = meta or {}, nodes = {}, stops = {} }, Flow)
+  return setmetatable({ meta = meta or {}, nodes = {}, stops = {}, runs = {} }, Flow)
 end
 
 local function split(x)
@@ -266,6 +266,14 @@ local function context(f, node, input, vars)
   local ctx = setmetatable({ vars = vars, flow = f, node = node, input = input, cfg = cfg }, Ctx)
   ctx.text = function(v, x) return expand(v, fallback(x, input), ctx, cfg) end
   ctx.value = function(v, x) return value(v, fallback(x, input), ctx, cfg) end
+  -- Known placeholders in `s` and their expanded text, for blocks that pass values instead of splicing them in.
+  ctx.fill = function(s)
+    local out = {}
+    for whole, k in tostring(s or ""):gmatch("({([%w_.*-]+)[|%w_]*})") do
+      if select(2, lookup(k, input, ctx, cfg)) then out[whole] = expand(whole, input, ctx, cfg) end
+    end
+    return out
+  end
   return ctx
 end
 
@@ -319,18 +327,25 @@ end
 
 function Flow:_emit(node, v, p)
   M.busy = M.busy + 1
-  task.go(function()
+  local runs = self.runs
+  local t <const> = task.go(function()
     local vars, run = {}, {}
     privacy[vars] = run
     local ok, r = pcall(fan, self, targets(node, p or "out"), v, vars)
-    M.busy = M.busy - 1
     if run.private then r = not ok and "A private workflow step failed" or nil end
     if ok then M.results[self.path or ""] = r
     else
-      run_errors[self.path or ""] = message(r)
+      local msg = message(r)
+      run_errors[self.path or ""] = msg
       report(self, r)
+      zwei.toast((self.meta.name or "Workflow") .. ": " .. msg, { kind = "error" })
     end
   end)
+  local function done()
+    M.busy = M.busy - 1
+    runs[t] = nil
+  end
+  if t:done() then done() else runs[t], t.on_done = true, done end
 end
 
 function Flow:_start(strict, defer_emits)
@@ -376,6 +391,7 @@ function Flow:_stop()
   self.activation = nil
   for _, s in ipairs(self.stops) do pcall(s) end
   self.stops = {}
+  for t in pairs(self.runs) do t:cancel() end
   for _, node in ipairs(self.nodes) do
     local k = M.kinds[rawget(node, "kind")]
     if k and k.cleanup then pcall(k.cleanup, node) end
@@ -1584,12 +1600,14 @@ K("applescript", { title = "AppleScript", icon = "applescript", group = "Apps", 
   summary = "Runs AppleScript; Args reach `on run argv`",
   fields = { { "script", "on run argv\n  return item 1 of argv\nend run", type = "text" },
              { "args", { "{input}" }, key = "args", type = "list" } },
-  run = function(_, cfg, ctx) return assert(zwei.auto.osa(ctx.text(cfg[1]), { args = argv(cfg, ctx) })) end })
+  run = function(_, cfg, ctx)
+    return assert(zwei.auto.osa(cfg[1] or "", { args = argv(cfg, ctx), fill = ctx.fill(cfg[1]) }))
+  end })
 K("jxa", { title = "JavaScript for Automation", icon = "curlybraces", group = "Apps", keywords = "jxa osascript javascript js",
   summary = "Runs JXA; `argv` holds Args and the returned value comes back as data",
   fields = { { "script", "return argv[0]", type = "text" }, { "args", { "{input}" }, key = "args", type = "list" } },
   run = function(_, cfg, ctx)
-    local v, err = zwei.auto.jxa(ctx.text(cfg[1]), argv(cfg, ctx))
+    local v, err = zwei.auto.jxa(cfg[1] or "", { args = argv(cfg, ctx), fill = ctx.fill(cfg[1]) })
     if err then error(err, 0) end
     return v
   end })

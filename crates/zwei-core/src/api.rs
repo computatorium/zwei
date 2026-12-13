@@ -346,20 +346,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         .borrow()
         .last()
         .map(|v| v.id)));
-    native!("view_reset", |lua, st, _a: ()| {
-        engine::reset_views(lua, st);
-        Ok(())
-    });
     native!("view_depth", |_l, st, _a: ()| Ok(st.views.borrow().len()));
-    native!("view_data", |_l, st, data: LV| {
-        let data = to_json(&data);
-        if let Some(v) = st.views.borrow_mut().last_mut() {
-            v.data = data;
-        }
-        st.view_gen.set(st.view_gen.get() + 1);
-        st.view_dirty.set(true);
-        Ok(())
-    });
     native!("query_text", |_l, st, _a: ()| Ok(st
         .query_text
         .borrow()
@@ -954,27 +941,6 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             .map_err(rt)?;
         Ok(())
     });
-    native!("index_search", |lua,
-                             st,
-                             (q, limit, dirs): (
-        String,
-        Option<usize>,
-        Option<bool>
-    )| {
-        let hits = st
-            .index
-            .search(&q, limit.unwrap_or(40).clamp(1, 500), dirs.unwrap_or(false));
-        let t = lua.create_table_with_capacity(hits.len(), 0)?;
-        for (i, h) in hits.into_iter().enumerate() {
-            let e = lua.create_table_with_capacity(0, 4)?;
-            e.raw_set("path", h.path)?;
-            e.raw_set("name", h.name)?;
-            e.raw_set("dir", h.dir)?;
-            e.raw_set("score", h.score)?;
-            t.raw_seti(i + 1, e)?;
-        }
-        Ok(t)
-    });
     native!("apps_list", |lua, _st, known: Option<u64>| {
         let (list, gen) = apps::list();
         if known == Some(gen) {
@@ -1058,11 +1024,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     )
     .map(|s| s.into_owned())));
     native!("runtime_list", |lua, _st, prefix: String| lua
-        .create_sequence_from(
-            runtime::runtime_files()
-                .into_iter()
-                .filter(|n| n.starts_with(prefix.as_str()))
-        ));
+        .create_sequence_from(runtime::list(&prefix)));
     native!("types_entries", |lua, _st, _a: ()| {
         let out = lua.create_table()?;
         for e in runtime::entries(&runtime::type_files()) {

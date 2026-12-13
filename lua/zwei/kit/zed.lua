@@ -1,15 +1,9 @@
-local u = require("zwei.kit").util
 local E = require("zwei.kit.editor")
 local B = require("zwei.kit.browser")
 
 local ID <const> = "dev.zed.Zed"
 
-local function cli() return E.bundled(ID, "Contents/MacOS/cli", "zed") end
-
-local function open(path)
-  local c = cli()
-  if c then u.sh { c, path } else u.open(ID, path) end
-end
+local open, file = E.cli(ID, "Contents/MacOS/cli", "zed")
 
 local function recent()
   local dbs = zwei.fs.glob(zwei.path.expand("~/Library/Application Support/Zed/db/0-*/db.sqlite"))
@@ -27,8 +21,4 @@ local function recent()
   return out
 end
 
-return E.simple({ name = "zed", title = "Zed", id = ID, cli = "zed", url = "https://zed.dev" }, open,
-  function(path, line)
-    local c = cli()
-    if c then u.sh { c, path .. ":" .. line } else u.open(ID, path) end
-  end, recent)
+return E.simple({ name = "zed", title = "Zed", id = ID, cli = "zed", url = "https://zed.dev" }, open, file, recent)

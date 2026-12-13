@@ -143,17 +143,25 @@ impl Core {
             self.st.report("settings", &p);
         }
         let stamp = self.st.options.borrow().stamp();
-        let types = (!runtime::types_current(&self.st.paths, stamp))
-            .then(|| self.lua_rpc("types.options", JV::Null).ok())
-            .flatten()
-            .and_then(|v| v.as_str().map(String::from));
-        runtime::materialize_bg(&self.st.paths, types, stamp);
-        let (epoch, sp) = (self.st.epoch.get(), self.st.spawner.clone());
-        apps::ready(Box::new(move |_| {
+        if !runtime::types_current(&self.st.paths, stamp) {
+            let types = self.lua_rpc("types.options", JV::Null).ok();
+            let types = types.and_then(|v| v.as_str().map(String::from));
+            runtime::materialize_bg(&self.st.paths, types, stamp);
+        }
+        let (epoch, sp, was) = (self.st.epoch.get(), self.st.spawner.clone(), apps::gen());
+        apps::ready(Box::new(move |gen| {
             sp.post(Box::new(move |core| {
-                if core.st.epoch.get() == epoch {
-                    engine::prewarm(&core.lua(), &core.st);
+                if core.st.epoch.get() != epoch {
+                    return;
                 }
+                // On first run the list was empty until this scan finished.
+                if gen != was {
+                    if let Err(err) = core.lua_rpc("apps.changed", JV::Null) {
+                        core.st.report("apps", &err);
+                    }
+                    engine::mark_dirty(&core.st, None);
+                }
+                engine::prewarm(&core.lua(), &core.st);
             }))
         }));
     }

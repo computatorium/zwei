@@ -165,7 +165,7 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
             let c = NSTableCellView()
             c.identifier = id
             let t = NSTextField(labelWithString: "")
-            t.font = Theme.of(window).font(11)
+            t.font = Theme.of(window).font(UI.Size.caption)
             t.lineBreakMode = .byTruncatingMiddle
             t.translatesAutoresizingMaskIntoConstraints = false
             c.addSubview(t)

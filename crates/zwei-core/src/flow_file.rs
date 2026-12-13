@@ -4,10 +4,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const CONFLICT: &str = "The workflow changed on disk. Reload it or save your draft as a copy.";
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 pub fn path(raw: &str) -> Result<PathBuf, String> {
     let path = crate::paths::expand(raw);
@@ -115,20 +113,7 @@ impl Save {
                 .open(&path)
                 .map_err(|e| e.to_string())?;
         }
-        let (temp, mut file) = loop {
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let temp = parent.join(format!(".zwei-save-{}-{n}.tmp", std::process::id()));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temp)
-            {
-                Ok(file) => break (temp, file),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.to_string()),
-            }
-        };
+        let (temp, mut file) = crate::writer::temp(&parent, 0o600).map_err(|e| e.to_string())?;
         let mut save = Self {
             path,
             requested_parent,

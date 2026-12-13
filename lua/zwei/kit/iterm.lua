@@ -92,22 +92,17 @@ return list.map(function (p) {
   return { name: p["Name"], guid: p["Guid"], default: p["Guid"] === def, dir: p["Working Directory"] || "" };
 });]]
 
-local function line(cmd, dir)
-  if not dir then return cmd or "" end
-  return "cd " .. zwei.str.shell(dir) .. (cmd and cmd ~= "" and (" && " .. cmd) or "")
-end
-
 return {
   name = "iterm", title = "iTerm", app = ID, url = "https://iterm2.com", summary = "Windows, tabs, splits, profiles",
   actions = {
     { "open", "New Window Here", returns = "session id",
       params = { { "dir", "file", "Folder", dir = true, default = "~" }, { "profile", "string", opt = true },
                  { "tab", "bool", "New Tab", default = false } },
-      run = function(p) return u.osa(NEW, line(nil, p.dir), p.profile or "", tostring(p.tab)) end },
+      run = function(p) return u.osa(NEW, u.cdline(nil, p.dir), p.profile or "", tostring(p.tab)) end },
     { "run", "Run Command", returns = "session id",
       params = { { "cmd", "string", "Command" }, { "dir", "file", "Folder", dir = true, opt = true },
                  { "profile", "string", opt = true }, { "tab", "bool", "New Tab", default = true } },
-      run = function(p) return u.osa(NEW, line(p.cmd, p.dir), p.profile or "", tostring(p.tab)) end },
+      run = function(p) return u.osa(NEW, u.cdline(p.cmd, p.dir), p.profile or "", tostring(p.tab)) end },
     { "split", "Split Pane", returns = "session id",
       params = { { "direction", "enum", choices = { "vertical", "horizontal" }, default = "vertical" },
                  { "cmd", "string", "Command", opt = true } },

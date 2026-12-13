@@ -183,7 +183,7 @@ private final class PaneHeader: NSView {
     init(_ title: String) {
         label = NSTextField(labelWithString: title)
         super.init(frame: .zero)
-        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.font = .systemFont(ofSize: UI.Size.body, weight: .semibold)
         options.isBordered = false
         (options.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
         options.setAccessibilityLabel(title + " Position")

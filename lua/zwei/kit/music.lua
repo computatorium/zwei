@@ -3,12 +3,6 @@ local u = require("zwei.kit").util
 local T <const> = { check = true }
 local ID <const> = "com.apple.Music"
 
-local NOW <const> = [[
-if player state is stopped then return ""
-set t to current track
-set US to character id 31
-return (name of t) & US & (artist of t) & US & (album of t) & US & (duration of t) & US & player position & US & (player state as string)]]
-
 local PLAYLIST <const> = [[
 on run argv
   tell application id "com.apple.Music" to play playlist (item 1 of argv)
@@ -42,33 +36,18 @@ return app.userPlaylists().map(function (p) {
   return { name: p.name(), count: p.tracks.length, smart: p.smart() };
 });]]
 
-local function num(s) return tonumber(((s or ""):gsub(",", "."))) end
+local actions = u.player(ID, { { "artist", "artist of t" }, { "album", "album of t" } })
+for _, a in ipairs {
+  { "shuffle", "Shuffle", params = { { "on", "bool", "Shuffle" } },
+    run = function(p) zwei.auto.tell(ID, "set shuffle enabled to " .. tostring(p.on), T) end },
+  { "loop", "Repeat", params = { { "mode", "enum", choices = { "off", "one", "all" } } },
+    run = function(p) zwei.auto.tell(ID, "set song repeat to " .. p.mode, T) end },
+  { "playlist", "Play Playlist", params = { { "name", "string" } }, run = function(p) u.osa(PLAYLIST, p.name) end },
+  { "track", "Play Track", params = { { "id", "string", "Persistent ID" } }, run = function(p) u.osa(TRACK, p.id) end },
+} do actions[#actions + 1] = a end
 
 return {
-  name = "music", title = "Music", app = ID, summary = "Playback, playlists and library search",
-  actions = {
-    { "play", "Play", run = function() zwei.auto.tell(ID, "play", T) end },
-    { "pause", "Pause", run = function() zwei.auto.tell(ID, "pause", T) end },
-    { "toggle", "Play/Pause", run = function() zwei.auto.tell(ID, "playpause", T) end },
-    { "next", "Next Track", run = function() zwei.auto.tell(ID, "next track", T) end },
-    { "prev", "Previous Track", run = function() zwei.auto.tell(ID, "previous track", T) end },
-    { "now", "Now Playing", returns = "{title, artist, album, len, pos, playing} or nil",
-      run = function()
-        if not u.running(ID) then return nil end
-        local out = zwei.auto.tell(ID, NOW, T)
-        if out == "" then return nil end
-        local f = zwei.str.split(out, "\31", true)
-        return { title = f[1], artist = f[2], album = f[3], len = num(f[4]), pos = num(f[5]), playing = f[6] == "playing" }
-      end },
-    { "volume", "Set Volume", params = { { "level", "number", hint = "0–100" } },
-      run = function(p) zwei.auto.tell(ID, "set sound volume to " .. math.floor(math.max(0, math.min(100, p.level))), T) end },
-    { "shuffle", "Shuffle", params = { { "on", "bool", "Shuffle" } },
-      run = function(p) zwei.auto.tell(ID, "set shuffle enabled to " .. tostring(p.on), T) end },
-    { "loop", "Repeat", params = { { "mode", "enum", choices = { "off", "one", "all" } } },
-      run = function(p) zwei.auto.tell(ID, "set song repeat to " .. p.mode, T) end },
-    { "playlist", "Play Playlist", params = { { "name", "string" } }, run = function(p) u.osa(PLAYLIST, p.name) end },
-    { "track", "Play Track", params = { { "id", "string", "Persistent ID" } }, run = function(p) u.osa(TRACK, p.id) end },
-  },
+  name = "music", title = "Music", app = ID, summary = "Playback, playlists and library search", actions = actions,
   sources = {
     { "playlists", "Playlists", returns = "{name, count, smart}", ttl = 60,
       run = function()

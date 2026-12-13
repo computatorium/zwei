@@ -1,15 +1,8 @@
-local u = require("zwei.kit").util
 local E = require("zwei.kit.editor")
 
 local ID <const> = "com.sublimetext.4"
 
-local function cli() return E.bundled(ID, "Contents/SharedSupport/bin/subl", "subl") end
-
-local function subl(path, line)
-  local c = cli()
-  if c then return u.sh { c, line and (path .. ":" .. line) or path } end
-  u.open(ID, path)
-end
+local subl = E.cli(ID, "Contents/SharedSupport/bin/subl", "subl")
 
 local function recent()
   local raw = zwei.fs.read(zwei.path.expand("~/Library/Application Support/Sublime Text/Local/Session.sublime_session"))

@@ -5,7 +5,7 @@ use serde_json::{json, Value as JV};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 #[derive(Clone, PartialEq)]
@@ -201,7 +201,6 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache {
     again: false,
     hooks: Vec::new(),
 });
-static READY: Condvar = Condvar::new();
 
 fn start(c: &mut Cache) {
     if c.scanning {
@@ -223,7 +222,6 @@ fn start(c: &mut Cache) {
                 c.list = Some(Arc::new(list));
                 c.gen += 1;
             }
-            READY.notify_all();
             if std::mem::take(&mut c.again) {
                 continue;
             }
@@ -264,22 +262,19 @@ pub fn gen() -> u64 {
     CACHE.lock().unwrap().gen
 }
 
-/// The cached list, waiting for the first scan if none has finished.
+/// The cached list. Before the first scan finishes it is empty, and the scan's
+/// `ready` hooks see the new generation.
 pub fn list() -> (Arc<Vec<App>>, u64) {
     let mut c = CACHE.lock().unwrap();
-    loop {
-        if let Some(l) = &c.list {
-            return (l.clone(), c.gen);
-        }
-        if !c.scanning {
-            start(&mut c);
-            if !c.scanning {
-                let list = Arc::new(scan());
-                c.list = Some(list.clone());
-                c.gen += 1;
-                return (list, c.gen);
-            }
-        }
-        c = READY.wait(c).unwrap();
+    if let Some(l) = &c.list {
+        return (l.clone(), c.gen);
     }
+    start(&mut c);
+    if !c.scanning {
+        let list = Arc::new(scan());
+        c.list = Some(list.clone());
+        c.gen += 1;
+        return (list, c.gen);
+    }
+    (Arc::default(), c.gen)
 }

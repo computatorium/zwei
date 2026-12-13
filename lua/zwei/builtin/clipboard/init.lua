@@ -3,6 +3,14 @@ local HISTORY <const> = "clipboard.history"
 local menu = require "zwei.builtin.clipboard.menu"
 local history <const> = menu.history
 
+-- Launcher rows built from the history, kept between keystrokes until it changes (or a minute passes, for "ago").
+local built
+
+local function changed(name)
+  built = nil
+  zwei.refresh(name or HISTORY)
+end
+
 local function trim()
   local limit, keep = zwei.opt.clipboard.limit, zwei.opt.clipboard.keep or 0
   local h, out = history(), {}
@@ -41,7 +49,7 @@ local function remember(e)
   forget(items, e)
   table.insert(items, 1, { text = e.text, at = os.time(), app = e.app, kind = e.kind or "text", file = e.file, files = e.files })
   trim()
-  zwei.refresh(HISTORY)
+  changed()
 end
 
 local function paste(text, plain, files)
@@ -77,7 +85,7 @@ local function entry(e, pinned)
           table.insert(list, 1, e)
         end
         zwei.store.save(h)
-        zwei.refresh(HISTORY)
+        changed()
       end },
       { "Large Type", key = "cmd+l", icon = "symbol:textformat.size", run = function() zwei.largetype(e.text) end },
       "-",
@@ -86,15 +94,16 @@ local function entry(e, pinned)
         forget(h.items, e)
         forget(h.pinned, e)
         zwei.store.save(h)
-        zwei.refresh(HISTORY)
+        changed()
       end },
     } end,
   }
 end
 
-local function items(text)
-  local h = history()
-  local shown = {}
+local function rows()
+  local paste = zwei.opt.clipboard.paste
+  if built and built.paste == paste and os.time() - built.at < 60 then return built end
+  local h, shown = history(), {}
   local function section(entries, name, pinned)
     local out = {}
     for _, e in ipairs(entries) do
@@ -106,10 +115,16 @@ local function items(text)
         out[#out + 1] = it
       end
     end
-    return text == "" and out or str.rank(text, out)
+    return out
   end
-  local pinned = section(h.pinned, "Pinned", true)
-  local recent = section(h.items, "Recent", false)
+  built = { paste = paste, at = os.time(), pinned = section(h.pinned, "Pinned", true), recent = section(h.items, "Recent", false) }
+  return built
+end
+
+local function items(text)
+  local r = rows()
+  local pinned = text == "" and table.move(r.pinned, 1, #r.pinned, 1, {}) or str.rank(text, r.pinned)
+  local recent = text == "" and r.recent or str.rank(text, r.recent)
   return table.move(recent, 1, #recent, #pinned + 1, pinned)
 end
 
@@ -117,7 +132,7 @@ local function clear()
   if not zwei.confirm("Clear pinned and recent clipboard history?", { ok = "Clear", danger = true }) then return end
   local h = history()
   h.items, h.pinned = {}, {}
-  zwei.refresh("clipboard")
+  changed("clipboard")
   zwei.store.flush()
   local backup = zwei.path.join(zwei.paths.store, "clipboard.json.corrupt")
   if zwei.fs.exists(backup) then assert(zwei.fs.rm(backup)) end

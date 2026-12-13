@@ -1,5 +1,6 @@
 //! `zwei mcp`: a Model Context Protocol server on stdio, and registering it
 //! with agent tools.
+use crate::engine::Engine;
 use serde_json::{json, Map, Value as JV};
 use std::io::{BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -27,9 +28,21 @@ files, where UI, windows and hotkeys do nothing.";
 type R = Result<JV, String>;
 
 struct Srv {
-    paths: Paths,
-    core: Option<Rc<Core>>,
+    e: Engine,
     stamp: u64,
+}
+
+impl std::ops::Deref for Srv {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        &self.e
+    }
+}
+
+impl std::ops::DerefMut for Srv {
+    fn deref_mut(&mut self) -> &mut Engine {
+        &mut self.e
+    }
 }
 
 fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -116,7 +129,7 @@ fn num(a: &JV, k: &str, d: f64) -> f64 {
 
 impl Srv {
     fn live(&self) -> bool {
-        std::os::unix::net::UnixStream::connect(&self.paths.socket).is_ok()
+        self.running()
     }
 
     fn engine(&self) -> &'static str {
@@ -127,40 +140,21 @@ impl Srv {
         }
     }
 
-    fn drop_core(&mut self) {
-        if let Some(c) = self.core.take() {
-            c.shutdown();
-        }
-    }
-
+    /// The headless engine, restarted when a Lua file under the config or packages dir changed.
     fn core(&mut self) -> Rc<Core> {
         let s = stamp(&self.paths);
         if s != self.stamp {
-            self.drop_core();
-        }
-        if self.core.is_none() {
-            let c = Core::new(None);
-            c.st.quiet.set(true);
-            c.boot();
-            self.core = Some(c);
+            self.close();
             self.stamp = s;
         }
-        self.core.clone().unwrap()
+        self.headless()
     }
 
     fn call(&mut self, method: &str, args: JV) -> R {
-        if let Some(v) = ipc::request(
-            &self.paths,
-            method,
-            args.clone(),
-            Some(Duration::from_secs(30)),
-        )? {
-            return Ok(v);
+        if !self.live() {
+            self.core();
         }
-        let c = self.core();
-        let r = c.call(Client::Remote, method, args).map(|o| o.into_json());
-        c.pump();
-        r
+        self.rpc(method, args)
     }
 
     fn settle(&mut self, secs: f64) {
@@ -188,8 +182,12 @@ impl Srv {
                 Some(Duration::from_secs(30)),
             )?;
         } else {
-            self.drop_core();
+            self.close();
         }
+        self.problems()
+    }
+
+    fn problems(&mut self) -> R {
         let st = self.call("status", JV::Null)?;
         Ok(json!({ "engine": self.engine(), "errors": st["errors"] }))
     }
@@ -317,6 +315,48 @@ fn tool(name: &str, title: &str, desc: &str, props: JV, req: &[&str], ro: bool, 
     })
 }
 
+/// Checks tool arguments against the tool's input schema; a null counts as absent.
+fn check_args(schema: &JV, a: &JV) -> Result<(), String> {
+    let a = a.as_object().ok_or("arguments must be an object")?;
+    let props = &schema["properties"];
+    for (k, v) in a.iter().filter(|(_, v)| !v.is_null()) {
+        let Some(p) = props.get(k) else {
+            let known: Vec<&str> = props
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.keys().map(String::as_str))
+                .collect();
+            return Err(format!(
+                "unknown argument `{k}`; expected {}",
+                if known.is_empty() {
+                    "none".into()
+                } else {
+                    known.join(", ")
+                }
+            ));
+        };
+        let ok = match p["type"].as_str() {
+            Some("string") => v.is_string(),
+            Some("number") => v.is_number(),
+            Some("boolean") => v.is_boolean(),
+            _ => true,
+        };
+        if !ok {
+            return Err(format!(
+                "`{k}` must be a {}",
+                p["type"].as_str().unwrap_or("value")
+            ));
+        }
+    }
+    for k in schema["required"].as_array().into_iter().flatten() {
+        let k = k.as_str().unwrap_or("");
+        if a.get(k).is_none_or(JV::is_null) {
+            return Err(format!("missing `{k}`"));
+        }
+    }
+    Ok(())
+}
+
 fn tools() -> Vec<JV> {
     let s = |d: &str| json!({ "type": "string", "description": d });
     let n = |d: &str| json!({ "type": "number", "description": d });
@@ -345,10 +385,10 @@ fn tools() -> Vec<JV> {
         tool("flow_list", "List workflows", "Read-only. Workflow files in <config>/flows with name, path, node and wire counts.", none.clone(), &[], true, false),
         tool("flow_check", "Check workflows", "Executes the top-level Lua in each selected workflow and can change state. Check only trusted workflows. Reports Lua errors, invalid nodes or connections, and formatting problems.", json!({ "path": s("file path or name in <config>/flows; all when omitted") }), &[], false, true),
         tool("flow_fmt", "Format workflows", "Changes state unless write=false: rewrites workflow files in the canonical form the visual editor writes. With write=false, returns each file's formatted source instead.", json!({ "path": s("file path or name; all when omitted"), "write": { "type": "boolean", "description": "default true" } }), &[], false, false),
-        tool("flow_run", "Run workflow", "Changes state: fires every trigger of a workflow with an optional input, as if triggered, and runs its actions.", json!({ "path": s("file path or name"), "input": { "description": "value passed to the first nodes" }, "wait": n("seconds to let it run, default 1") }), &["path"], false, false),
+        tool("flow_run", "Run workflow", "Changes state: fires every trigger of a workflow with an optional input, as if triggered, runs its actions and waits for them. Returns the result, the run error, and `running` if it did not finish within `wait`.", json!({ "path": s("file path or name"), "input": { "description": "value passed to the first nodes" }, "wait": n("most seconds to wait for it to finish, default 30") }), &["path"], false, false),
         tool("flow_trace", "Trace workflow", "Changes state (runs the workflow): runs it like flow_run and returns each node's run/done/error event with node id, kind and value. Stops when idle or after `timeout` seconds.", json!({ "path": s("file path or name"), "input": { "description": "value passed to the first nodes" }, "timeout": n("seconds, default 5") }), &["path"], false, false),
-        tool("types_search", "Search API", "Read-only. Searches the LuaLS annotations (zwei, gfx, ui, flow, options). Returns signatures with file:line and the annotation block. Every word must match.", json!({ "query": s("e.g. `toast`, `fs read`, `Package`, `gfx text`"), "limit": n("default 10") }), &["query"], true, false),
-        tool("types_read", "Read types", "Read-only. Reads a LuaLS type file (zwei.lua, gfx.lua, zwei/flow.lua, options.lua) or llms.txt. Without `file`, lists them.", json!({ "file": s("file name") }), &[], true, false),
+        tool("types_search", "Search API", "Read-only. Searches the LuaLS annotations (zwei.lua, gfx.lua, bar.lua, kit.lua, zwei/flow.lua, zwei/designer.lua, options.lua). Returns signatures with file:line and the annotation block. Every word must match.", json!({ "query": s("e.g. `toast`, `fs read`, `Package`, `gfx text`"), "limit": n("default 10") }), &["query"], true, false),
+        tool("types_read", "Read types", "Read-only. Reads a LuaLS type file (zwei.lua, gfx.lua, bar.lua, kit.lua, zwei/flow.lua, zwei/designer.lua, options.lua) or llms.txt. Without `file`, lists them.", json!({ "file": s("file name") }), &[], true, false),
         tool("guide", "Plugin guide", "Read-only. The plugin-author guide (AGENTS.md). Covers the package spec, API, mini-apps, workflows, kits, async rules, testing and conventions. `section` returns the `##` sections whose heading contains it.", json!({ "section": s("heading substring, e.g. Workflows") }), &[], true, false),
         tool("help_search", "Search help", "Read-only. Full-text search over Zwei's documentation: the Lua guide, API reference, kit and flow catalogues bundled in the app, plus the plugin guide. Returns the matching sections; every word must match.", json!({ "query": s("e.g. `menu bar`, `kit music`, `flow shell`"), "limit": n("default 5") }), &["query"], true, false),
         tool("runtime_read", "Read runtime", "Read-only. Reads the Lua runtime embedded in Zwei, including builtin packages as examples (zwei/builtin/pomodoro/init.lua) and kits (zwei/kit/init.lua). A prefix or no path lists files.", json!({ "path": s("file path or prefix") }), &[], true, false),
@@ -483,11 +523,11 @@ impl Srv {
                     "packages.disable"
                 };
                 let r = self.call(m, json!({ "name": need(a, "name")? }))?;
-                self.drop_core();
-                if self.live() {
-                    std::thread::sleep(Duration::from_millis(400));
+                // The app reloads before it answers the next request; headless restarts.
+                if !self.live() {
+                    self.close();
                 }
-                r
+                json!({ "result": r, "reload": self.problems()? })
             }
             "pkg_install" => {
                 let r = packages::install(&self.paths, need(a, "source")?)?;
@@ -518,10 +558,7 @@ impl Srv {
             }
             "reload" => self.reload()?,
             "log" => return self.log(a),
-            "problems" => {
-                let st = self.call("status", JV::Null)?;
-                json!({ "engine": self.engine(), "errors": st["errors"] })
-            }
+            "problems" => self.problems()?,
             "flow_list" => {
                 let rows: Vec<JV> = self
                     .flows("")
@@ -566,10 +603,24 @@ impl Srv {
             "flow_run" => {
                 let p = self.flow_path(need(a, "path")?);
                 read(&p)?;
+                let p = p
+                    .canonicalize()
+                    .map_err(|e| format!("{}: {e}", p.display()))?;
                 self.call("flow.run", json!({ "path": p, "input": a.get("input") }))?;
-                self.settle(num(a, "wait", 1.0));
+                let end = Instant::now()
+                    + Duration::from_secs_f64(num(a, "wait", 30.0).clamp(0.0, 120.0));
+                let busy = |s: &mut Self| {
+                    Ok::<_, String>(s.call("flow.busy", JV::Null)?.as_u64().unwrap_or(0) > 0)
+                };
+                while busy(self)? && Instant::now() < end {
+                    self.settle(0.05);
+                }
+                let running = busy(self)?;
+                let error = self.call("flow.run_error", json!({ "path": p }))?;
+                let result = self.call("flow.result", json!({ "path": p }))?;
                 let st = self.call("status", JV::Null)?;
-                json!({ "ran": p, "engine": self.engine(), "errors": st["errors"] })
+                json!({ "ran": p, "engine": self.engine(), "running": running, "result": result,
+                        "error": error, "errors": st["errors"] })
             }
             "flow_trace" => self.trace(a)?,
             "types_search" => {
@@ -1058,19 +1109,24 @@ impl Srv {
             "tools/list" => Ok(json!({ "tools": tools() })),
             "tools/call" => {
                 let name = p["name"].as_str().unwrap_or("");
-                if !tools().iter().any(|t| t["name"] == name) {
-                    Err((-32602, format!("unknown tool `{name}`")))
-                } else {
-                    let args = p
-                        .get("arguments")
-                        .cloned()
-                        .filter(|a| a.is_object())
-                        .unwrap_or_else(|| json!({}));
-                    let (text, bad) = match self.tool(name, &args) {
-                        Ok(t) => (t, false),
-                        Err(e) => (e, true),
-                    };
-                    Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": bad }))
+                let args = match p.get("arguments") {
+                    None | Some(JV::Null) => json!({}),
+                    Some(a) => a.clone(),
+                };
+                match tools().iter().find(|t| t["name"] == name) {
+                    None => Err((-32602, format!("unknown tool `{name}`"))),
+                    Some(t) => match check_args(&t["inputSchema"], &args) {
+                        Err(e) => Err((-32602, format!("{name}: {e}"))),
+                        Ok(()) => {
+                            let (text, bad) = match self.tool(name, &args) {
+                                Ok(t) => (t, false),
+                                Err(e) => (e, true),
+                            };
+                            Ok(
+                                json!({ "content": [{ "type": "text", "text": text }], "isError": bad }),
+                            )
+                        }
+                    },
                 }
             }
             "resources/list" => Ok(json!({ "resources": self.resources() })),
@@ -1110,8 +1166,7 @@ impl Srv {
 
 pub fn serve(paths: Paths) -> Result<(), String> {
     let mut srv = Srv {
-        paths,
-        core: None,
+        e: Engine::new(paths, Duration::from_secs(30)),
         stamp: 0,
     };
     let stdout = std::io::stdout();
@@ -1145,7 +1200,7 @@ pub fn serve(paths: Paths) -> Result<(), String> {
             out.flush().map_err(|e| e.to_string())?;
         }
     }
-    srv.drop_core();
+    srv.close();
     Ok(())
 }
 
@@ -1610,8 +1665,8 @@ fn skill(dir: &Path, home: &Path, dry: bool) -> Result<Vec<String>, String> {
 
 fn claude(home: &Path, cmd: &str, dry: bool) -> Result<Vec<String>, String> {
     let mut out = skill(&claude_dir(home).join("skills/zwei"), home, dry)?;
+    let val = json!({ "type": "stdio", "command": cmd, "args": ["mcp"], "env": {} });
     let Some(bin) = zwei_core::paths::which("claude") else {
-        let val = json!({ "type": "stdio", "command": cmd, "args": ["mcp"], "env": {} });
         out.push(entry(&claude_json(home), "mcpServers", val, home, dry)?);
         return Ok(out);
     };
@@ -1622,6 +1677,28 @@ fn claude(home: &Path, cmd: &str, dry: bool) -> Result<Vec<String>, String> {
     };
     if same {
         out.push("mcp server zwei already registered (claude mcp get zwei)".into());
+        return Ok(out);
+    }
+    if exists {
+        // Update our own user-scope entry in place, so there is never a moment without one.
+        let file = claude_json(home);
+        let shown = tilde(&file, home);
+        let mut v: JV = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(JV::Null);
+        if !runs_zwei(&v["mcpServers"]["zwei"]) {
+            out.push("Claude Code has another MCP server named zwei; remove it with `claude mcp remove zwei`, then run this again".into());
+            return Ok(out);
+        }
+        if dry {
+            out.push(format!("{shown}: would update mcpServers.zwei"));
+            return Ok(out);
+        }
+        v["mcpServers"]["zwei"] = val;
+        zwei_core::writer::atomic(&file, (pretty(&v) + "\n").as_bytes())
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        out.push(format!("{shown}: updated mcpServers.zwei"));
         return Ok(out);
     }
     let add = [
@@ -1639,11 +1716,6 @@ fn claude(home: &Path, cmd: &str, dry: bool) -> Result<Vec<String>, String> {
     if dry {
         out.push(format!("would run `claude {}`", add.join(" ")));
         return Ok(out);
-    }
-    if exists {
-        let _ = Command::new(&bin)
-            .args(["mcp", "remove", "zwei", "--scope", "user"])
-            .output();
     }
     let o = Command::new(&bin)
         .args(add)

@@ -36,6 +36,97 @@ local ALIAS <const> = {
 
 local files, list = {}, nil
 
+-- POSIX TZ rules, the TZif footer that covers times after the last transition (past 2037 on slim files).
+local function name(s, i)
+  if s:sub(i, i) == "<" then
+    local j = s:find(">", i, true)
+    if j then return s:sub(i + 1, j - 1), j + 1 end
+  end
+  local n = s:match("^%a+", i)
+  if n then return n, i + #n end
+end
+
+local function hms(s, i)
+  local sign, h, j = s:match("^([+-]?)(%d+)()", i)
+  if not h then return nil, i end
+  local secs = tonumber(h) * 3600
+  local m, j2 = s:match("^:(%d+)()", j)
+  if m then
+    secs, j = secs + tonumber(m) * 60, j2
+    local sec, j3 = s:match("^:(%d+)()", j)
+    if sec then secs, j = secs + tonumber(sec), j3 end
+  end
+  return sign == "-" and -secs or secs, j
+end
+
+local function when(s, i)
+  local r
+  local m, w, d, j = s:match("^M(%d+)%.(%d)%.(%d)()", i)
+  if m then r, i = { "M", tonumber(m), tonumber(w), tonumber(d) }, j
+  else
+    local jul, n, k = s:match("^(J?)(%d+)()", i)
+    if not n then return nil, i end
+    r, i = { jul == "J" and "J" or "n", tonumber(n) }, k
+  end
+  r.time = 7200
+  if s:sub(i, i) == "/" then r.time, i = hms(s, i + 1) end
+  return r, i
+end
+
+local function rule(s)
+  local std, i = name(s, 1)
+  if not std then return nil end
+  local off
+  off, i = hms(s, i)
+  if not off then return nil end
+  local r = { std = { off = -off, abbr = std } }
+  local dst
+  dst, i = name(s, i)
+  if not dst then return r end
+  local doff
+  doff, i = hms(s, i)
+  r.dst = { off = doff and -doff or -off + 3600, abbr = dst, dst = true }
+  if s:sub(i, i) ~= "," then return nil end
+  r.from, i = when(s, i + 1)
+  if not r.from or s:sub(i, i) ~= "," then return nil end
+  r.to = when(s, i + 1)
+  return r.to and r or nil
+end
+
+local function days(y, m, d)
+  y = m <= 2 and y - 1 or y
+  local era = (y >= 0 and y or y - 399) // 400
+  local yoe = y - era * 400
+  local doy = (153 * (m + (m > 2 and -3 or 9)) + 2) // 5 + d - 1
+  return era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
+end
+
+local function leap(y) return y % 4 == 0 and (y % 100 ~= 0 or y % 400 == 0) end
+
+-- Local seconds since the epoch when `w` happens in year `y`.
+local function moment(w, y)
+  local day
+  if w[1] == "J" then day = days(y, 1, 1) + w[2] - 1 + ((leap(y) and w[2] >= 60) and 1 or 0)
+  elseif w[1] == "n" then day = days(y, 1, 1) + w[2]
+  else
+    local m, wk, wd = w[2], w[3], w[4]
+    local first = days(y, m, 1)
+    local mday = 1 + (wd - (first + 4) % 7) % 7 + (wk - 1) * 7
+    local len = m == 12 and 31 or days(y, m + 1, 1) - first
+    while mday > len do mday = mday - 7 end
+    day = first + mday - 1
+  end
+  return day * 86400 + w.time
+end
+
+local function ruled(r, t)
+  if not r.dst then return r.std end
+  local y = os.date("!*t", t + r.std.off).year
+  local a, b = moment(r.from, y) - r.std.off, moment(r.to, y) - r.dst.off
+  local on = a < b and (t >= a and t < b) or (a >= b and not (t >= b and t < a))
+  return on and r.dst or r.std
+end
+
 -- TZif: https://www.rfc-editor.org/rfc/rfc8536
 local function load(id)
   if files[id] ~= nil then return files[id] end
@@ -61,6 +152,10 @@ local function load(id)
       local off, dst, ai = string.unpack(">i4BB", d, at + (i - 1) * 6)
       z.types[i] = { off = off, dst = dst == 1, abbr = d:match("^[^\0]*", names + ai) }
     end
+    if size == 8 then
+      local tail = d:match("^\n([^\n]*)\n", names + chars + leap * 12 + isstd + isut)
+      z.rule = tail and tail ~= "" and rule(tail) or nil
+    end
   end
   files[id] = z
   return z
@@ -74,6 +169,10 @@ function M.offset(id, t)
   if not z or #z.types == 0 then return nil end
   t = t or os.time()
   local lo, hi = 1, #z.times
+  if z.rule and (hi == 0 or t >= z.times[hi]) then
+    local ty = ruled(z.rule, t)
+    return ty.off, ty.abbr
+  end
   if hi == 0 or t < z.times[1] then
     for _, ty in ipairs(z.types) do if not ty.dst then return ty.off, ty.abbr end end
     return z.types[1].off, z.types[1].abbr

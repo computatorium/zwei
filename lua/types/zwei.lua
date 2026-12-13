@@ -540,7 +540,7 @@ zwei.fs = {}
 ---@param opts {max: integer?}? read at most `max` bytes
 ---@return string? data, string? err
 function zwei.fs.read(path, opts) end
----@param opts {append: boolean?, atomic: boolean?}? `atomic` replaces the file in one step
+---@param opts {append: boolean?, atomic: boolean?}? replaces the file in one step unless `append` or `atomic = false`
 ---@return boolean? ok, string? err
 function zwei.fs.write(path, data, opts) end
 ---@return boolean
@@ -670,10 +670,41 @@ function zwei.store.cache(key, ttl, fn, opts) end
 ---@param opts {mem: boolean?}?
 ---@return any value, integer? at
 function zwei.store.peek(key, opts) end
----Read (no value) or save a Keychain secret for this package; `ns = "kit"` shares it with kits.
+---Read (no value) or save a Keychain secret for this package; `ns = "kit"` shares it with kits. A secret once
+---found is cached for the session, so the Keychain asks at most once.
+---@async
 ---@param opts {ns: string?}?
 ---@return string|boolean?
 function zwei.store.secret(key, value, opts) end
+
+---@class zwei.sql
+zwei.sql = {}
+---@class zwei.SqlDb
+local SqlDb = {}
+---Rows as tables keyed by column name, or nil and the error. `params` binds `?`/`?N` (a list) or `:name` (keys).
+---@async
+---@param params table?
+---@return table[]? rows, string? err
+function SqlDb:query(sql, params) end
+---The first row, or nil (and the error).
+---@async
+---@return table? row, string? err
+function SqlDb:one(sql, params) end
+---Run a statement.
+---@async
+---@return {changes: integer, id: integer}? result, string? err
+function SqlDb:exec(sql, params) end
+function SqlDb:close() end
+---Open a database (created if missing). `readonly` opens it read-only; `copy` reads a snapshot of another app's
+---database with its WAL, reused while the files are unchanged. Also closes as a `<close>` variable.
+---@param opts {readonly: boolean?, copy: boolean?}?
+---@return zwei.SqlDb
+function zwei.sql.open(path, opts) end
+---Rows from a read-only snapshot of another app's database, closed afterwards; `{}` when the file doesn't exist.
+---@async
+---@param params table?
+---@return table[]? rows, string? err
+function zwei.sql.read(path, sql, params) end
 
 ---@class zwei.str
 zwei.str = {}
@@ -1168,9 +1199,10 @@ function zwei.mouse.scroll(dx, dy) end
 
 ---@class zwei.auto
 zwei.auto = {}
----@alias zwei.OsaOptions {args: any[]?, timeout: number?, check: boolean?}
+---@alias zwei.OsaOptions {args: any[]?, fill: table<string, any>?, timeout: number?, check: boolean?}
 ---Run AppleScript (JXA with `lang = "js"`); `args` reach `on run argv`. Errors are cleaned up (Automation denials
----say how to allow them); `check` raises them.
+---say how to allow them); `check` raises them. `fill` maps text in the script, such as `{input}`, to values that are
+---passed as extra arguments and read back in its place (in a string literal too), so a value never becomes code.
 ---@async
 ---@param opts (zwei.OsaOptions|{lang: "applescript"|"js"?})?
 ---@return string? out, string? err
@@ -1192,8 +1224,10 @@ function zwei.auto.rows(out, keys) end
 zwei.auto.DATE = ""
 ---@async
 function zwei.auto.shortcut(name, input, cb) end
+---Shortcut names. Lists them in the background on first use (or with `refresh`) and returns what it has so far.
+---@param refresh boolean?
 ---@return string[]
-function zwei.auto.shortcuts() end
+function zwei.auto.shortcuts(refresh) end
 ---The front (or named) browser's current tab
 ---@async
 ---@return {url: string, title: string, app: string}?, string? err
@@ -1293,8 +1327,6 @@ function zwei.menu.add(spec) end
 
 ---@class zwei.drag
 zwei.drag = {}
----@param payload zwei.Payload
-function zwei.drag.start(payload) end
 ---@param payload zwei.Payload
 ---@return zwei.Item[]
 function zwei.drag.actions(payload) end

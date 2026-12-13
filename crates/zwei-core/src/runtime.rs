@@ -105,23 +105,57 @@ fn package_files_in(root: Option<&Path>, name: &str) -> Vec<(String, String)> {
 }
 
 fn overlay_files(dir: &Path, prefix: &str, files: &mut BTreeMap<String, String>) {
+    let mut names = Vec::new();
+    walk(dir, prefix, &mut names);
+    for rel in names {
+        if let Ok(src) = std::fs::read_to_string(dir.join(&rel[prefix.len()..])) {
+            files.insert(rel, src);
+        }
+    }
+}
+
+/// Runtime files under `dir`, named `prefix` + their path below it.
+fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let rel = format!("{prefix}{name}");
         let path = entry.path();
         if entry.file_type().is_ok_and(|ty| ty.is_dir()) {
-            overlay_files(&path, &format!("{rel}/"), files);
+            walk(&path, &format!("{rel}/"), out);
         } else if matches!(
             path.extension().and_then(|ext| ext.to_str()),
             Some("lua" | "json" | "md" | "js")
         ) && path.is_file()
         {
-            if let Ok(src) = std::fs::read_to_string(path) {
-                files.insert(rel, src);
-            }
+            out.push(rel);
         }
     }
+}
+
+/// Runtime file names starting with `prefix`, including files added under `ZWEI_RUNTIME`.
+pub fn list(prefix: &str) -> Vec<String> {
+    list_in(runtime_root().as_deref(), prefix)
+}
+
+fn list_in(root: Option<&Path>, prefix: &str) -> Vec<String> {
+    let mut out: Vec<String> = embedded::FILES
+        .iter()
+        .map(|(n, _)| n.to_string())
+        .filter(|n| n.starts_with(prefix))
+        .collect();
+    let dir = &prefix[..prefix.rfind('/').map_or(0, |i| i + 1)];
+    let inside = Path::new(dir)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if let Some(root) = root.filter(|_| inside) {
+        let mut disk = Vec::new();
+        walk(&root.join(dir), dir, &mut disk);
+        out.extend(disk.into_iter().filter(|n| n.starts_with(prefix)));
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Writes a read-only copy of runtime source, creating parent folders; unchanged files are left alone.
@@ -218,10 +252,33 @@ fn stamp_file(paths: &Paths) -> std::path::PathBuf {
     paths.types.join(".options.stamp")
 }
 
-/// Whether the generated option types on disk match `stamp`.
+/// Hash of everything written by `write_types`: the version, embedded types, the guide, the paths and `options`.
+fn full_stamp(paths: &Paths, options: u64) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (
+        crate::VERSION,
+        options,
+        &paths.types,
+        &paths.config,
+        &paths.data,
+    )
+        .hash(&mut h);
+    embedded::FILES
+        .iter()
+        .filter(|(n, _)| n.starts_with("types/"))
+        .for_each(|f| f.hash(&mut h));
+    guide().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// Whether the types, guide and editor files on disk are current for option stamp `stamp`.
 pub fn types_current(paths: &Paths, stamp: u64) -> bool {
-    paths.types.join("options.lua").exists()
-        && std::fs::read_to_string(stamp_file(paths)).ok().as_deref() == Some(&stamp.to_string())
+    ["options.lua", "llms.txt", "zwei.lua"]
+        .iter()
+        .all(|f| paths.types.join(f).exists())
+        && (guide().is_empty() || paths.config.join("AGENTS.md").exists())
+        && std::fs::read_to_string(stamp_file(paths)).ok() == Some(full_stamp(paths, stamp))
 }
 
 /// Put the LuaLS type definitions on disk and point the config dir at them.
@@ -229,8 +286,7 @@ pub fn materialize(paths: &Paths, generated_options: &str) {
     write_types(paths, Some(generated_options), None);
 }
 
-/// `materialize` off the main thread; `generated_options` is `None` when
-/// the copy on disk is current.
+/// `materialize` off the main thread; the stamp is saved once the generated options are written.
 pub fn materialize_bg(paths: &Paths, generated_options: Option<String>, stamp: u64) {
     let paths = paths.clone();
     crate::writer::submit(Box::new(move || {
@@ -247,7 +303,12 @@ fn write_types(paths: &Paths, generated_options: Option<&str>, stamp: Option<u64
     if let Some(g) = generated_options.filter(|g| !g.is_empty()) {
         let written = write_if_changed(&paths.types.join("options.lua"), g).is_ok();
         match stamp.filter(|_| written) {
-            Some(s) => _ = crate::writer::atomic(&stamp_file(paths), s.to_string().as_bytes()),
+            Some(s) => {
+                agents::materialize(paths);
+                write_luarc(paths, &paths.config);
+                _ = crate::writer::atomic(&stamp_file(paths), full_stamp(paths, s).as_bytes());
+                return;
+            }
             None => _ = std::fs::remove_file(stamp_file(paths)),
         }
     }
@@ -348,6 +409,9 @@ mod tests {
             source_file(None, "zwei/builtin/files/browse.lua").unwrap()
         );
         assert_eq!(files("runtimeprobe")["init.lua"], "return 'flat'");
+        let listed = list_in(Some(&root), "zwei/builtin/files/");
+        assert!(listed.contains(&"zwei/builtin/files/nested/extra.lua".into()));
+        assert!(listed.contains(&"zwei/builtin/files/browse.lua".into()));
         assert!(files("noentry").is_empty());
         std::fs::remove_file(builtin.join("runtimeprobe.lua")).unwrap();
         assert!(builtin_packages_in(Some(&root)).contains(&"runtimeprobe".into()));

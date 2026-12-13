@@ -101,9 +101,12 @@ function probes.opt(v)
 end
 
 function probes.shortcut(v)
-  if not shortcuts or os.time() - shortcuts_at >= 60 then
-    shortcuts, shortcuts_at = {}, os.time()
-    for _, name in ipairs(zwei.auto.shortcuts()) do shortcuts[name] = true end
+  local stale = not shortcuts or os.time() - shortcuts_at >= 60
+  if stale then shortcuts_at = os.time() end
+  local names = zwei.auto.shortcuts(stale)
+  if stale or not shortcuts or shortcuts[1] ~= names then
+    shortcuts = { names }
+    for _, name in ipairs(names) do shortcuts[name] = true end
   end
   if shortcuts[v] then return true end
   return false, "Needs a Shortcut named “" .. v .. "”", { "Open Shortcuts", function()

@@ -428,7 +428,7 @@ struct FieldRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: UI.Space.xs) {
             HStack {
                 Text(title).foregroundStyle(.secondary).font(.callout)
                 Spacer()
@@ -443,7 +443,7 @@ struct FieldRow: View {
                     Button { choose() } label: { Image(systemName: "folder") }.buttonStyle(.borderless).help("Choose…")
                 }
                 Button { toggleCode() } label: {
-                    Text("fx").font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    Text("fx").font(.system(size: UI.Size.caption, weight: .semibold, design: .monospaced))
                         .foregroundStyle(code ? Color.accentColor : Color.secondary)
                 }
                 .buttonStyle(.borderless)
@@ -451,7 +451,7 @@ struct FieldRow: View {
             }
             if code || multiline {
                 TextEditor(text: $text)
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(size: UI.Size.footnote, design: .monospaced))
                     .frame(minHeight: type == "list" || type == "map" || type == "cases" ? 44 : 60, maxHeight: 160)
                     .scrollContentBackground(.hidden)
                     .onChange(of: text) { _, t in
@@ -596,7 +596,7 @@ final class Banner: NSView {
         glass.cornerRadius = 18
         icon.contentTintColor = .systemRed
         icon.symbolConfiguration = .init(pointSize: 13, weight: .semibold)
-        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.font = .systemFont(ofSize: UI.Size.footnote, weight: .medium)
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
         let stack = NSStackView(views: [icon, label])

@@ -387,10 +387,10 @@ end
 
 -- MARK: file operations
 
----Move `paths` to the Trash. Uses the Finder when Zwei may automate it (so Put Back works); otherwise moves them itself and remembers them for `zwei.files.untrash()`.
+---Move `paths` to the Trash. Inside a task, uses the Finder when Zwei may automate it (so Put Back works); otherwise moves them itself and remembers them for `zwei.files.untrash()`.
 function M.trash(paths)
   if zwei.headless then error("Only available in the Zwei app", 0) end
-  local r = N.host("files.finder", { verb = "delete", paths = paths })
+  local r = task.current() and task.call(function(done) N.host_async("files.finder", { verb = "delete", paths = paths }, done) end)
   if r == true then
     trashed = { finder = true, paths = paths }
     return #paths

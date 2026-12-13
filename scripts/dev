@@ -13,7 +13,7 @@ Usage: scripts/dev <task>
   bundle [--install [--dir DIR] [--no-launch]]
                              build dist/Zwei.app (and install it)
   release [--public] [--app APP]
-                             archive, dmg, checksums and cask in dist/
+                             archive, dmg and checksums in dist/
   dmg create|verify|verify-public APP DMG
   notices                    regenerate packaging/ThirdPartyNotices.txt
 USAGE
@@ -71,9 +71,10 @@ load_flags() {
   esac
 }
 
-# swift build with the same path maps as load_flags.
+# swift build with the same path maps as load_flags. No debug info: bundle strips it anyway,
+# and dsymutil cannot find module cache files under the remapped paths.
 swift_build() {
-  swift build -c release --package-path app \
+  swift build -c release --package-path app -debug-info-format none \
     -Xswiftc -file-prefix-map -Xswiftc "$HOME=/home/build" -Xswiftc -file-prefix-map -Xswiftc "$root=/zwei" \
     -Xcc "-ffile-prefix-map=$HOME=/home/build" -Xcc "-ffile-prefix-map=$root=/zwei" "$@"
 }
@@ -261,7 +262,6 @@ DATA
 
 release() (
   load_env
-  [ -n "${ZWEI_REPO:-}" ] || fail "Set ZWEI_REPO in release.env, for example owner/zwei."
   [ -z "$(git status --porcelain)" ] || fail "Commit or remove your changes first, so the build matches the tag."
   v=$(version)
   tagged=$(git rev-parse -q --verify "refs/tags/v$v^{commit}" || true)
@@ -319,7 +319,7 @@ release() (
   fi
   arch=$(lipo -archs "$app/Contents/MacOS/Zwei")
   [ "$(lipo -archs "$helper")" = "$arch" ] || fail "The app and CLI architectures differ."
-  case "$arch" in arm64) cask_arch=arm64 ;; x86_64) cask_arch=intel ;; *) fail "Expected one macOS build architecture, got $arch." ;; esac
+  case "$arch" in arm64|x86_64) ;; *) fail "Expected one macOS build architecture, got $arch." ;; esac
   base="Zwei-$v-macos-$arch"
   name="$base.tar.gz"
   image="$base.dmg"
@@ -348,9 +348,7 @@ release() (
   sha=$(shasum -a 256 "$work/$name" | cut -d' ' -f1)
   echo "$sha  $name" > "$work/$name.sha256"
   (cd "$work" && shasum -a 256 "$image" > "$image.sha256")
-  sed -e "s/@VERSION@/$v/g" -e "s/@SHA256@/$sha/g" -e "s#@REPO@#$ZWEI_REPO#g" \
-    -e "s/@ARCH@/$arch/g" -e "s/@CASK_ARCH@/$cask_arch/g" packaging/homebrew/zwei.rb > "$work/zwei.rb"
-  mv "$work/$name" "$work/$name.sha256" "$work/$image" "$work/$image.sha256" "$work/zwei.rb" "$dist/"
+  mv "$work/$name" "$work/$name.sha256" "$work/$image" "$work/$image.sha256" "$dist/"
   printf '%s\n' "$dist/$name" "$dist/$name.sha256" "$dist/$image" "$dist/$image.sha256"
   echo "Built for $arch only. Other Macs install with the install script, which builds from source." >&2
 )

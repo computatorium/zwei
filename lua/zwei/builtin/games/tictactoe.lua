@@ -2,7 +2,7 @@ local game, gfx = zwei.game, zwei.gfx
 local LINES <const> = { { 1, 2, 3 }, { 4, 5, 6 }, { 7, 8, 9 }, { 1, 4, 7 }, { 2, 5, 8 }, { 3, 6, 9 }, { 1, 5, 9 }, { 3, 5, 7 } }
 
 local T = game.new {
-  id = "tictactoe", title = "Tic-Tac-Toe", icon = "symbol:number",
+  id = "tictactoe", module = "zwei.builtin.games.tictactoe", title = "Tic-Tac-Toe", icon = "symbol:number",
   board = { cols = 3, rows = 3, cell = 96, gap = 10 },
   looks = {
     glass = { x = "accent", o = "pink" },

@@ -1,7 +1,7 @@
 //! Flow files: Lua that builds a node graph. Parsing projects a file onto a
 //! graph; rendering writes a graph back as formatted Lua. Statements that are
 //! not nodes or wires are kept verbatim as code.
-use crate::options::{lua_string, lua_value};
+use crate::options::{lua_key as key, lua_string, lua_value};
 use serde_json::{json, Map, Value as JV};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -287,28 +287,42 @@ pub(crate) fn decode_string(raw: &str) -> Option<String> {
     Some(out)
 }
 
-/// A literal value, or `None` if the expression is code.
-fn literal(src: &str, toks: &[Tok]) -> Option<JV> {
-    let toks: Vec<&Tok> = toks.iter().filter(|t| t.kind != Tk::Comment).collect();
-    match toks.as_slice() {
+/// A string, number or boolean literal, possibly negated; `None` for anything else.
+/// Hex numbers count only with `hex`, since workflows keep them as written code.
+pub(crate) fn scalar(src: &str, toks: &[&Tok], hex: bool) -> Option<JV> {
+    let num = |s: &str| match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(h) => i64::from_str_radix(h, 16)
+            .ok()
+            .filter(|_| hex)
+            .map(JV::from),
+        None => s.parse::<i64>().map(JV::from).ok().or_else(|| {
+            s.parse::<f64>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .map(|f| json!(f))
+        }),
+    };
+    match toks {
         [t] => match (t.kind, text(src, t)) {
             (Tk::Str, s) => decode_string(s).map(JV::String),
-            (Tk::Num, s) => s
-                .parse::<i64>()
-                .map(JV::from)
-                .ok()
-                .or_else(|| s.parse::<f64>().ok().map(|f| json!(f))),
+            (Tk::Num, s) => num(s),
             (Tk::Name, "true") => Some(JV::Bool(true)),
             (Tk::Name, "false") => Some(JV::Bool(false)),
             _ => None,
         },
-        [m, t] if text(src, m) == "-" && t.kind == Tk::Num => {
-            match literal(src, &[(*t).clone()])? {
-                JV::Number(n) if n.is_i64() => n.as_i64().and_then(i64::checked_neg).map(JV::from),
-                JV::Number(n) => n.as_f64().map(|f| json!(-f)),
-                _ => None,
-            }
-        }
+        [m, t] if text(src, m) == "-" && t.kind == Tk::Num => match num(text(src, t))? {
+            JV::Number(n) if n.is_i64() => n.as_i64().and_then(i64::checked_neg).map(JV::from),
+            JV::Number(n) => n.as_f64().map(|f| json!(-f)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A literal value, or `None` if the expression is code.
+fn literal(src: &str, toks: &[Tok]) -> Option<JV> {
+    let toks: Vec<&Tok> = toks.iter().filter(|t| t.kind != Tk::Comment).collect();
+    match toks.as_slice() {
         [open, .., close] if text(src, open) == "{" && text(src, close) == "}" => {
             let owned: Vec<Tok> = toks.iter().map(|t| (*t).clone()).collect();
             let fields = fields(src, &owned[1..owned.len() - 1]);
@@ -329,7 +343,7 @@ fn literal(src: &str, toks: &[Tok]) -> Option<JV> {
                 _ => None,
             }
         }
-        _ => None,
+        t => scalar(src, t, false),
     }
 }
 
@@ -839,20 +853,19 @@ fn scan(src: &str) -> Doc {
             .trim_end_matches("]]")
     });
     for line in layout.lines() {
+        if let Some((node, port, rest)) = line.strip_prefix("wire ").and_then(layout_wire) {
+            let mut rest = rest.split_whitespace();
+            let to = rest.next().unwrap_or("");
+            let nums: Vec<f64> = rest.filter_map(|s| s.parse().ok()).collect();
+            shapes.push(json!({ "from": node, "port": port, "to": to, "tension": nums.first().copied().unwrap_or(1.0),
+                                 "points": nums.get(1..).unwrap_or(&[]).chunks(2).filter(|c| c.len() == 2).map(|c| json!([c[0], c[1]])).collect::<Vec<_>>() }));
+            continue;
+        }
         let parts: Vec<&str> = line.split_whitespace().collect();
-        match parts.as_slice() {
-            ["wire", from, to, rest @ ..] => {
-                let (node, port) = from.split_once('.').unwrap_or((from, "out"));
-                let nums: Vec<f64> = rest.iter().filter_map(|s| s.parse().ok()).collect();
-                shapes.push(json!({ "from": node, "port": port, "to": to, "tension": nums.first().copied().unwrap_or(1.0),
-                                     "points": nums.get(1..).unwrap_or(&[]).chunks(2).filter(|c| c.len() == 2).map(|c| json!([c[0], c[1]])).collect::<Vec<_>>() }));
+        if let [id, x, y, ..] = parts.as_slice() {
+            if let (Ok(x), Ok(y)) = (x.parse::<f64>(), y.parse::<f64>()) {
+                positions.insert(id.to_string(), json!([x, y]));
             }
-            [id, x, y, ..] => {
-                if let (Ok(x), Ok(y)) = (x.parse::<f64>(), y.parse::<f64>()) {
-                    positions.insert(id.to_string(), json!([x, y]));
-                }
-            }
-            _ => {}
         }
     }
     for n in nodes.iter_mut() {
@@ -874,6 +887,38 @@ fn scan(src: &str) -> Doc {
     }
     d.graph = json!({ "meta": meta, "computedMeta": computed_meta || !has_constructor, "module": module_var, "var": flow_var, "nodes": nodes, "wires": wires, "code": code });
     d
+}
+
+/// `node.port rest` from a layout `wire` line; the port is bare or a quoted Lua string.
+fn layout_wire(line: &str) -> Option<(&str, String, &str)> {
+    let line = line.trim_start();
+    let end = line
+        .find(|c: char| c == '.' || c.is_whitespace())
+        .unwrap_or(line.len());
+    let (node, tail) = line.split_at(end);
+    let Some(tail) = tail.strip_prefix('.') else {
+        return Some((node, "out".into(), tail));
+    };
+    if tail.starts_with('"') {
+        let t = lex(tail).into_iter().next().filter(|t| t.kind == Tk::Str)?;
+        return Some((node, decode_string(&tail[..t.end])?, &tail[t.end..]));
+    }
+    let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+    Some((node, tail[..end].to_string(), &tail[end..]))
+}
+
+/// A wire port as written in the layout comment: bare when it is a plain word, else quoted with `]` escaped.
+fn layout_port(p: &str) -> String {
+    let plain = !p.is_empty()
+        && !p.starts_with('"')
+        && !p
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == ']');
+    if plain {
+        p.to_string()
+    } else {
+        lua_string(p).replace(']', "\\093")
+    }
 }
 
 pub fn parse(src: &str) -> JV {
@@ -926,14 +971,6 @@ pub fn ident(s: &str) -> bool {
         && !s.starts_with(|c: char| c.is_ascii_digit())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !KEYWORDS.contains(&s)
-}
-
-fn key(k: &str) -> String {
-    if ident(k) {
-        k.to_string()
-    } else {
-        format!("[{}]", lua_string(k))
-    }
 }
 
 fn long_ok(s: &str) -> bool {
@@ -1016,10 +1053,16 @@ fn table(args: &[JV], head: usize) -> String {
     }
 }
 
-fn node_line(var: &str, n: &JV) -> Option<String> {
-    let (id, kind) = (n["id"].as_str()?, n["kind"].as_str()?);
-    if !ident(id) || !ident(kind) {
-        return None;
+fn node_line(var: &str, n: &JV) -> Result<String, String> {
+    let (id, kind) = (
+        n["id"].as_str().unwrap_or(""),
+        n["kind"].as_str().unwrap_or(""),
+    );
+    if !ident(id) {
+        return Err(bad_id(id));
+    }
+    if !ident(kind) {
+        return Err(format!("Step `{id}` has no valid block kind."));
     }
     let mut out = String::new();
     if let Some(c) = n["comment"].as_str().filter(|c| !c.trim().is_empty()) {
@@ -1030,7 +1073,11 @@ fn node_line(var: &str, n: &JV) -> Option<String> {
     let empty = vec![];
     out.push_str(&head);
     out.push_str(&table(n["args"].as_array().unwrap_or(&empty), head.len()));
-    Some(out)
+    Ok(out)
+}
+
+fn bad_id(id: &str) -> String {
+    format!("Rename step `{id}`: use letters, digits and _, not starting with a digit or a Lua keyword.")
 }
 
 /// Metadata keys in file order, then name, icon and summary, then the rest alphabetically.
@@ -1167,9 +1214,7 @@ fn render_body(g: &JV) -> Result<String, String> {
         out.push('\n');
     }
     for n in nodes {
-        let Some(line) = node_line(var, n) else {
-            continue;
-        };
+        let line = node_line(var, n)?;
         let id = n["id"].as_str().unwrap_or("");
         let before: Vec<&JV> = codes
             .iter()
@@ -1221,7 +1266,7 @@ fn render_layout(g: &JV) -> String {
         let mut line = format!(
             "wire {}.{} {} {:.2}",
             w["from"].as_str().unwrap_or(""),
-            w["port"].as_str().unwrap_or("out"),
+            layout_port(w["port"].as_str().unwrap_or("out")),
             w["to"].as_str().unwrap_or(""),
             t.unwrap_or(1.0)
         );
@@ -1298,16 +1343,24 @@ fn patch(src: &str, base: usize, mut edits: Vec<(Span, String)>) -> String {
 }
 
 /// One kept node statement, patched where the graph changed it.
-fn node_edit(src: &str, st: &Stmt, at: &NodeAt, old: &JV, new: &JV, var: &str) -> Option<String> {
+fn node_edit(
+    src: &str,
+    st: &Stmt,
+    at: &NodeAt,
+    old: &JV,
+    new: &JV,
+    var: &str,
+) -> Result<String, String> {
     if old["kind"] != new["kind"] {
         return node_line(var, new);
     }
     let mut edits = Vec::new();
     if old["id"] != new["id"] {
-        edits.push((
-            at.id.clone(),
-            new["id"].as_str().filter(|s| ident(s))?.to_string(),
-        ));
+        let id = new["id"].as_str().unwrap_or("");
+        if !ident(id) {
+            return Err(bad_id(id));
+        }
+        edits.push((at.id.clone(), id.to_string()));
     }
     let comment = |n: &JV| n["comment"].as_str().unwrap_or("").trim_end().to_string();
     if comment(old) != comment(new) {
@@ -1339,7 +1392,57 @@ fn node_edit(src: &str, st: &Stmt, at: &NodeAt, old: &JV, new: &JV, var: &str) -
             edits.push((at.table.clone(), table(na, head)));
         }
     }
-    Some(patch(&src[st.lead..st.end], st.lead, edits))
+    Ok(patch(&src[st.lead..st.end], st.lead, edits))
+}
+
+/// Rewrites references to renamed node locals in Lua `code`. Fails when the code
+/// declares one of the names itself or already uses a new name, since a rewrite could change its meaning.
+fn rename_refs(code: &str, map: &[(String, String)]) -> Result<String, String> {
+    if map.is_empty() {
+        return Ok(code.to_string());
+    }
+    let toks = lex(code);
+    let sig: Vec<&Tok> = toks.iter().filter(|t| t.kind != Tk::Comment).collect();
+    let to = |s: &str| map.iter().find(|(o, _)| o == s).map(|(_, n)| n.clone());
+    let refuse = |s: &str| {
+        let (a, b) = map
+            .iter()
+            .find(|(o, n)| o == s || n == s)
+            .cloned()
+            .unwrap_or_default();
+        Err(format!(
+            "Cannot rename `{a}` to `{b}`: the workflow’s Lua code declares or uses `{s}`. Rename it in the Lua source."
+        ))
+    };
+    let (mut edits, mut depth, mut decl, mut last_name) = (Vec::new(), 0i32, false, false);
+    for (i, t) in sig.iter().enumerate() {
+        let s = text(code, t);
+        let name = t.kind == Tk::Name && ident(s);
+        if decl && (name && last_name || matches!(s, "=" | "in" | ")")) {
+            decl = false;
+        }
+        match (t.kind, s) {
+            (Tk::Sym, "{") => depth += 1,
+            (Tk::Sym, "}") => depth -= 1,
+            (Tk::Name, "local" | "for" | "function") => decl = true,
+            _ => {}
+        }
+        last_name = name;
+        if !name || to(s).is_none() && !map.iter().any(|(_, n)| n == s) {
+            continue;
+        }
+        let prev = i.checked_sub(1).map_or("", |j| text(code, sig[j]));
+        let next = sig.get(i + 1).map_or("", |n| text(code, n));
+        let key = depth > 0 && next == "=" && matches!(prev, "{" | "," | ";");
+        if matches!(prev, "." | ":" | "::") || key {
+            continue;
+        }
+        match to(s) {
+            Some(n) if !decl => edits.push((t.start..t.end, n)),
+            _ => return refuse(s),
+        }
+    }
+    Ok(patch(code, 0, edits))
 }
 
 /// Applies a graph to the source it came from, keeping every untouched statement,
@@ -1383,6 +1486,26 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
             taken[i] = true;
         }
     }
+    let renames: Vec<(String, String)> = on
+        .iter()
+        .zip(&to_new)
+        .filter_map(|(o, j)| {
+            let (a, b) = (o["id"].as_str()?, nn[(*j)?]["id"].as_str()?);
+            (a != b).then(|| (a.to_string(), b.to_string()))
+        })
+        .collect();
+    let mut nn = nn.clone();
+    for n in nn.iter_mut() {
+        for a in n["args"].as_array_mut().into_iter().flatten() {
+            if let Some(c) = a["code"].as_str() {
+                match rename_refs(c, &renames) {
+                    Ok(c) => a["code"] = JV::String(c),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+        }
+    }
+    let nn = &nn;
     let renamed = |id: &str| -> String {
         on.iter()
             .position(|o| o["id"] == id)
@@ -1446,12 +1569,8 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
                 Some(j) => {
                     node_anchor = Some(i);
                     match node_edit(src, st, &d.nodes[*k], &on[*k], &nn[j], var) {
-                        Some(s) => Some(s),
-                        None => {
-                            return Some(Err(
-                                "Name workflow steps with letters, digits and _.".into()
-                            ))
-                        }
+                        Ok(s) => Some(s),
+                        Err(e) => return Some(Err(e)),
                     }
                 }
             },
@@ -1484,7 +1603,10 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
                 match codes.iter().position(|c| *c == raw) {
                     Some(j) => {
                         codes[j] = None;
-                        verbatim()
+                        match rename_refs(&src[st.lead..st.end], &renames) {
+                            Ok(c) => Some(c),
+                            Err(e) => return Some(Err(e)),
+                        }
                     }
                     None => None,
                 }
@@ -1504,14 +1626,17 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
     });
     let sep = |a: Option<usize>| if a.is_some() { "\n" } else { "\n\n" };
     for c in codes.into_iter().flatten() {
-        after[anchor].push_str(&format!("\n\n{}", c.trim_end()));
+        match rename_refs(c.trim_end(), &renames) {
+            Ok(c) => after[anchor].push_str(&format!("\n\n{c}")),
+            Err(e) => return Some(Err(e)),
+        }
     }
     let mut fresh = Vec::new();
     for (j, n) in nn.iter().enumerate() {
         if !taken[j] {
             match node_line(var, n) {
-                Some(line) => fresh.push(line),
-                None => return Some(Err("Name workflow steps with letters, digits and _.".into())),
+                Ok(line) => fresh.push(line),
+                Err(e) => return Some(Err(e)),
             }
         }
     }
@@ -1773,5 +1898,53 @@ return f
         let again = parse(&out);
         assert_eq!(again, g);
         assert_eq!(render(&again).unwrap(), out);
+    }
+
+    #[test]
+    fn renaming_a_step_rewrites_its_references_in_kept_code() {
+        let src = "local flow = require \"zwei.flow\"\nlocal f = flow.new { name = \"R\" }\n\nlocal a = f:start {}\nlocal b = f:filter { function(x) return a.out ~= x end }\n\nlocal function peek() return a, { a = 1 }, t.a end\n\nf:wire(a, b)\n\nreturn f\n";
+        let rename = |src: &str| {
+            let mut g = parse(src);
+            g["nodes"][0]["id"] = json!("first");
+            g["wires"][0]["from"] = json!("first");
+            render_edit(&g, Some(src))
+        };
+        let out = rename(src).unwrap();
+        assert!(out.contains("local first = f:start {}"), "{out}");
+        assert!(out.contains("return first.out ~= x"), "{out}");
+        assert!(out.contains("return first, { a = 1 }, t.a end"), "{out}");
+        assert!(out.contains("f:wire(first, b)"), "{out}");
+        assert_eq!(render_edit(&parse(&out), Some(&out)).unwrap(), out);
+        let shadow = src.replace("function peek()", "function peek(a)");
+        assert!(rename(&shadow).unwrap_err().contains("`a`"));
+        assert!(rename(&src.replace("t.a end", "first end")).is_err());
+    }
+
+    #[test]
+    fn layout_ports_with_spaces_and_brackets_round_trip() {
+        let mut g = parse(SAMPLE);
+        for port in ["light mode", "a]]b", "q\"x"] {
+            g["wires"][4]["port"] = json!(port);
+            g["wires"][4]["points"] = json!([[1.0, 2.0]]);
+            let out = render(&g).unwrap();
+            let again = parse(&out);
+            assert_eq!(again["wires"], g["wires"], "{out}");
+            assert_eq!(render(&again).unwrap(), out);
+        }
+        let old = SAMPLE.replace(
+            "wire images.no none 0.60 520 200",
+            "wire images.no none 0.60 520 200\nfiles 1 2",
+        );
+        assert_eq!(parse(&old)["wires"][4]["points"], json!([[520.0, 200.0]]));
+    }
+
+    #[test]
+    fn invalid_step_ids_are_refused_not_dropped() {
+        let mut g = parse(SAMPLE);
+        g["nodes"][0]["id"] = json!("2 fast");
+        assert!(render(&g).unwrap_err().contains("`2 fast`"));
+        assert!(render_edit(&g, Some(SAMPLE))
+            .unwrap_err()
+            .contains("`2 fast`"));
     }
 }

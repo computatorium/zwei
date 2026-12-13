@@ -1,5 +1,3 @@
-local N <const> = _zwei_native
-
 local M = {}
 
 local function kinds(p)
@@ -10,8 +8,6 @@ local function kinds(p)
   if p.image then k.image = true end
   return k
 end
-
-function M.start(payload) return N.host("drag.start", payload) end
 
 function M.summary(p)
   if p.files and #p.files > 0 then

@@ -1781,15 +1781,39 @@ final class Switcher: NSObject, ObservableObject {
 
     // MARK: Lua
 
-    func describe(fresh: Bool, mode m: String?) -> [[String: Any]] {
-        if active { return items.map(\.dict) }
+    /// Regular apps' pids when `describe` needs a new window snapshot first.
+    private func stale(fresh: Bool) -> [pid_t]? {
+        if active { return nil }
         if !cfgLoaded { reload() }
-        if fresh && Date().timeIntervalSince(snapshotAt) > 0.5 || snap.isEmpty {
-            let pids = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map(\.processIdentifier)
-            snap = Switcher.windows(pids)
-            zorderSnapshot = Self.zorder()
-            snapshotAt = Date()
+        guard fresh && Date().timeIntervalSince(snapshotAt) > 0.5 || snap.isEmpty else { return nil }
+        return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map(\.processIdentifier)
+    }
+
+    private func adopt(_ w: [WinRec], _ order: [(pid_t, CGWindowID)]) {
+        snap = w
+        zorderSnapshot = order
+        snapshotAt = Date()
+    }
+
+    /// Items for Lua; snapshots windows on the AX queue and replies later when called with `host_async`.
+    func describe(_ a: [String: Any]) -> Any? {
+        let pids = stale(fresh: a.bool("fresh")), m = a["mode"] as? String
+        guard a["_reply"] != nil else {
+            if let pids { adopt(Switcher.windows(pids), Self.zorder()) }
+            return built(m)
         }
+        AX.q.async {
+            let w = pids.map { (Switcher.windows($0), Self.zorder()) }
+            DispatchQueue.main.async {
+                if let w { self.adopt(w.0, w.1) }
+                Host.reply(a, self.built(m))
+            }
+        }
+        return nil
+    }
+
+    private func built(_ m: String?) -> [[String: Any]] {
+        if active { return items.map(\.dict) }
         let saved = override
         override = (m, nil)
         defer { override = saved }
@@ -1819,7 +1843,7 @@ final class Switcher: NSObject, ObservableObject {
         }
         Host.on("switcher.hide") { _ in Switcher.shared.cancel(); return nil }
         Host.on("switcher.state") { _ in Switcher.shared.state }
-        Host.on("switcher.items") { a in Switcher.shared.describe(fresh: a.bool("fresh"), mode: a["mode"] as? String) }
+        Host.on("switcher.items") { a in Switcher.shared.describe(a) }
         Host.on("switcher.mru") { _ in Switcher.shared.recent }
         Host.on("switcher.step") { a in
             let s = Switcher.shared

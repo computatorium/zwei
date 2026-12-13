@@ -120,6 +120,14 @@ pub extern "C" fn zwei_pump() {
     }
 }
 
+/// Run quit handlers and wait for pending writes; call once before the app exits.
+#[no_mangle]
+pub extern "C" fn zwei_shutdown() {
+    if let Some(core) = core() {
+        let _ = catch_unwind(AssertUnwindSafe(|| core.shutdown()));
+    }
+}
+
 /// Draw `target` and return its display list, valid until the next call.
 ///
 /// # Safety

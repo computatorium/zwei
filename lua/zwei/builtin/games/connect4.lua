@@ -2,7 +2,8 @@ local game, gfx = zwei.game, zwei.gfx
 local COLS <const>, ROWS <const> = 7, 6
 
 local C = game.new {
-  id = "connect4", title = "Connect Four", icon = "symbol:circle.grid.3x3.fill", fall = true,
+  id = "connect4", module = "zwei.builtin.games.connect4", title = "Connect Four", icon = "symbol:circle.grid.3x3.fill",
+  fall = true,
   board = { cols = COLS, rows = ROWS, cell = 58, gap = 6 },
   levels = { easy = { depth = 2, noise = 0.3 }, medium = { depth = 6, budget = 1 }, hard = { depth = 42, budget = 2.5 } },
   looks = {

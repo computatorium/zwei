@@ -1,4 +1,4 @@
-use super::rank::{rank, Pattern, Scope, Section, Tuning};
+use super::rank::{rank, EmptyKey, Pattern, Scope, Section, Tuning};
 use super::{cancel_dynamic, ensure_loaded, run_dynamic, view_info, ResultRef};
 use crate::conv::{json_str, str_field};
 use crate::state::{Client, State};
@@ -20,8 +20,9 @@ struct Row {
 
 fn expand(st: &State, text: &str) -> Option<String> {
     let (word, rest) = text.split_once(' ')?;
-    let map = st.opt("launcher.keywords");
-    let to = map.get(word.to_lowercase())?.as_str()?;
+    let to = st.options.borrow().with("launcher.keywords", |m| {
+        m.get(word.to_lowercase())?.as_str().map(String::from)
+    })?;
     let rest = rest.trim_start();
     let tight = to.chars().count() == 1 && !to.chars().all(char::is_alphanumeric);
     Some(if tight {
@@ -40,13 +41,13 @@ fn named(name: &str, s: &super::Source, sources: &[super::Source]) -> bool {
 }
 
 fn names(st: &State, key: &str) -> Vec<String> {
-    match st.opt(key) {
-        serde_json::Value::Array(a) => a
-            .iter()
+    st.options.borrow().with(key, |v| {
+        v.as_array()
+            .into_iter()
+            .flatten()
             .filter_map(|v| v.as_str().map(String::from))
-            .collect(),
-        _ => Vec::new(),
-    }
+            .collect()
+    })
 }
 
 fn lookup(map: &serde_json::Value, s: &super::Source, sources: &[super::Source]) -> Option<f64> {
@@ -250,12 +251,10 @@ fn tuning(st: &State) -> Tuning {
     let d = Tuning::default();
     let n = |k: &str, v: f32| st.opt_num(k, v as f64) as f32;
     Tuning {
-        substring: st.opt("search.match").as_str() == Some("substring"),
-        case: st
-            .opt("search.case")
-            .as_str()
-            .unwrap_or("ignore")
-            .to_string(),
+        substring: st.opt_is("search.match", "substring"),
+        case: st.options.borrow().with("search.case", |v| {
+            v.as_str().unwrap_or("ignore").to_string()
+        }),
         strictness: n("search.strictness", d.strictness),
         frecency: n("search.rank.frecency", d.frecency),
         prefix: n("search.rank.prefix", d.prefix),
@@ -483,7 +482,7 @@ pub fn query(
             rooted,
             learned: &learned,
             suggestions: st.opt_num("launcher.suggestions", 6.0) as usize,
-            browse: st.opt("launcher.empty").as_str() == Some("all"),
+            browse: st.opt_is("launcher.empty", "all"),
             limit,
             tune: &tune,
             weights: &weights,
@@ -492,7 +491,35 @@ pub fn query(
             client,
         };
         let (hits, n, seen) = {
-            let (h, n) = rank(&sources, &active, &scope, &frec, &mut matcher);
+            let (h, n) = if rooted && pattern.is_none() {
+                let key = EmptyKey {
+                    client: slot,
+                    limit,
+                    suggestions: scope.suggestions,
+                    browse: scope.browse,
+                    frecency: (frec.gen, frec.minute()),
+                    sources: active
+                        .iter()
+                        .map(|&i| {
+                            let s = &sources[i];
+                            (s.uid, s.loaded, s.dynamic[slot].revision)
+                        })
+                        .collect(),
+                    priorities: priorities.clone(),
+                    weights: weights.clone(),
+                };
+                let mut cache = st.empty_rank.borrow_mut();
+                match &*cache {
+                    Some((k, h, n)) if *k == key => (h.clone(), *n),
+                    _ => {
+                        let (h, n) = rank(&sources, &active, &scope, &frec, &mut matcher);
+                        *cache = Some((key, h.clone(), n));
+                        (h, n)
+                    }
+                }
+            } else {
+                rank(&sources, &active, &scope, &frec, &mut matcher)
+            };
             (
                 h,
                 n,

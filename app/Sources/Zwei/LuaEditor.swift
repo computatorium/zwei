@@ -3,17 +3,19 @@ import AppKit
 /// Lua 5.4 colouring from one pass over UTF-16: long brackets, escapes, attribs, labels, `---@` tags.
 enum LuaHighlight {
     static let keywords: Set<String> = LuaLexer.keywords.subtracting(["true", "false", "nil"])
-    static let builtins: Set<String> = ["assert", "collectgarbage", "dofile", "error", "getmetatable", "ipairs", "load",
-        "loadfile", "next", "pairs", "pcall", "print", "rawequal", "rawget", "rawlen", "rawset", "require", "select",
-        "setmetatable", "tonumber", "tostring", "type", "warn", "xpcall"]
-    static let modules: Set<String> = ["string", "table", "math", "os", "io", "coroutine", "utf8", "debug", "package",
-        "_G", "_ENV", "zwei"]
 
-    static func spans(_ u: [UInt16]) -> (spans: [Span], lines: [Int]) {
-        var out: [Span] = [], lines = [0]
+    /// What carries over a line break between tokens: the last word and symbol.
+    struct State: Equatable { var word = "", sym: UInt16 = 0 }
+
+    /// Lexes from line start `from` in `state`. Returns the line starts after `from`, each with its state when it falls
+    /// between tokens; `stop(offset, state)` at such a line start ends early when it returns true.
+    static func lex(_ u: [UInt16], from: Int = 0, _ state: State = State(), stop: (Int, State) -> Bool = { _, _ in false })
+        -> (spans: [Span], lines: [Int], states: [State?], end: Int) {
+        var out: [Span] = [], lines: [Int] = [], states: [State?] = []
         let n = u.count
-        var i = 0
-        var prevWord = "", prevSym: UInt16 = 0
+        var i = from
+        var prevWord = state.word, prevSym = state.sym
+        func nl(_ k: Int) { lines.append(k); states.append(nil) }
         @inline(__always) func at(_ k: Int) -> UInt16 { k < n ? u[k] : 0 }
         func put(_ a: Int, _ b: Int, _ t: Tok) { if b > a { out.append(Span(a: Int32(a), b: Int32(b), t: t)) } }
         func level(_ k: Int) -> Int? {
@@ -25,7 +27,7 @@ enum LuaHighlight {
         func long(_ from: Int, _ eq: Int) -> Int {
             var j = from
             while j < n {
-                if u[j] == 10 { lines.append(j + 1) }
+                if u[j] == 10 { nl(j + 1) }
                 if u[j] == 93 {
                     var k = j + 1
                     while at(k) == 61 { k += 1 }
@@ -38,7 +40,14 @@ enum LuaHighlight {
         func word(_ a: Int, _ b: Int) -> String { String(decoding: u[a..<b], as: UTF16.self) }
         while i < n {
             let c = u[i]
-            if c == 10 { lines.append(i + 1); i += 1; continue }
+            if c == 10 {
+                i += 1
+                let st = State(word: prevWord, sym: prevSym)
+                lines.append(i)
+                states.append(st)
+                if stop(i, st) { return (out, lines, states, i) }
+                continue
+            }
             if c == 32 || c == 9 || c == 13 || c == 11 || c == 12 { i += 1; continue }
             let s = i
             if c == 45, at(i + 1) == 45 {
@@ -71,9 +80,9 @@ enum LuaHighlight {
                         switch at(i) {
                         case 120: i += 3
                         case 117: while i < n, u[i] != 125, u[i] != 10 { i += 1 }; i += 1
-                        case 122: i += 1; while i < n, [9, 10, 13, 32].contains(u[i]) { if u[i] == 10 { lines.append(i + 1) }; i += 1 }
+                        case 122: i += 1; while i < n, [9, 10, 13, 32].contains(u[i]) { if u[i] == 10 { nl(i + 1) }; i += 1 }
                         case 48...57: var d = 0; while d < 3, LuaLexer.digit(at(i)) { i += 1; d += 1 }
-                        case 10: lines.append(i + 1); i += 1
+                        case 10: nl(i + 1); i += 1
                         default: i += 1
                         }
                         i = min(i, n)
@@ -119,8 +128,8 @@ enum LuaHighlight {
                 else if prevWord == "goto" { put(s, i, .tag) }
                 else if prevWord == "function" || (prevSym == 58 && next == 40) || next == 40 || next == 34 || next == 39 || next == 123 {
                     put(s, i, prevWord == "function" ? .decl : .function)
-                } else if !member && builtins.contains(w) { put(s, i, .function) }
-                else if !member && modules.contains(w) { put(s, i, .type) }
+                } else if !member && LuaLexer.builtins.contains(w) { put(s, i, .function) }
+                else if !member && LuaLexer.modules.contains(w) { put(s, i, .type) }
                 prevWord = w; prevSym = 0
                 continue
             }
@@ -139,7 +148,7 @@ enum LuaHighlight {
             prevSym = c
             if c != 46 && c != 58 { prevWord = "" }
         }
-        return (out, lines)
+        return (out, lines, states, n)
     }
 }
 
@@ -159,6 +168,9 @@ final class CodeView: LuaSemanticTextView {
     var unit = "  "
     private(set) var lines = [0]
     private var spans: [Span] = []
+    /// The text as last lexed and each line start's lexer state (nil inside a long string or comment).
+    private var src: [UInt16] = []
+    private var states: [LuaHighlight.State?] = [LuaHighlight.State()]
     private var issueLines: [Int: String] = [:]
     private var matched: [NSRange] = []
     private var hoverTimer: Timer?
@@ -228,9 +240,7 @@ final class CodeView: LuaSemanticTextView {
             ts.setAttributes([.font: font ?? Syntax.font(12.5), .foregroundColor: NSColor.labelColor], range: NSRange(location: 0, length: n))
             ts.endEditing()
         }
-        let lexed = LuaHighlight.spans(Array(string.utf16))
-        spans = lexed.spans
-        lines = lexed.lines
+        relex(full: true)
         paint()
         gutter?.refresh()
     }
@@ -267,9 +277,9 @@ final class CodeView: LuaSemanticTextView {
 
     override func didChangeText() {
         super.didChangeText()
-        let lexed = LuaHighlight.spans(Array(string.utf16))
-        spans = lexed.spans
-        if lexed.lines.count != lines.count { lines = lexed.lines; gutter?.refresh() } else { lines = lexed.lines }
+        let count = lines.count
+        relex(full: false)
+        if lines.count != count { gutter?.refresh() }
         paint()
         if popup.isVisible { refilter() }
     }
@@ -280,6 +290,41 @@ final class CodeView: LuaSemanticTextView {
             issueLines[line(of: issue.range.location)] = issue.message
         }
         gutter?.refresh()
+    }
+
+    /// Re-lexes from the first changed line until the lexer state matches the old lex again.
+    private func relex(full: Bool) {
+        let u = Array(string.utf16), old = src
+        src = u
+        let m = min(old.count, u.count)
+        var p = 0, q = 0
+        while p < m, old[p] == u[p] { p += 1 }
+        if !full, p == m, old.count == u.count { return }
+        while q < m - p, old[old.count - 1 - q] == u[u.count - 1 - q] { q += 1 }
+        var l = full ? 0 : line(of: p)
+        while l > 0, states[l] == nil { l -= 1 }
+        let start = lines[l], delta = u.count - old.count, changed = u.count - q
+        var at: Int?
+        let r = LuaHighlight.lex(u, from: start, states[l] ?? LuaHighlight.State()) { x, st in
+            guard !full, x >= changed else { return false }
+            let k = line(of: x - delta)
+            guard lines[k] == x - delta, states[k] == st else { return false }
+            at = k
+            return true
+        }
+        var a = 0, b = spans.count
+        while a < b { let mid = (a + b) / 2; if Int(spans[mid].a) < start { a = mid + 1 } else { b = mid } }
+        var sp = Array(spans[..<a]) + r.spans
+        var ls = Array(lines[...l]) + r.lines, ss = Array(states[...l]) + r.states
+        if let k = at {
+            let from = Int32(r.end - delta), d = Int32(delta)
+            var t = a
+            while t < spans.count, spans[t].a < from { t += 1 }
+            sp += spans[t...].map { Span(a: $0.a + d, b: $0.b + d, t: $0.t) }
+            ls += lines[(k + 1)...].map { $0 + delta }
+            ss += states[(k + 1)...]
+        }
+        (spans, lines, states) = (sp, ls, ss)
     }
 
     @objc private func scrolled() {
@@ -806,6 +851,9 @@ final class LuaGutter: NSRulerView {
     required init(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+    /// Numbers only: NSRulerView's own background would cover the glass behind the editor.
+    override func draw(_ dirtyRect: NSRect) { drawHashMarksAndLabels(in: dirtyRect) }
 
     func refresh() {
         guard let code else { return }

@@ -1,6 +1,14 @@
 local N <const> = _zwei_native
+local task <const> = zwei._task
 
 local M = {}
+
+-- Off the main thread inside a task; a direct call elsewhere.
+local function host(op, args)
+  if zwei.headless or not task.current() then return N.host(op, args) end
+  return task.call(function(done) N.host_async(op, args, done) end)
+end
+M._host = host
 local Win = {}
 Win.__index = Win
 
@@ -8,27 +16,27 @@ local function wrap(t) return t and setmetatable(t, Win) end
 
 function M.list(o)
   local out = {}
-  for i, w in ipairs(N.host("win.list", o or {}) or {}) do out[i] = wrap(w) end
+  for i, w in ipairs(host("win.list", o or {}) or {}) do out[i] = wrap(w) end
   return out
 end
 
-function M.front() return wrap(N.host("win.front", {})) end
+function M.front() return wrap(host("win.front", {})) end
 
 local function identity(w)
   return { id = w.id, pid = w.pid, app_id = w.app_id, path = w.path, _started = w._started }
 end
 
-function Win:focus() return N.host("win.focus", identity(self)) end
-function Win:close() return N.host("win.close", identity(self)) end
+function Win:focus() return host("win.focus", identity(self)) end
+function Win:close() return host("win.close", identity(self)) end
 function Win:minimize(on)
   local args = identity(self)
   args.on = on ~= false
-  return N.host("win.minimize", args)
+  return host("win.minimize", args)
 end
 function Win:fullscreen(on)
   local args = identity(self)
   args.on = on ~= false
-  return N.host("win.fullscreen", args)
+  return host("win.fullscreen", args)
 end
 
 local units <const> = {
@@ -58,7 +66,7 @@ function Win:move(to, o)
   args.preset = type(frame) == "string" and frame or nil
   args.unit = type(to) == "string" or o.unit
   args.gap, args.animate = o.gap or 0, o.animate
-  return N.host("win.move", args)
+  return host("win.move", args)
 end
 
 M.wrap = wrap
@@ -68,7 +76,7 @@ local S = {}
 function S.show(o) return N.host("switcher.show", o or {}) end
 function S.hide() return N.host("switcher.hide", {}) end
 function S.state() return N.host("switcher.state", {}) end
-function S.items(o) return N.host("switcher.items", o or {}) or {} end
+function S.items(o) return host("switcher.items", o or {}) or {} end
 function S.step(n) return N.host("switcher.step", { by = n or 1 }) end
 function S.select(i) return N.host("switcher.step", { to = i }) end
 function S.key(chord) return N.host("switcher.key", { key = chord }) end

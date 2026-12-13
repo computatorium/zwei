@@ -145,26 +145,45 @@ end
 
 local function quoted(s) return '"' .. s:gsub('[\\"]', "\\%0") .. '"' end
 
+-- In a task the CLI waits on `security` without blocking; elsewhere it has to block.
+local function security(argv, o)
+  if task.current() then return zwei.proc.run(argv, o) end
+  return N.proc_run_sync(argv, o)
+end
+
 local function keychain(service, key, value)
   if not zwei.headless then
-    if value == nil then return N.host("kc.get", { service = service, account = key }) end
-    return N.host("kc.set", { service = service, account = key, value = value }) == true
+    local args <const> = { service = service, account = key, value = value }
+    local r <const> = zwei.win._host(value == nil and "kc.get" or "kc.set", args)
+    if value == nil then return r end
+    return r == true
   end
   if value == nil then
-    local r = N.proc_run_sync({ "security", "find-generic-password", "-s", service, "-a", key, "-w" }, {})
+    local r = security({ "security", "find-generic-password", "-s", service, "-a", key, "-w" }, { timeout = 30 })
     return r.ok and (r.stdout:gsub("\n$", "")) or nil
   end
   if tostring(value):find("[\r\n]") then return false end
   local cmd = "add-generic-password -U -s " .. quoted(service) .. " -a " .. quoted(key) .. " -w " .. quoted(tostring(value))
-  local r = N.proc_run_sync({ "security", "-i" }, { stdin = cmd .. "\n" })
+  local r = security({ "security", "-i" }, { stdin = cmd .. "\n", timeout = 30 })
   return r.ok and r.stderr == ""
 end
 
+local secrets <const> = {}
+
 -- The secret never goes on a command line: the app uses the Security framework, the CLI pipes to `security -i`.
 ---Read (no value) or save a Keychain secret for this package, or for `o.ns` (`"kit"` is shared by kits).
+---Found secrets are cached for the session, so the Keychain is asked (and may prompt) once.
 function M.secret(key, value, o)
-  local r = keychain("zwei." .. (o and o.ns or N.owner() or "user"), key, value)
-  if value ~= nil then zwei.has.reset("secret") end
+  local service = "zwei." .. (o and o.ns or N.owner() or "user")
+  local id = service .. "\0" .. key
+  if value == nil then
+    local hit = secrets[id] or keychain(service, key)
+    secrets[id] = hit
+    return hit
+  end
+  local r = keychain(service, key, value)
+  secrets[id] = nil
+  zwei.has.reset("secret")
   return r
 end
 

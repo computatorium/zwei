@@ -272,7 +272,8 @@ struct DisplayList {
                 let radius = f()
                 let src = str()
                 guard Self.drawable(r, ctx) else { break }
-                let img = src.contains(":") ? Icons.image(src, size: max(r.width, r.height)) : Self.file(src)
+                let img = Icons.cached(src, size: max(r.width, r.height))
+                if img == nil { Self.missed = true }
                 if let img {
                     ctx.saveGState()
                     if radius > 0 {
@@ -293,8 +294,8 @@ struct DisplayList {
     }
 
     nonisolated(unsafe) private static var symbols: [String: NSImage] = [:]
-    private static let files = NSCache<NSString, NSImage>()
-    nonisolated(unsafe) private static var missing: [String: CFTimeInterval] = [:]
+    /// Set when the last render drew an image still loading.
+    nonisolated(unsafe) private(set) static var missed = false
 
     static func symbol(_ name: String, _ size: CGFloat, _ w: UInt8, _ color: NSColor) -> NSImage? {
         let key = "\(name)|\(size)|\(w)|\(color.description)"
@@ -315,27 +316,12 @@ struct DisplayList {
             && d.width <= 8192 && d.height <= 8192 && d.width * d.height <= 16_777_216
     }
 
-    static func file(_ src: String) -> NSImage? {
-        if let hit = files.object(forKey: src as NSString) { return hit }
-        let now = CACurrentMediaTime()
-        if let at = missing[src], now - at < 2 { return nil }
-        let path = (src as NSString).expandingTildeInPath
-        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
-        guard attrs?[.type] as? FileAttributeType == .typeRegular, (attrs?[.size] as? Int ?? 0) <= 64 << 20,
-              let img = NSImage(contentsOfFile: path) else {
-            if missing.count > 200 { missing.removeAll() }
-            missing[src] = now
-            return nil
-        }
-        files.setObject(img, forKey: src as NSString)
-        return img
-    }
-
     static func render(_ target: String, size: CGSize, dt: Double, theme: Theme, in ctx: CGContext) -> (glass: [Glass], more: Bool) {
         var len = 0
         var more = false
         guard let p = zwei_draw(target, size.width, size.height, dt, &len, &more), len > 0 else { return ([], more) }
         var list = DisplayList(UnsafeRawPointer(p), len)
+        missed = false
         return (list.draw(in: ctx, theme: theme), more)
     }
 }
@@ -412,10 +398,15 @@ final class CanvasView: NSView {
 
     private var bitmap: CGContext?
     private var drawn = CGSize.zero
+    private var awaiting = false
+    private var icons: NSObjectProtocol?
 
     init(target: String) {
         self.target = target
         super.init(frame: .zero)
+        icons = NotificationCenter.default.addObserver(forName: Icons.didLoad, object: nil, queue: .main) { [weak self] _ in
+            if self?.awaiting == true { self?.needsDisplay = true }
+        }
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         layerContentsPlacement = .topLeft
@@ -423,6 +414,7 @@ final class CanvasView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+    deinit { icons.map(NotificationCenter.default.removeObserver) }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -500,6 +492,7 @@ final class CanvasView: NSView {
         layer.contentsScale = scale
         layer.contents = ctx.makeImage()
         plates?.place(result.glass)
+        awaiting = DisplayList.missed
         if animates != result.more { DispatchQueue.main.async { self.animates = result.more } }
     }
 

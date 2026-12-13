@@ -74,6 +74,8 @@ pub struct Options {
     /// Keys in the settings block: (line in init.lua, computed by code).
     block_keys: HashMap<String, (usize, bool)>,
     block_line: usize,
+    /// Effective values read since the last change.
+    cache: std::cell::RefCell<HashMap<String, JV>>,
 }
 
 pub const FENCE_BEGIN: &str = "-- zwei:settings begin";
@@ -152,6 +154,7 @@ impl Options {
         if managed {
             self.user = values;
             self.user_loaded = true;
+            self.cache.get_mut().clear();
         } else {
             fn merge(
                 index: &HashMap<String, usize>,
@@ -179,6 +182,7 @@ impl Options {
                 }
             }
             merge(&self.index, "", &mut self.declared, values);
+            self.cache.get_mut().clear();
         }
     }
 
@@ -199,6 +203,7 @@ impl Options {
                 self.defs.push(def);
             }
         }
+        self.cache.get_mut().clear();
     }
 
     pub fn def(&self, key: &str) -> Option<&OptionDef> {
@@ -234,6 +239,21 @@ impl Options {
     }
 
     pub fn get(&self, key: &str) -> JV {
+        self.with(key, JV::clone)
+    }
+
+    /// Reads `key`'s effective value without copying it.
+    pub fn with<R>(&self, key: &str, f: impl FnOnce(&JV) -> R) -> R {
+        if let Some(v) = self.cache.borrow().get(key) {
+            return f(v);
+        }
+        let v = self.resolve(key);
+        let r = f(&v);
+        self.cache.borrow_mut().insert(key.to_string(), v);
+        r
+    }
+
+    fn resolve(&self, key: &str) -> JV {
         let def = self.def(key);
         let valid = |v: &JV| match def {
             Some(d) => coerce_loaded(d, v.clone()).ok(),
@@ -278,6 +298,7 @@ impl Options {
         };
         if !save {
             self.session.insert(key.to_string(), value.clone());
+            self.cache.get_mut().clear();
             return Ok(value);
         }
         if self.session.contains_key(key) {
@@ -378,6 +399,7 @@ impl Options {
             self.locations.remove(key);
             self.session.remove(key);
         }
+        self.cache.get_mut().clear();
         Ok(())
     }
 
@@ -401,6 +423,7 @@ impl Options {
         self.save(key, None)?;
         self.session.remove(key);
         self.locations.remove(key);
+        self.cache.get_mut().clear();
         Ok(())
     }
 
@@ -456,6 +479,7 @@ impl Options {
         }
         self.user = next;
         self.user_loaded = true;
+        self.cache.get_mut().clear();
         self.disk_block = Some(block);
         self.index_block();
         Ok(())
@@ -592,9 +616,7 @@ impl Options {
         &mut self,
         edit: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<(), String> {
-        use std::io::Write;
         use std::os::fd::AsRawFd;
-        use std::os::unix::fs::OpenOptionsExt;
         let path = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
         let dir = path.parent().ok_or("Missing configuration directory")?;
         let directory = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -612,29 +634,8 @@ impl Options {
         if !self.backed_up && !old.is_empty() {
             self.backed_up = std::fs::copy(&path, bak).is_ok();
         }
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp = dir.join(format!(".zwei-settings-{}-{nonce}.tmp", std::process::id()));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        let res = (|| -> std::io::Result<()> {
-            if let Ok(meta) = std::fs::metadata(&path) {
-                file.set_permissions(meta.permissions())?;
-            }
-            file.write_all(out.as_bytes())?;
-            file.sync_all()?;
-            std::fs::rename(&tmp, &path)
-        })();
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        res.map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::writer::atomic_mode(&path, out.as_bytes(), 0o600)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         self.source = out;
         Ok(())
     }
@@ -694,6 +695,7 @@ impl Options {
             Some(t) => t.1 = values,
             None => self.themes.push((name.to_string(), values)),
         }
+        self.cache.get_mut().clear();
     }
 
     pub fn define_page(&mut self, p: Page) {
@@ -1049,17 +1051,8 @@ pub fn coerce(d: &OptionDef, value: JV) -> Result<JV, String> {
     }
 }
 
-const LUA_KEYWORDS: &[&str] = &[
-    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
-    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
-];
-
 pub fn lua_key(k: &str) -> String {
-    let ident = !k.is_empty()
-        && !k.starts_with(|c: char| c.is_ascii_digit())
-        && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !LUA_KEYWORDS.contains(&k);
-    if ident {
+    if crate::flow::ident(k) {
         k.to_string()
     } else {
         format!("[{}]", lua_string(k))
@@ -1295,36 +1288,8 @@ impl<'a> Block<'a> {
     }
 
     fn literal(&self, a: usize, b: usize) -> Option<JV> {
-        use crate::flow::Tk;
-        let num = |s: &str| {
-            let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"));
-            match hex {
-                Some(h) => i64::from_str_radix(h, 16).ok().map(JV::from),
-                None => s.parse::<i64>().map(JV::from).ok().or_else(|| {
-                    s.parse::<f64>()
-                        .ok()
-                        .filter(|f| f.is_finite())
-                        .map(|f| json!(f))
-                }),
-            }
-        };
-        match (b - a, self.toks.get(a).map(|t| t.kind)) {
-            (1, Some(Tk::Str)) => crate::flow::decode_string(self.at(a)).map(JV::String),
-            (1, Some(Tk::Num)) => num(self.at(a)),
-            (1, Some(Tk::Name)) => match self.at(a) {
-                "true" => Some(JV::Bool(true)),
-                "false" => Some(JV::Bool(false)),
-                _ => None,
-            },
-            (2, _) if self.at(a) == "-" && self.toks[a + 1].kind == Tk::Num => {
-                match num(self.at(a + 1))? {
-                    JV::Number(n) if n.is_i64() => Some(JV::from(-n.as_i64()?)),
-                    JV::Number(n) => Some(json!(-n.as_f64()?)),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
+        let toks: Vec<&crate::flow::Tok> = self.toks[a..b].iter().collect();
+        crate::flow::scalar(self.src, &toks, true)
     }
 
     fn line_start(&self, at: usize) -> usize {

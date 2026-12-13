@@ -41,6 +41,11 @@ struct LuaLexer {
         "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
         "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
     ]
+    /// Lua 5.4 base functions and standard libraries, shared by the highlighters and the completion library.
+    static let builtins: Set<String> = ["assert", "collectgarbage", "dofile", "error", "getmetatable", "ipairs", "load",
+        "loadfile", "next", "pairs", "pcall", "print", "rawequal", "rawget", "rawlen", "rawset", "require", "select",
+        "setmetatable", "tonumber", "tostring", "type", "warn", "xpcall"]
+    static let modules: Set<String> = ["string", "table", "math", "os", "io", "coroutine", "utf8", "debug", "package", "_G", "_ENV", "zwei"]
 
     let text: [UInt16]
     let cancelled: () -> Bool
