@@ -1,5 +1,6 @@
 local B <const> = require "zwei.kit.browser"
 local win = zwei.win
+local function saved() return require "zwei.builtin.windows.layouts" end
 
 local LAYOUTS <const> = {
   { "Left Half", "left", "rectangle.lefthalf.filled", "ctrl+alt+left" },
@@ -24,8 +25,7 @@ local LAYOUTS <const> = {
 local commands, hotkeys = {}, {}
 for _, l in ipairs(LAYOUTS) do
   local function go()
-    local w = win.front()
-    if w then w:move(l[2], { animate = zwei.opt.windows.animate, gap = zwei.opt.windows.gap }) end
+    saved().move(l[2])
   end
   commands[#commands + 1] = { l[1], icon = "symbol:" .. l[3], keywords = { "window", "move", "resize" },
                               when = function() return zwei.tbl.index(zwei.opt.windows.layouts, l[2]) ~= nil end,
@@ -36,6 +36,19 @@ for _, l in ipairs(LAYOUTS) do
   hotkeys[#hotkeys + 1] = { (l[2]:gsub("%-", "_")), l[4], title = l[1], group = "Layout Hotkeys", run = go }
 end
 
+for _, l in ipairs {
+  { "save_layout", "Save Window Layout", "plus.rectangle.on.rectangle", "save", { "workspace", "snapshot" } },
+  { "restore_layout", "Window Layouts", "macwindow.on.rectangle", "open", { "restore", "workspace" } },
+  { "undo_layout", "Undo Window Move", "arrow.uturn.backward", "undo", { "restore", "resize", "tile" } },
+} do
+  local function run()
+    if not zwei.has("perm:accessibility") then zwei.fail("Allow Accessibility access to use window commands") end
+    saved()[l[4]]()
+  end
+  commands[#commands + 1] = { l[2], icon = "symbol:" .. l[3], keywords = l[5], needs = { "perm:accessibility" }, run = run }
+  hotkeys[#hotkeys + 1] = { l[1], "", title = l[2], group = "Layout Hotkeys", run = run }
+end
+
 -- Browser windows drill into their tabs. Tab reads are shared for a few seconds and never awaited for long.
 local reads = {}
 
@@ -44,19 +57,21 @@ local function scriptable(w)
   return b and b.family and zwei.has("browser:" .. b.kit)
 end
 
-local function read(id)
+local function read(w)
+  local id = w.app_id
   local r = reads[id]
-  if r and (not r.done or zwei.time.now() - r.at < 3) then return r end
-  r = { at = zwei.time.now() }
+  if r and r.pid == w.pid and r.started == w._started and r.closed == B.closed
+    and (not r.task:done() or r.rows and zwei.time.now() - r.at < 3) then return r end
+  r = { at = zwei.time.now(), pid = w.pid, started = w._started, closed = B.closed }
   reads[id] = r
   r.task = zwei.go(function()
     local ok, rows = pcall(B.tabs, id)
-    r.rows, r.err, r.at, r.done = ok and rows or {}, not ok and tostring(rows) or nil, zwei.time.now(), true
+    r.rows, r.err, r.at = ok and rows or {}, not ok and tostring(rows) or nil, zwei.time.now()
   end)
   return r
 end
 
--- Pairs an app's windows with its scripted windows: by title, else by order when the counts agree.
+-- Match titles before pairing a single remaining window.
 local function match(ws, rows)
   local groups, order = {}, {}
   for _, t in ipairs(rows) do
@@ -67,30 +82,37 @@ local function match(ws, rows)
     end
     g.tabs[#g.tabs + 1] = t
   end
-  local out, free = {}, {}
+  local out, free, proposals, counts = {}, {}, {}, {}
   for _, w in ipairs(ws) do
-    local best
+    local best, tied
     for _, g in ipairs(order) do
-      if not g.used and g.title ~= "" and (w.title == g.title or w.title:sub(1, #g.title + 3) == g.title .. " - ")
-         and (not best or #g.title > #best.title) then best = g end
+      if g.title ~= "" and (w.title == g.title or w.title:sub(1, #g.title + 3) == g.title .. " - ") then
+        if not best or #g.title > #best.title then best, tied = g, false
+        elseif #g.title == #best.title then tied = true end
+      end
     end
-    if best then best.used, out[w] = true, best.tabs else free[#free + 1] = w end
+    if best and not tied then
+      proposals[w], counts[best] = best, (counts[best] or 0) + 1
+    end
+  end
+  for _, w in ipairs(ws) do
+    local g = proposals[w]
+    if g and counts[g] == 1 then g.used, out[w] = true, g.tabs else free[#free + 1] = w end
   end
   local left = zwei.tbl.filter(order, function(g) return not g.used end)
-  if #left == #free then
-    for i, w in ipairs(free) do out[w] = left[i].tabs end
-  end
+  if #left == 1 and #free == 1 then out[free[1]] = left[1].tabs end
   return out
 end
 
 local function tabs(w, ws)
-  local ok, rows = pcall(B.tabs, w.app_id)
-  if not ok then
-    local msg = tostring(rows)
+  local r = read(w)
+  local _, err = r.task:join()
+  if r.err or err then
+    local msg = r.err or err
     return { B.fixable { title = msg, icon = "symbol:exclamationmark.triangle", disabled = msg } }
   end
   local out = {}
-  for _, t in ipairs(match(ws, rows)[w] or {}) do table.insert(out, t.active and 1 or #out + 1, B.tab(t)) end
+  for _, t in ipairs(match(ws, r.rows or {})[w] or {}) do table.insert(out, t.active and 1 or #out + 1, B.tab(t)) end
   return out
 end
 
@@ -103,24 +125,31 @@ local function windows()
     end
   end
   local pending = {}
-  for id in pairs(apps) do
-    local r = read(id)
-    if not r.done then pending[#pending + 1] = r.task end
+  local cached = {}
+  for id, ws in pairs(apps) do
+    local r = read(ws[1])
+    cached[id] = r
+    if not r.task:done() then pending[#pending + 1] = r.task end
   end
   if #pending > 0 then zwei.timeout(0.25, function() for _, t in ipairs(pending) do t:join() end end) end
   local counts = {}
   for id, ws in pairs(apps) do
-    for w, ts in pairs(reads[id].done and match(ws, reads[id].rows) or {}) do counts[w] = #ts end
+    for w, ts in pairs(cached[id].rows and match(ws, cached[id].rows) or {}) do counts[w] = #ts end
   end
   local out = {}
   for _, w in ipairs(list) do
     local n, ws = counts[w], apps[w.app_id]
     local it = { title = w.title ~= "" and w.title or w.app, subtitle = w.title ~= "" and w.app or nil,
                  icon = w.path and ("app:" .. w.path) or "symbol:macwindow", id = "win." .. tostring(w.id),
-                 run = function() w:focus() end,
+                 run = function() if not w:focus() then zwei.fail("Couldn’t focus this window") end end,
                  actions = {
-                   { "Close Window", key = "cmd+w", icon = "symbol:xmark", run = function() w:close() end },
-                   { "Minimize", key = "cmd+m", icon = "symbol:minus", run = function() w:minimize() end },
+                   { "Close Window", key = "cmd+w", icon = "symbol:xmark", run = function()
+                     if not w:close() then zwei.fail("Couldn’t close this window") end
+                     if w.app_id then reads[w.app_id] = nil end
+                   end },
+                   { "Minimize", key = "cmd+m", icon = "symbol:minus", run = function()
+                     if not w:minimize() then zwei.fail("Couldn’t minimize this window") end
+                   end },
                  } }
     if ws then
       if n then it.subtitle = w.app .. " · " .. zwei.str.plural(n, "tab") end
@@ -201,6 +230,11 @@ return {
     { "switcher.tabs", false, title = "Browser Tabs as List Rows", group = "Switcher Appearance" },
     { "gap", 0, min = 0, max = 40, unit = "pt", title = "Gap", group = "Layout" },
     { "animate", false, title = "Animate", group = "Layout" },
+    { "saved.missing_display", "skip", choices = {
+        { value = "skip", title = "Skip Window" }, { value = "primary", title = "Use Primary Display" },
+      }, title = "When a Display Is Unavailable", group = "Saved Layouts" },
+    { "saved.match_single", false, title = "Match Single Windows by App", group = "Saved Layouts" },
+    { "saved.undo", true, title = "Keep Recent Moves for Undo", group = "Saved Layouts" },
     { "layouts", (function()
       local ids = {}
       for i, l in ipairs(LAYOUTS) do ids[i] = l[2] end

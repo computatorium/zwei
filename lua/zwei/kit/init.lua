@@ -56,7 +56,7 @@ local function param(p, owner)
   assert(TYPES[kind], owner .. ": unknown param type " .. tostring(kind))
   return {
     name = name, type = kind, title = p[3] or p.title or title(name), default = p.default, choices = p.choices,
-    optional = p.opt or p.optional or p.default ~= nil, hint = p.hint, dir = p.dir,
+    optional = p.opt or p.optional or p.default ~= nil, hint = p.hint, dir = p.dir, secret = p.secret,
   }
 end
 
@@ -69,7 +69,7 @@ local function entry(s, e, kind)
   return {
     name = name, title = e[2] or e.title or title(name), kind = kind, params = params, returns = e.returns,
     summary = e.summary, run = assert(e.run, owner .. ": missing run"), item = e.item, needs = e.needs, icon = e.icon,
-    ttl = e.ttl, show = e.show, keywords = e.keywords,
+    ttl = e.ttl, show = e.show, keywords = e.keywords, secret = e.secret, confirm = e.confirm,
   }
 end
 
@@ -194,7 +194,7 @@ local function bind(s, e, ...)
     if v == "" and d.optional then v = nil end
     if v == nil then v = d.default end
     if v == nil and not d.optional then error(owner .. ": missing " .. d.name, 0) end
-    if v ~= nil then p[d.name] = coerce(d, v, owner) end
+    if v ~= nil then p[d.name] = coerce(d, v, owner) else p[d.name] = nil end
     if p[d.name] == nil and not d.optional then error(owner .. ": missing " .. d.name, 0) end
   end
   return p
@@ -214,6 +214,7 @@ local function invoke(s, e, p)
 end
 
 local Kit = {}
+local actions <const> = setmetatable({}, { __mode = "k" })
 Kit.__index = function(k, key)
   error("kit " .. getmetatable(k).__name .. " has no action " .. tostring(key), 2)
 end
@@ -221,13 +222,16 @@ end
 local function build(s)
   local k = {}
   for _, e in ipairs(s.entries) do
-    k[e.name] = function(...)
+    local function run(...)
       check(s, e, 2)
       return invoke(s, e, bind(s, e, ...))
     end
+    k[e.name], actions[run] = run, e
   end
   return setmetatable(k, { __index = Kit.__index, __name = s.name })
 end
+
+function M._action(fn) return actions[fn] end
 
 ---A builtin kit's display title ("VS Code", "iTerm"); nil for other names.
 function M.title(name)
@@ -301,7 +305,7 @@ local function meta(s)
   for i, e in ipairs(s.entries) do
     out.actions[i] = {
       name = e.name, title = e.title, kind = e.kind, summary = e.summary, returns = e.returns,
-      needs = plain(e.needs), params = plain(e.params), list = e.kind == "source",
+      needs = plain(e.needs), params = plain(e.params), list = e.kind == "source", secret = e.secret,
     }
   end
   return out
@@ -324,6 +328,15 @@ function M.meta(name)
     return s and meta(s) or nil
   end
   return each(meta)
+end
+
+function M._provider(name)
+  local s = spec(name)
+  if not s then return nil end
+  local can = {}
+  for action in pairs(s.index) do can[action] = true end
+  can.private = can.private or can.window
+  return { name = s.name, title = s.title, icon = s.icon, apps = plain(s.ids), can = can }
 end
 
 local function lookup(name, action)
@@ -355,6 +368,7 @@ end
 
 local function item(s, e, row)
   local it = (e.item or fallback)(row)
+  if it == nil then return nil end
   it.icon = it.icon or e.icon or s.icon
   return it
 end
@@ -371,11 +385,12 @@ function M.items(name, src, params)
     return e.run(bind(s, e, params or {}))
   end)
   if not ok then return failure(s, rows) end
-  local out = {}
+  local out, problem = {}, nil
   for _, row in ipairs(type(rows) == "table" and rows or {}) do
     local good, it = pcall(item, s, e, row)
-    if good then out[#out + 1] = it end
+    if good then out[#out + 1] = it else problem = problem or it end
   end
+  if problem then out[#out + 1] = task.error_row(problem, s.name) end
   return out
 end
 
@@ -405,20 +420,27 @@ local function ask(s, e, p, o)
   local want = {}
   for _, n in ipairs(o.ask or {}) do want[n] = true end
   for _, d in ipairs(e.params) do
-    if p[d.name] == nil and not (o.skip and o.skip[d.name]) and ((d.default == nil and not d.optional) or want[d.name]) then
+    local secret = d.secret or d.name == "token"
+    if p[d.name] == nil and not (o.skip and o.skip[d.name])
+       and (not d.optional or want[d.name] or (o.form and secret)) then
       local v
       local label = d.title .. (d.hint and (" · " .. d.hint) or "")
       if d.type == "enum" then
         local choices = {}
-        for i, c in ipairs(d.choices or {}) do choices[i] = { title = c, value = c } end
+        if d.optional and d.default == nil then choices[#choices + 1] = { title = "Skip", value = "" } end
+        for _, c in ipairs(d.choices or {}) do choices[#choices + 1] = { title = c, value = c } end
         local it = zwei.pick(choices, { title = e.title, placeholder = d.title, icon = s.icon })
         v = it and it.value
       elseif d.type == "bool" then
-        v = zwei.confirm(e.title .. ": " .. d.title .. "?")
+        local it = zwei.pick({ { title = "Yes", value = true }, { title = "No", value = false } }, { title = d.title, icon = s.icon })
+        if it then v = it.value end
       else
         local def = o.defaults and o.defaults[d.name]
         if type(def) == "function" then def = def() end
-        v = zwei.ask(label, { title = s.title .. " · " .. e.title, default = def, icon = s.icon, secret = d.name == "token" })
+        if def == nil then def = d.default end
+        if def ~= nil then def = tostring(def) end
+        v = zwei.ask(label, { title = s.title .. " · " .. e.title, default = def, icon = s.icon,
+                             secret = secret, verbatim = true })
         if v == "" and d.optional then v = false end
       end
       if v == nil then return nil end
@@ -426,6 +448,29 @@ local function ask(s, e, p, o)
     end
   end
   return p
+end
+
+local function form(s, e, p, o)
+  local fields = {}
+  for _, d in ipairs(e.params) do
+    if p[d.name] == nil and not (o.skip and o.skip[d.name]) and not d.secret and d.name ~= "token" then
+      local choices = d.choices
+      if d.type == "enum" and d.optional and d.default == nil then
+        choices = { "" }
+        for _, c in ipairs(d.choices) do choices[#choices + 1] = c end
+      end
+      fields[#fields + 1] = { d.title, default = d.default, key = d.name, choices = choices,
+                              type = d.type == "bool" and "bool" or "text", hint = d.hint }
+    end
+  end
+  if #fields == 0 then return p end
+  local values = zwei.form(fields, { title = s.title .. " · " .. e.title, icon = s.icon,
+                                     ok = e.kind == "source" and "Open" or "Run" })
+  if not values then return nil end
+  for _, d in ipairs(e.params) do
+    if values[d.name] == "" and not d.optional then error("Enter " .. d.title, 0) end
+  end
+  return zwei.tbl.merge(p, values)
 end
 
 local function lines_view(s, title, text)
@@ -439,6 +484,13 @@ end
 
 function M.show(s, e, r, o)
   o = o or {}
+  if e.secret then
+    if type(r) ~= "string" or r == "" then return zwei.toast("No secret found", { icon = s.icon }) end
+    if zwei.headless then error("Use the Zwei app to copy a secret", 0) end
+    if not zwei.clip.copy(r, { concealed = true, clear = tonumber(zwei.option.get("passwords.clear_after", 30)),
+                             toast = "secret", icon = s.icon }) then error("Could not copy the secret", 0) end
+    return
+  end
   if r == nil or r == false or r == true then
     if o.done then zwei.toast(o.done, { icon = s.icon }) end
     return
@@ -455,7 +507,7 @@ function M.show(s, e, r, o)
   end
   local items = {}
   if #r > 0 or next(r) == nil then
-    for i, row in ipairs(r) do items[i] = item(s, e, row) end
+    for _, row in ipairs(r) do items[#items + 1] = item(s, e, row) end
   else
     local keys = zwei.tbl.keys(r)
     table.sort(keys)
@@ -504,10 +556,16 @@ local function perform(s, e, given, o)
   end
   local q = e.kind == "source" and searchable(e)
   if q and p.query == nil then o = zwei.tbl.merge(zwei.tbl.copy(o), { skip = { query = true } }) end
-  if not ask(s, e, p, o) then return end
   check(s, e, 1)
+  if e.secret and zwei.headless then error("Use the Zwei app to copy a secret", 0) end
+  if o.form and not form(s, e, p, o) then return end
+  if not ask(s, e, p, o) then return end
   if e.kind == "source" then return M.browse(s.name, e.name, p, { title = o.view_title }) end
-  local r = e.run(bind(s, e, p))
+  p = bind(s, e, p)
+  local why = e.confirm
+  if type(why) == "function" then why = why(p) end
+  if why and not zwei.confirm(why, { danger = true, default = "cancel", ok = e.title }) then return end
+  local r = e.run(p)
   M.show(s, e, r, { done = o.done, copy = o.copy })
 end
 
@@ -544,7 +602,7 @@ local function actions_view(s, filter)
           keywords = { e.name }, text = "zwei.kit." .. s.name .. "." .. e.name .. "()",
           run = function()
             if filter and not filter(s.name, s.group, BUILTIN[s.name]) then return false end
-            local ok2, err = pcall(perform, s, e, {}, {})
+            local ok2, err = pcall(perform, s, e, {}, { form = true })
             if not ok2 then zwei.toast((task.plain(err)), { kind = "error", icon = s.icon }) end
           end,
         }
@@ -575,7 +633,7 @@ function M._view(o)
 end
 
 function M.view(name)
-  if name then return actions_view(assert(spec(name), "no kit named " .. name)) end
+  if name then return actions_view((assert(spec(name), "no kit named " .. name))) end
   return M._view {}
 end
 
@@ -606,6 +664,7 @@ local HEADER <const> = [=[
 ---@field choices string[]? for enum
 ---@field hint string? placeholder shown when prompting
 ---@field dir boolean? file params that expect a folder
+---@field secret boolean? use a private input prompt
 
 ---@class zwei.KitAction
 ---@field [1] string name (a Lua identifier)
@@ -617,6 +676,8 @@ local HEADER <const> = [=[
 ---@field icon zwei.Icon?
 ---@field keywords string[]?
 ---@field ttl number? sources: seconds before a launcher source reloads
+---@field secret boolean? result goes to the concealed clipboard in App Actions
+---@field confirm (string|fun(p: table): string?)? a confirmation prompt in the launcher
 ---@field item fun(row: any): zwei.Item? sources: turns a row into a launcher item
 ---@field run fun(p: table): any receives params by name, already coerced
 
@@ -652,6 +713,7 @@ local HEADER <const> = [=[
 ---@field choices string[]?
 ---@field hint string?
 ---@field dir boolean?
+---@field secret boolean?
 
 ---@class zwei.KitActionMeta
 ---@field name string
@@ -660,6 +722,7 @@ local HEADER <const> = [=[
 ---@field list boolean true for sources
 ---@field summary string?
 ---@field returns string?
+---@field secret boolean?
 ---@field needs zwei.Needs?
 ---@field params zwei.KitParamMeta[]
 
@@ -944,7 +1007,7 @@ end
 
 ---The kit for the user's editor or terminal: the setting, an older package setting, else the first installed.
 ---nil and the chosen app when it has no kit; nil, nil, reason when there is none.
-function M.choose(kind, want)
+function M.choose(kind, want, action)
   local role = assert(ROLES[kind], "kind is editor or terminal")
   local v = want or zwei.option.get(role.key)
   if v == "" or v == "auto" then
@@ -960,7 +1023,7 @@ function M.choose(kind, want)
   end
   if type(v) == "string" and v ~= "" and v ~= "auto" and v ~= "background" and zwei.app.find(v) then return nil, v end
   for _, n in ipairs(role.auto) do
-    if zwei.has("kit:" .. n) then return n end
+    if (not action or spec(n).index[action]) and zwei.has("kit:" .. n) then return n end
   end
   return nil, nil, "No " .. kind .. " app found"
 end
@@ -974,7 +1037,7 @@ function M.term(cmd, o)
     cmd = table.concat(q, " ")
   end
   cmd = cmd or ""
-  local name, app, why = M.choose("terminal", o.app)
+  local name, app, why = M.choose("terminal", o.app, cmd ~= "" and "run" or nil)
   if not name then
     if not app then error(why, 0) end
     if cmd ~= "" then error(app .. " can't run commands from Zwei. Choose another terminal in Settings.", 0) end

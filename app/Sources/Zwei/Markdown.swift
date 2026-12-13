@@ -93,23 +93,24 @@ enum Markdown {
             para = []
         }
 
-        func image(_ line: String) -> Bool {
-            guard line.hasPrefix("!["), let a = line.range(of: "]("), line.hasSuffix(")") else { return false }
+        func image(_ line: String) -> NSAttributedString? {
+            guard line.hasPrefix("!["), let a = line.range(of: "]("), line.hasSuffix(")") else { return nil }
             let src = String(line[a.upperBound..<line.index(before: line.endIndex)]).split(separator: " ").first.map(String.init) ?? ""
-            guard !src.hasPrefix("http"), let base else { return false }
+            guard !src.isEmpty, !src.hasPrefix("http"), let base else { return nil }
             // Only regular files beside the document, so a preview can't be pointed at devices or far-off paths.
-            let url = base.appendingPathComponent(src).standardizedFileURL
+            let dir = base.standardizedFileURL.resolvingSymlinksInPath()
+            let url = dir.appendingPathComponent(src).standardizedFileURL.resolvingSymlinksInPath()
+            let prefix = dir.path.hasSuffix("/") ? dir.path : dir.path + "/"
+            guard url.path.hasPrefix(prefix) else { return nil }
             let size = (try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])).flatMap { $0.isRegularFile == true ? $0.fileSize : nil }
-            guard url.path.hasPrefix(base.standardizedFileURL.path + "/"), let size, size < 32 << 20,
-                  let img = NSImage(contentsOf: url) else { return false }
+            guard let size, size < 32 << 20, let img = NSImage(contentsOf: url) else { return nil }
             let w = min(img.size.width, 320), h = img.size.height * w / max(img.size.width, 1)
             let att = NSTextAttachment()
             att.image = img
             att.bounds = NSRect(x: 0, y: 0, width: w, height: h)
             let m = NSMutableAttributedString(attachment: att)
             m.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style(10)]))
-            out.append(m)
-            return true
+            return m
         }
 
         while i < lines.count {
@@ -155,7 +156,7 @@ enum Markdown {
                 i += 1
                 continue
             }
-            if image(t) { flush(); i += 1; continue }
+            if let attachment = image(t) { flush(); out.append(attachment); i += 1; continue }
             if t.hasPrefix(">") {
                 flush()
                 var q: [String] = []

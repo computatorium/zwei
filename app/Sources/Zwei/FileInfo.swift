@@ -11,6 +11,8 @@ struct ListRow {
     var icon: NSImage?
     var title: String
     var detail = ""
+    var path: String?
+    var hint: String?
 }
 
 enum Body {
@@ -30,16 +32,19 @@ final class Spec {
     var body = Body.none
     var file: String?
     /// Slow extras, run off the preview queue; stop when `live` turns false.
-    var later: ((_ live: () -> Bool) -> [(String, String)])?
+    var later: ((_ live: @escaping () -> Bool) -> [(String, String)])?
     var header = true
 
-    /// Rough bytes held, for the cache's cost limit.
     var cost: Int {
-        func px(_ i: NSImage?) -> Int { i.map { Int($0.size.width * $0.size.height * 16) } ?? 0 }
+        func px(_ i: NSImage?) -> Int { i.map { FileInfo.whole(Double($0.size.width * $0.size.height * 16)) } ?? 0 }
         switch body {
         case .code(let a, _, _), .prose(let a): return a.length * 16
         case .image(let i, _): return px(i)
         case .media(_, let p, _): return px(p)
+        case .table(let cols, let rows):
+            return (rows + [cols]).reduce(4096) { $0 + $1.reduce(0) { $0 + 32 + $1.utf8.count } }
+        case .list(let rows):
+            return rows.reduce(4096) { $0 + 4096 + $1.title.utf8.count + $1.detail.utf8.count }
         default: return 4096
         }
     }
@@ -65,29 +70,20 @@ enum FileInfo {
         c.totalCostLimit = 96 * 1024 * 1024
         return c
     }()
-    private static let sizeLock = NSLock()
-    private static var storedSize: CGFloat = 12
-    private static var storedTheme = Theme()
-    static var size: CGFloat {
-        get { sizeLock.withLock { storedSize } }
-        set { sizeLock.withLock { storedSize = newValue } }
-    }
-    /// The theme previews draw with: a copy taken on the main thread, so preview queues never read `Theme.current`.
-    static var theme: Theme {
-        get { sizeLock.withLock { storedTheme } }
-        set { sizeLock.withLock { storedTheme = newValue } }
-    }
+    static var size: CGFloat { Preview.context?.size ?? 12 }
+    static var theme: Theme { Preview.context?.theme ?? Theme() }
 
     static func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
 
-    static func date(_ d: Date?) -> String? {
-        guard let d else { return nil }
+    private static let formatter: DateFormatter = {
         let f = DateFormatter()
         f.doesRelativeDateFormatting = true
         f.dateStyle = .medium
         f.timeStyle = .short
-        return f.string(from: d)
-    }
+        return f
+    }()
+
+    static func date(_ d: Date?) -> String? { d.map { formatter.string(from: $0) } }
 
     static func duration(_ s: Double) -> String {
         guard s.isFinite, s > 0 else { return "0:00" }
@@ -96,6 +92,7 @@ enum FileInfo {
     }
 
     static func run(_ exe: String, _ args: [String], limit: Int = 4_000_000, timeout: Double = 4, stderr: Bool = false) -> String? {
+        guard !Preview.cancelled else { return nil }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
@@ -104,17 +101,25 @@ enum FileInfo {
         p.standardError = stderr ? out : FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return nil }
-        let kill = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: kill)
+        let reader = out.fileHandleForReading
+        defer {
+            try? reader.close()
+            if p.isRunning { p.terminate() }
+        }
+        let deadline = DispatchTime.now() + timeout
+        var event = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        var buf = [UInt8](repeating: 0, count: 16384)
         var data = Data()
         while data.count < limit {
-            let d = out.fileHandleForReading.availableData
-            if d.isEmpty { break }
-            data.append(d)
+            guard !Preview.cancelled, DispatchTime.now() < deadline else { return nil }
+            let ready = poll(&event, 1, 40)
+            if ready == 0 || ready < 0 && errno == EINTR { continue }
+            guard ready > 0 else { return nil }
+            let count = Darwin.read(event.fd, &buf, min(buf.count, limit - data.count))
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { break }
+            data.append(contentsOf: buf.prefix(count))
         }
-        if p.isRunning { p.terminate() }
-        p.waitUntilExit()
-        kill.cancel()
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -124,7 +129,6 @@ enum FileInfo {
         return i
     }
 
-    /// Text of a file, at most `max` bytes.
     static func text(_ url: URL, _ max: Int = 4 * 1024 * 1024) -> String? {
         read(url.path, max).flatMap { text($0.0) }
     }
@@ -177,13 +181,13 @@ enum FileInfo {
     }
 
     static func code(_ s: String, lang: String?, end: Bool = false) -> Body {
-        let lines = s.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
+        let lines = s.reduce(into: 1) { if $1.isNewline { $0 += 1 } }
         return .code(Syntax.highlight(s, lang: lang, size: size, ink: theme.text), lines: lines, end: end)
     }
 
     // MARK: entry
 
-    static func load(_ path: String, archiveContents: Bool) -> Spec {
+    static func load(_ path: String, archiveContents: Bool, depth: Int = 0) -> Spec {
         let url = URL(fileURLWithPath: path)
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey, .fileSizeKey,
                                          .contentModificationDateKey, .creationDateKey, .contentTypeKey, .localizedTypeDescriptionKey]
@@ -194,15 +198,20 @@ enum FileInfo {
             s.icon = NSImage(systemSymbolName: "questionmark.folder", accessibilityDescription: nil)
             return s
         }
-        let stamp = "\(path)|\(rv.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(rv.fileSize ?? 0)|\(size)|\(Syntax.fontName)|\(theme.previewKey)|\(archiveContents)" as NSString
-        if let hit = cache.object(forKey: stamp) { return hit }
+        guard !Preview.cancelled else { return Spec() }
+        var info = stat()
+        let regular = lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+        let modified = info.st_mtimespec, changed = info.st_ctimespec
+        let revision = "\(info.st_dev)|\(info.st_ino)|\(modified.tv_sec)|\(modified.tv_nsec)|\(changed.tv_sec)|\(changed.tv_nsec)|\(info.st_size)"
+        let stamp = "\(path)|\(revision)|\(size)|\(Syntax.fontName)|\(theme.previewKey)|\(archiveContents)|\(Preview.context?.highlight ?? true)" as NSString
+        if regular, let hit = cache.object(forKey: stamp) { return hit }
         if rv.isSymbolicLink == true || rv.isAliasFile == true && rv.isDirectory != true {
             let target = rv.isSymbolicLink == true ? (try? FileManager.default.destinationOfSymbolicLink(atPath: path)).map {
                 $0.hasPrefix("/") ? $0 : (path as NSString).deletingLastPathComponent + "/" + $0
             } : (try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]))?.path
             let s: Spec
-            if let target, FileManager.default.fileExists(atPath: target) {
-                s = load((target as NSString).standardizingPath, archiveContents: archiveContents).copy()
+            if depth < 16, let target, FileManager.default.fileExists(atPath: target) {
+                s = load((target as NSString).standardizingPath, archiveContents: archiveContents, depth: depth + 1).copy()
                 s.meta.insert((rv.isSymbolicLink == true ? "Link to" : "Original", (target as NSString).abbreviatingWithTildeInPath), at: 0)
             } else {
                 s = Spec()
@@ -225,13 +234,18 @@ enum FileInfo {
         if let m = date(rv.contentModificationDate) { sub.append(m) }
         s.subtitle = sub.joined(separator: " · ")
         s.icon = Icons.image("file:" + path, size: 36) ?? icon(path)
+        guard !Preview.cancelled, regular || rv.isDirectory == true else { return s }
         do {
             try fill(s, path: path, url: url, ext: ext, type: type, rv: rv, archiveContents: archiveContents)
         } catch {
             s.add("Error", error.localizedDescription)
         }
+        guard !Preview.cancelled else { return s }
         if let from = whereFrom(path) { s.add("Downloaded from", from) }
-        if s.later == nil { cache.setObject(s, forKey: stamp, cost: s.cost) }
+        if regular && !Preview.cancelled && s.later == nil {
+            let cost = s.cost
+            if cost < cache.totalCostLimit { cache.setObject(s, forKey: stamp, cost: cost) }
+        }
         return s
     }
 
@@ -247,6 +261,7 @@ enum FileInfo {
 
     private static func fill(_ s: Spec, path: String, url: URL, ext: String, type: UTType, rv: URLResourceValues,
                              archiveContents: Bool) throws {
+        if rv.isDirectory == true && rv.isPackage != true { return folder(s, url) }
         switch ext {
         case "webloc", "inetloc", "url": return link(s, url, ext)
         case "ics", "ical", "ifb": return calendar(s, url)
@@ -274,7 +289,6 @@ enum FileInfo {
         }
         if fonts.contains(ext) || type.conforms(to: .font) { return font(s, url) }
         if rv.isPackage == true && (type.conforms(to: .application) || ext == "app") { return app(s, url) }
-        if rv.isDirectory == true && rv.isPackage != true { return folder(s, url) }
         if rv.isPackage == true {
             if ["appex", "framework", "bundle", "plugin", "kext", "qlgenerator", "prefPane", "saver", "xpc", "systemextension"].contains(ext) { return app(s, url) }
             s.body = .quick(url)
@@ -319,9 +333,9 @@ enum FileInfo {
         let tail = lang == "log" || url.pathExtension == "log"
         guard let (d, more) = read(url.path, codeLimit, tail: tail) else { return }
         guard var t = text(d) else { return binary(s, url) }
-        if tail && more, let nl = t.firstIndex(of: "\n") { t = String(t[t.index(after: nl)...]) }
+        if tail && more, let nl = t.firstIndex(where: \.isNewline) { t = String(t[t.index(after: nl)...]) }
         let lang = lang ?? Syntax.sniff(t)
-        let lines = t.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
+        let lines = t.reduce(into: 1) { if $1.isNewline { $0 += 1 } }
         s.add("Language", Syntax.title(lang ?? "text"))
         s.add("Lines", more ? "\(lines)+" : "\(lines)")
         if t.contains("\r\n") { s.add("Line Endings", "CRLF (Windows)") }
@@ -351,20 +365,21 @@ enum FileInfo {
         if !more, let obj = try? JSONSerialization.jsonObject(with: d, options: [.fragmentsAllowed]) {
             if let o = obj as? [String: Any] { s.add("Root", "Object · \(o.count) keys") }
             if let a = obj as? [Any] { s.add("Root", "Array · \(a.count) items") }
-            let pretty = Syntax.prettyJSON(t)
-            let shown = pretty.utf8.count > codeLimit ? String(pretty.prefix(codeLimit)) : pretty
-            s.add("Lines", "\(pretty.reduce(into: 1) { if $1 == "\n" { $0 += 1 } })")
-            s.body = code(shown, lang: "json")
+            let (pretty, clipped) = Syntax.prettyJSON(t, limit: codeLimit)
+            s.add("Lines", "\(pretty.utf8.reduce(1) { $0 + ($1 == 10 ? 1 : 0) })" + (clipped ? "+" : ""))
+            if clipped { s.add("Showing", "First " + bytes(Int64(codeLimit))) }
+            s.body = code(pretty, lang: "json")
         } else {
             if !more { s.add("Note", "Not valid JSON") }
-            s.body = code(String(t.prefix(codeLimit)), lang: "json")
+            if more || t.utf8.count > codeLimit { s.add("Showing", "First " + bytes(Int64(codeLimit))) }
+            s.body = code(String(decoding: t.utf8.prefix(codeLimit), as: UTF8.self), lang: "json")
         }
     }
 
     private static func csv(_ s: Spec, _ url: URL, _ ext: String) {
         guard let (d, more) = read(url.path, 1024 * 1024), let t = text(d) else { return }
         let sep: Character = ext == "tsv" ? "\t" : ext == "psv" ? "|" : {
-            let first = t.prefix { $0 != "\n" }
+            let first = t.prefix { !$0.isNewline }
             let c = [",", ";", "\t", "|"].max { a, b in first.filter { String($0) == a }.count < first.filter { String($0) == b }.count }!
             return Character(c)
         }()
@@ -373,6 +388,10 @@ enum FileInfo {
         var it = t.makeIterator()
         var total = 0
         while let c = it.next() {
+            if row.count > 4096 {
+                s.add("Note", "Too many columns for a table")
+                return source(s, url, lang: "csv")
+            }
             if quoted {
                 if c == "\"" {
                     if let n = it.next() {
@@ -400,7 +419,8 @@ enum FileInfo {
         s.add("Rows", (more ? "\(total - 1)+" : "\(total - 1)"))
         s.add("Columns", "\(head.count)")
         s.add("Delimiter", sep == "\t" ? "Tab" : String(sep))
-        s.body = .table(head, Array(rows.dropFirst()))
+        if head.count > 64 { s.add("Showing", "First 64 columns") }
+        s.body = .table(Array(head.prefix(64)), rows.dropFirst().map { Array($0.prefix(64)) })
     }
 
     private static func markdown(_ s: Spec, _ url: URL) {
@@ -472,11 +492,16 @@ enum FileInfo {
     static func sync<T>(_ f: @escaping @Sendable () async -> T) -> T? {
         let sem = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var out: T?
-        Task.detached {
+        let task = Task.detached {
             out = await f()
             sem.signal()
         }
-        return sem.wait(timeout: .now() + 5) == .timedOut ? nil : out
+        let deadline = DispatchTime.now() + 5
+        while !Preview.cancelled && DispatchTime.now() < deadline {
+            if sem.wait(timeout: .now() + .milliseconds(40)) == .success { return out }
+        }
+        task.cancel()
+        return nil
     }
 
     static func fourcc(_ c: FourCharCode) -> String {
@@ -490,6 +515,7 @@ enum FileInfo {
     }
 
     private static func media(_ s: Spec, _ url: URL, video: Bool) {
+        guard !Preview.cancelled else { return }
         let asset = AVURLAsset(url: url)
         struct Info: @unchecked Sendable {
             var dur = 0.0, size = CGSize.zero, fps: Float = 0, vcodec = "", acodec = "", rate = 0.0, ch = 0, bitrate: Float = 0
@@ -520,8 +546,10 @@ enum FileInfo {
                 }
                 i.bitrate += (try? await a.load(.estimatedDataRate)) ?? 0
             }
+            if Task.isCancelled { return i }
             if let md = try? await asset.load(.commonMetadata) {
                 for item in md {
+                    if Task.isCancelled { return i }
                     switch item.commonKey {
                     case .commonKeyTitle?: i.title = try? await item.load(.stringValue)
                     case .commonKeyArtist?: i.artist = try? await item.load(.stringValue)
@@ -532,18 +560,18 @@ enum FileInfo {
                 }
             }
             i.made = try? await asset.load(.creationDate)?.load(.dateValue)
-            if i.size.width > 0 {
+            if !Task.isCancelled && i.size.width > 0 {
                 let g = AVAssetImageGenerator(asset: asset)
                 g.appliesPreferredTrackTransform = true
                 g.maximumSize = CGSize(width: 1200, height: 1200)
-                let at = CMTime(seconds: min(1, i.dur / 3), preferredTimescale: 600)
+                let at = CMTime(seconds: i.dur.isFinite ? min(1, max(0, i.dur / 3)) : 0, preferredTimescale: 600)
                 if let (cg, _) = try? await g.image(at: at) { i.poster = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)) }
             }
             return i
         } ?? Info()
         s.add("Duration", duration(info.dur))
         if info.size.width > 0 {
-            s.add("Resolution", "\(Int(info.size.width)) × \(Int(info.size.height))" + (info.fps > 0 ? String(format: " · %.3g fps", info.fps) : ""))
+            s.add("Resolution", "\(whole(info.size.width)) × \(whole(info.size.height))" + (info.fps > 0 ? String(format: " · %.3g fps", info.fps) : ""))
         }
         s.add("Video", info.vcodec)
         var audio = [info.acodec]
@@ -577,6 +605,7 @@ enum FileInfo {
                                          ("US Legal", CGSize(width: 612, height: 1008)), ("A5", CGSize(width: 420, height: 595))]
         let named = sizes.first { abs($0.1.width - min(box.width, box.height)) < 3 && abs($0.1.height - max(box.width, box.height)) < 3 }?.0
         s.add("Page Size", named ?? String(format: "%.0f × %.0f pt", box.width, box.height))
+        guard box.width.isFinite, box.height.isFinite, box.width > 0, box.height > 0 else { return }
         let scale = 900 / max(box.width, box.height)
         let thumb = page.thumbnail(of: NSSize(width: box.width * scale, height: box.height * scale), for: .mediaBox)
         s.body = .image(thumb, frame: true)
@@ -630,18 +659,22 @@ enum FileInfo {
         return (who, team)
     }
 
-    private static func dirSize(_ url: URL, limit: Double = 4, live: () -> Bool = { true }) -> Int64? {
-        let start = Date()
-        var total: Int64 = 0
-        guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey], options: [], errorHandler: nil) else { return nil }
-        var n = 0
+    private static func dirSize(_ url: URL, limit: Double, live: @escaping () -> Bool) -> String {
+        let deadline = DispatchTime.now() + limit
+        var total: Int64 = 0, partial = false
+        let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
+        guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys), errorHandler: { _, _ in
+            partial = true
+            return live()
+        }) else { return "Unavailable" }
         for case let f as URL in e {
-            let v = try? f.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey])
-            total += Int64(v?.totalFileAllocatedSize ?? v?.fileAllocatedSize ?? 0)
-            n += 1
-            if n % 200 == 0 && (!live() || Date().timeIntervalSince(start) > limit) { return nil }
+            guard live(), DispatchTime.now() < deadline else { partial = true; break }
+            let v = try? f.resourceValues(forKeys: keys)
+            guard let size = v?.totalFileAllocatedSize ?? v?.fileAllocatedSize else { partial = true; continue }
+            total += Int64(size)
         }
-        return total
+        if partial { return total > 0 ? "At least " + bytes(total) : "Unavailable" }
+        return bytes(total)
     }
 
     private static func app(_ s: Spec, _ url: URL) {
@@ -664,36 +697,47 @@ enum FileInfo {
         if let item = MDItemCreate(nil, url.path as CFString), let used = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date { s.add("Last Opened", date(used)) }
         s.add("Copyright", info["NSHumanReadableCopyright"] as? String)
         s.add("Size", "Calculating…")
-        s.later = { live in [("Size", dirSize(url, limit: 8, live: live).map(bytes) ?? "Large")] }
+        s.later = { live in [("Size", dirSize(url, limit: 8, live: live))] }
         s.icon = icon(url.path, 64)
         s.body = .image(icon(url.path, 256), frame: false)
     }
 
     private static func folder(_ s: Spec, _ url: URL) {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey, .localizedTypeDescriptionKey]
-        let items = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey, .localizedTypeDescriptionKey]
+        var partial = false
+        guard let items = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants], errorHandler: { _, _ in partial = true; return false }) else {
+            s.add("Contents", "Unavailable")
+            return
+        }
         var dirs = 0
-        var rows: [(String, ListRow)] = []
-        for f in items {
-            let v = try? f.resourceValues(forKeys: Set(keys))
+        var rows: [(name: String, folder: Bool, url: URL)] = []
+        for case let f as URL in items {
+            if Preview.cancelled { return }
+            if rows.count >= 4096 { partial = true; break }
+            let v = try? f.resourceValues(forKeys: keys)
             let isDir = v?.isDirectory == true && v?.isPackage != true
             if isDir { dirs += 1 }
-            let detail = isDir ? "Folder" : v?.fileSize.map { bytes(Int64($0)) } ?? ""
-            rows.append((f.lastPathComponent, ListRow(icon: nil, title: f.lastPathComponent, detail: detail)))
+            rows.append((f.lastPathComponent, isDir, f))
         }
-        rows.sort { $0.0.localizedStandardCompare($1.0) == .orderedAscending }
-        let shown = rows.prefix(300).map { r -> ListRow in
-            var r = r.1
-            r.icon = icon(url.appendingPathComponent(r.title).path, 16)
-            return r
+        rows.sort { $0.folder == $1.folder ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : $0.folder }
+        var shown: [ListRow] = []
+        for row in rows.prefix(300) {
+            if Preview.cancelled { return }
+            let v = try? row.url.resourceValues(forKeys: keys)
+            let kind = v?.localizedTypeDescription ?? (row.folder ? "Folder" : "File")
+            let detail = v?.isDirectory == true ? kind : v?.fileSize.map { bytes(Int64($0)) } ?? kind
+            let hint = [row.name, kind, date(v?.contentModificationDate)].compactMap { $0 }.joined(separator: "\n")
+            shown.append(ListRow(icon: nil, title: row.name, detail: detail, path: row.url.path, hint: hint))
         }
-        let files = items.count - dirs
-        s.subtitle = "Folder · " + (date((try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate) ?? "")
-        s.add("Contents", items.isEmpty ? "Empty" : [dirs > 0 ? "\(dirs) folder\(dirs == 1 ? "" : "s")" : nil, files > 0 ? "\(files) file\(files == 1 ? "" : "s")" : nil].compactMap { $0 }.joined(separator: ", "))
-        s.add("Size", "Calculating…")
+        let files = rows.count - dirs
+        let counts = [dirs > 0 ? "\(dirs) folder\(dirs == 1 ? "" : "s")" : nil, files > 0 ? "\(files) file\(files == 1 ? "" : "s")" : nil]
+        s.add("Contents", rows.isEmpty ? (partial ? "Unavailable" : "Empty") : (partial ? "At least " : "") + counts.compactMap { $0 }.joined(separator: ", "))
+        if rows.count > shown.count { s.add("Showing", "\(shown.count) items") }
+        s.add("On Disk", "Calculating…")
         if FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) { s.add("Repository", "Git") }
-        s.later = { live in [("Size", dirSize(url, limit: 3, live: live).map(bytes) ?? "Large")] }
-        s.body = shown.isEmpty ? .none : .list(Array(shown))
+        s.later = { live in [("On Disk", dirSize(url, limit: 3, live: live))] }
+        s.body = shown.isEmpty ? .none : .list(shown)
     }
 
     // MARK: archives
@@ -749,7 +793,7 @@ enum FileInfo {
             return
         }
         let files = rows.filter { !$0.0.hasSuffix("/") && !$0.0.contains("__MACOSX") && !$0.0.hasSuffix(".DS_Store") }
-        let total = files.reduce(Int64(0)) { $0 + max(0, $1.1) }
+        let total = files.reduce(Int64(0)) { $0 + min(Int64.max - $0, max(0, $1.1)) }
         let packed = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
         s.add("Contents", "\(files.count) file\(files.count == 1 ? "" : "s")")
         if total > 0 {
@@ -1279,13 +1323,13 @@ extension String {
 }
 
 extension Syntax {
-    static func prettyJSON(_ s: String) -> String {
+    static func prettyJSON(_ s: String, limit: Int) -> (String, Bool) {
         var out = "", indent = 0, inStr = false, esc = false
-        out.reserveCapacity(s.utf8.count * 2)
+        out.reserveCapacity(min(limit, s.utf8.count * 2))
         let chars = Array(s.unicodeScalars)
         var i = 0
-        func nl() { out += "\n" + String(repeating: "  ", count: indent) }
-        while i < chars.count {
+        func nl() { out += "\n" + String(repeating: "  ", count: min(indent, 64)) }
+        while i < chars.count && out.utf8.count < limit {
             let c = chars[i]
             if inStr {
                 out.unicodeScalars.append(c)
@@ -1308,6 +1352,10 @@ extension Syntax {
             }
             i += 1
         }
-        return out
+        if out.utf8.count > limit {
+            while out.utf8.count > limit { out.unicodeScalars.removeLast() }
+            return (out, true)
+        }
+        return (out, i < chars.count)
     }
 }

@@ -7,6 +7,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
     static let shared = MenuBar()
     private var items: [String: NSStatusItem] = [:]
     private var specs: [String: [String: Any]] = [:]
+    private var iconSpecs: [String: String] = [:]
     private var shots: [String: [Int: NSImage]] = [:]
     private var loops: [String: [Int: NSImage]] = [:]
     private var more: [String: Bool] = [:]
@@ -24,6 +25,9 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
     private var closed: (String, CFTimeInterval) = ("", 0)
     private var stages: [StageView] = []
     private var menuID = ""
+    private var menuSession = ""
+    private var menuRows: [[String: Any]] = []
+    private var menuRefreshQueued = false
     private weak var menu: NSMenu?
 
     static var fontSize: CGFloat { NSFont.menuBarFont(ofSize: 0).pointSize }
@@ -64,10 +68,11 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             loops[id] = nil
         }
         apply(id, redraw: shape || a["hidden"] as? Bool == false)
-        if menuID == id { refreshMenu() }
+        if menuID == id { scheduleMenuRefresh() }
     }
 
     func remove(_ id: String) {
+        if menuID == id { menu?.cancelTracking() }
         kvo[id] = nil
         if let item = items.removeValue(forKey: id) {
             quiet = true
@@ -75,6 +80,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             quiet = false
         }
         specs[id] = nil
+        iconSpecs[id] = nil
         shots[id] = nil
         loops[id] = nil
         more[id] = nil
@@ -100,9 +106,14 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         b.toolTip = tip.isEmpty ? nil : tip
         b.setAccessibilityLabel([s.str("name"), s.str("title")].filter { !$0.isEmpty }.joined(separator: ", "))
         if s.bool("drawn") {
+            iconSpecs[id] = nil
             if redraw || b.image == nil { draw(id, frame: nil) }
         } else {
-            setIcon(b, s.str("icon"))
+            let spec = s.str("icon")
+            if iconSpecs[id] != spec {
+                iconSpecs[id] = spec
+                setIcon(b, spec, id: id)
+            }
         }
         title(id)
     }
@@ -209,11 +220,14 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         }
     }
 
-    /// Bare names and `symbol:` specs are template SF Symbols sized for the menu bar; others go through `Icons`.
-    private func setIcon(_ b: NSStatusBarButton, _ spec: String) {
+    private func setIcon(_ b: NSStatusBarButton, _ spec: String, id: String) {
         let bare = !spec.contains(":") && !spec.hasPrefix("/") && !spec.hasPrefix("~")
         guard let name = spec.hasPrefix("symbol:") ? String(spec.dropFirst(7)) : bare ? spec : nil else {
-            Icons.resolve(spec, size: 18, fallback: "") { [weak b] in b?.image = $0 }
+            Icons.resolve(spec, size: 18, fallback: "") { [weak self, weak b] image in
+                guard let self, let b, self.items[id]?.button === b, self.iconSpecs[id] == spec else { return }
+                b.image = image
+                self.title(id)
+            }
             return
         }
         let img = name.isEmpty ? nil : NSImage(systemSymbolName: name, accessibilityDescription: nil)?
@@ -235,18 +249,19 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         } else if closed.0 == id, CACurrentMediaTime() - closed.1 < 0.25, !right {
             return
         }
-        route(id, Core.dict("bar.click", ["id": id, "button": right ? "right" : "left",
-                                          "alt": e?.modifierFlags.contains(.option) == true]))
+        route(id, ["button": right ? "right" : "left", "alt": e?.modifierFlags.contains(.option) == true])
     }
 
     func open(_ id: String) {
         if popover?.isShown == true { popover?.performClose(nil) }
-        route(id, Core.dict("bar.click", ["id": id, "force": true]))
+        route(id, ["force": true])
     }
 
-    private func route(_ id: String, _ r: [String: Any]) {
+    private func route(_ id: String, _ args: [String: Any]) {
+        let session = UUID().uuidString
+        let r = Core.dict("bar.click", args.merging(["id": id, "session": session]) { _, new in new })
         if let m = r["menu"] as? [[String: Any]], !m.isEmpty {
-            show(id, m)
+            show(id, m, session: session)
         } else if let app = (r["panel"] as? NSNumber)?.intValue {
             pop(id, app)
         }
@@ -254,30 +269,38 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
 
     // MARK: menus
 
-    private func show(_ id: String, _ list: [[String: Any]]) {
-        guard let item = items[id] else { return }
+    private func show(_ id: String, _ list: [[String: Any]], session: String) {
+        guard let item = items[id], item.isVisible else {
+            Core.call("bar.closed", ["id": id, "session": session, "menu": true])
+            return
+        }
+        menu?.cancelTracking()
         let m = NSMenu()
-        fill(m, list, id)
+        fill(m, list, id, session: session)
         m.delegate = self
         menuID = id
+        menuSession = session
+        menuRows = list
         menu = m
         item.menu = m
         item.button?.performClick(nil)
-        item.menu = nil
+        if item.menu === m { item.menu = nil }
+        menuDidClose(m)
     }
 
     func menuDidClose(_ m: NSMenu) {
         guard m === menu else { return }
-        let id = menuID
+        let args: [String: Any] = ["id": menuID, "session": menuSession, "menu": true]
         menuID = ""
+        menuSession = ""
+        menuRows = []
+        menuRefreshQueued = false
         menu = nil
-        DispatchQueue.main.async {
-            self.stages.removeAll()
-            Core.call("bar.closed", ["id": id, "menu": true])
-        }
+        stages.removeAll()
+        DispatchQueue.main.async { Core.call("bar.closed", args) }
     }
 
-    private func fill(_ m: NSMenu, _ list: [[String: Any]], _ id: String) {
+    private func fill(_ m: NSMenu, _ list: [[String: Any]], _ id: String, session: String) {
         m.autoenablesItems = false
         for a in list {
             if a.bool("separator") {
@@ -288,18 +311,19 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
                 m.addItem(viewItem(app, a.num("w")))
             } else if a["slider"] != nil {
                 let it = NSMenuItem()
-                it.view = BarSlider(a) { v in Core.call("bar.slide", ["id": id, "ref": a.str("ref"), "value": v]) }
+                let ref = a.str("ref")
+                it.view = BarSlider(a) { v in Core.call("bar.slide", ["id": id, "session": session, "ref": ref, "value": v]) }
                 m.addItem(it)
             } else {
                 let it = NSMenuItem(title: "", action: #selector(picked(_:)), keyEquivalent: "")
                 Menus.key(it, a.str("key"))
                 it.target = self
-                it.representedObject = [id, a.str("ref")]
+                it.representedObject = [id, session, a.str("ref")]
                 Menus.apply(it, a)
                 let kids = a.list("children")
                 if !kids.isEmpty {
                     let sub = NSMenu()
-                    fill(sub, kids, id)
+                    fill(sub, kids, id, session: session)
                     it.submenu = sub
                 }
                 m.addItem(it)
@@ -307,24 +331,61 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         }
     }
 
-    private func refreshMenu() {
-        guard let m = menu else { return }
-        let r = Core.dict("bar.menu", ["id": menuID])
-        guard let list = r["menu"] as? [[String: Any]] else { return }
-        patch(m, list)
+    private func scheduleMenuRefresh() {
+        guard let m = menu, !menuRefreshQueued else { return }
+        menuRefreshQueued = true
+        RunLoop.main.perform(inModes: [.common, .eventTracking]) { [weak self, weak m] in
+            guard let self, let m, self.menu === m else { return }
+            self.menuRefreshQueued = false
+            let args: [String: Any] = ["id": self.menuID, "session": self.menuSession]
+            let r = Core.dict("bar.menu", args)
+            guard let list = r["menu"] as? [[String: Any]] else { return }
+            let accept = self.menu === m && self.canPatch(self.menuRows, list)
+            let ok = Core.call("bar.menu.commit", args.merging(["accept": accept]) { _, new in new }) as? Bool == true
+            if accept, ok, self.menu === m {
+                self.patch(m, list)
+                self.menuRows = list
+            }
+        }
+    }
+
+    private func canPatch(_ old: [[String: Any]], _ next: [[String: Any]]) -> Bool {
+        guard old.count == next.count else { return false }
+        var identities: Set<String> = []
+        for (a, b) in zip(old, next) {
+            if a.bool("separator") || b.bool("separator") {
+                guard a.bool("separator") == b.bool("separator") else { return false }
+            } else if !a.str("header").isEmpty || !b.str("header").isEmpty {
+                guard a.str("header") == b.str("header") else { return false }
+            } else {
+                let identity = a.str("identity")
+                guard !identity.isEmpty, identity == b.str("identity"), identities.insert(identity).inserted,
+                      a.str("ref") == b.str("ref"), a["view"] == nil, b["view"] == nil,
+                      (a["slider"] == nil) == (b["slider"] == nil),
+                      canPatch(a.list("children"), b.list("children")) else { return false }
+                if a["slider"] != nil,
+                   ["name", "icon"].contains(where: { a.str($0) != b.str($0) })
+                    || ["min", "max", "step"].contains(where: { a.num($0) != b.num($0) }) { return false }
+            }
+        }
+        return true
     }
 
     private func patch(_ m: NSMenu, _ list: [[String: Any]]) {
-        guard m.items.count == list.count else { return }
-        for (it, a) in zip(m.items, list) where !it.isSeparatorItem && it.view == nil && a["ref"] != nil {
-            Menus.apply(it, a)
-            if let sub = it.submenu { patch(sub, a.list("children")) }
+        for (it, a) in zip(m.items, list) where a["ref"] != nil {
+            if let slider = it.view as? BarSlider {
+                slider.setValue(a.num("slider"))
+            } else {
+                Menus.key(it, a.str("key"))
+                Menus.apply(it, a)
+                if let sub = it.submenu { patch(sub, a.list("children")) }
+            }
         }
     }
 
     @objc private func picked(_ sender: NSMenuItem) {
-        guard let r = sender.representedObject as? [String], r.count == 2 else { return }
-        Core.call("bar.pick", ["id": r[0], "ref": r[1]])
+        guard let r = sender.representedObject as? [String], r.count == 3 else { return }
+        Core.call("bar.pick", ["id": r[0], "session": r[1], "ref": r[2]])
     }
 
     private func viewItem(_ app: Int, _ w: Double) -> NSMenuItem {
@@ -437,18 +498,21 @@ final class BarSlider: NSView {
 
     init(_ a: [String: Any], change: @escaping (Double) -> Void) {
         self.change = change
-        step = a.num("step")
+        let increment = a.num("step")
+        step = increment.isFinite ? max(0, increment) : 0
         let label = a.str("name")
         super.init(frame: NSRect(x: 0, y: 0, width: 260, height: label.isEmpty ? 30 : 50))
-        slider.minValue = a.num("min")
-        slider.maxValue = a.num("max", 1)
-        slider.doubleValue = a.num("slider")
+        let minValue = a.num("min"), maxValue = a.num("max", 1)
+        slider.minValue = minValue.isFinite ? minValue : 0
+        slider.maxValue = maxValue.isFinite ? max(slider.minValue, maxValue) : max(slider.minValue, 1)
+        setValue(a.num("slider"))
         slider.isContinuous = true
         slider.controlSize = .small
         slider.target = self
         slider.action = #selector(moved)
-        if step > 0, (slider.maxValue - slider.minValue) / step <= 12 {
-            slider.numberOfTickMarks = Int((slider.maxValue - slider.minValue) / step) + 1
+        let intervals = step > 0 ? (slider.maxValue - slider.minValue) / step : 0
+        if intervals >= 1, intervals <= 12, abs(intervals - intervals.rounded()) < 0.000001 {
+            slider.numberOfTickMarks = Int(intervals.rounded()) + 1
             slider.allowsTickMarkValuesOnly = true
         }
         var row: [NSView] = []
@@ -474,6 +538,12 @@ final class BarSlider: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func setValue(_ value: Double) {
+        guard value.isFinite else { return }
+        let next = min(slider.maxValue, max(slider.minValue, value))
+        if next != slider.doubleValue { slider.doubleValue = next }
+    }
+
     private static func text(_ s: String) -> NSTextField {
         let t = NSTextField(labelWithString: s)
         t.font = .menuFont(ofSize: 0)
@@ -483,7 +553,11 @@ final class BarSlider: NSView {
 
     @objc private func moved() {
         var v = slider.doubleValue
-        if step > 0 { v = (v / step).rounded() * step }
+        let min = slider.minValue, max = slider.maxValue
+        if step > 0, v > min, v < max {
+            let steps = (v - min) / step
+            if steps.isFinite { v = Swift.min(max, steps.rounded() * step + min) }
+        }
         change(v)
     }
 }

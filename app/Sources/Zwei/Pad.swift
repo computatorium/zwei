@@ -6,8 +6,8 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
     weak var stage: StageView?
     private let text = PadTextView(usingTextLayoutManager: false)
     private var focused = false
-    /// Changes go to Lua at most once per `gap`: each one evaluates the whole pad and saves it.
     private var pending: DispatchWorkItem?
+    fileprivate var answersAreCurrent: Bool { pending == nil }
     private var sent = 0.0, gap = 0.08
 
     init() {
@@ -42,7 +42,7 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
         if text.font != font { text.font = font }
         text.textColor = t.text
         text.insertionPointColor = t.accent
-        if window?.firstResponder !== text, pending == nil, text.string != n.str("value") { text.string = n.str("value") }
+        if window?.firstResponder !== text, pending == nil, text.string != n.str("value") { text.replaceSource(n.str("value")) }
         text.theme = t
         text.answers = n["answers"] as? [[String: Any]] ?? []
         text.apply(spans: Spans.parse(n["spans"] as? [Any] ?? []))
@@ -80,10 +80,8 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
 
     func textDidEndEditing(_ notification: Notification) { flush() }
 
-    /// Sends a change still waiting, so closing or hiding never loses the last keystrokes.
     func flush() { if pending != nil { send() } }
 
-    /// Every pad in `view`, flushed: the launcher calls it before a view closes.
     static func flush(in view: NSView) {
         if let p = view as? PadNode { p.flush() } else { view.subviews.forEach { flush(in: $0) } }
     }
@@ -100,11 +98,13 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
     private func key(_ e: NSEvent) -> Bool {
         let chord = Keys.chord(e)
         if chord == "cmd+enter" {
+            flush()
             guard let a = text.answer(at: text.selectedRange().location) else { return true }
             copy(a.str("plain").isEmpty ? a.str("text") : a.str("plain"))
             return true
         }
         if chord == "shift+cmd+c" {
+            flush()
             copy(text.document(), toast: "Copied pad with answers")
             return true
         }
@@ -119,11 +119,14 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
 }
 
 final class PadTextView: SpanTextView {
-    var answers: [[String: Any]] = [] { didSet { needsDisplay = true } }
+    var answers: [[String: Any]] = [] { didSet {
+        hits.removeAll(keepingCapacity: true)
+        needsDisplay = true
+    } }
     private var hits: [(NSRect, Int)] = []
     private var flash = -1
 
-    private var reserve: CGFloat { max(120, bounds.width * 0.38) }
+    private var reserve: CGFloat { min(bounds.width * 0.47, max(195, bounds.width * 0.38)) }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
@@ -134,8 +137,20 @@ final class PadTextView: SpanTextView {
         needsDisplay = true
     }
 
-    /// Where each source line starts, in UTF-16 offsets.
+    private var lineStarts: [Int]?
+
+    func replaceSource(_ value: String) {
+        lineStarts = nil
+        string = value
+    }
+
+    override func didChangeText() {
+        lineStarts = nil
+        super.didChangeText()
+    }
+
     private func starts() -> [Int] {
+        if let lineStarts { return lineStarts }
         var out = [0]
         let s = string as NSString
         var i = 0
@@ -145,6 +160,7 @@ final class PadTextView: SpanTextView {
             out.append(r.location + 1)
             i = r.location + 1
         }
+        lineStarts = out
         return out
     }
 
@@ -154,7 +170,6 @@ final class PadTextView: SpanTextView {
         return answers[line]
     }
 
-    /// The whole pad with answers: `line  = answer`.
     func document() -> String {
         let lines = string.components(separatedBy: "\n")
         return lines.enumerated().map { i, l in
@@ -163,7 +178,6 @@ final class PadTextView: SpanTextView {
         }.joined(separator: "\n")
     }
 
-    /// `# ` lines in semibold: font attributes only, skipped while composing.
     func headings() {
         guard let storage = textStorage, !hasMarkedText(), let font else { return }
         let bold = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
@@ -182,10 +196,12 @@ final class PadTextView: SpanTextView {
         storage.endEditing()
     }
 
-    /// Answers right-aligned in the reserved column, on their line's baseline, only for lines in `dirtyRect`.
     override func draw(_ dirtyRect: NSRect) {
+        // NSTextView clips the graphics context to the input column.
+        NSGraphicsContext.saveGraphicsState()
         super.draw(dirtyRect)
-        hits = []
+        NSGraphicsContext.restoreGraphicsState()
+        hits.removeAll(keepingCapacity: true)
         guard let lm = layoutManager, let tc = textContainer, let font else { return }
         let starts = starts()
         let n = (string as NSString).length
@@ -200,7 +216,7 @@ final class PadTextView: SpanTextView {
         for i in first..<max(first, min(answers.count, starts.count)) {
             if starts[i] > NSMaxRange(chars) { break }
             let a = answers[i], err = a.str("err")
-            let shown = err.isEmpty ? a.str("text") : err
+            var shown = err.isEmpty ? a.str("text") : err
             guard !shown.isEmpty else { continue }
             let f = err.isEmpty ? shownFont : small
             let line: NSRect, base: CGFloat
@@ -213,23 +229,35 @@ final class PadTextView: SpanTextView {
                 base = lm.defaultBaselineOffset(for: font)
             }
             guard line.height > 0 else { continue }
-            let str = NSAttributedString(string: shown, attributes: [
+            let width = max(1, reserve - UI.Space.m)
+            let style: [NSAttributedString.Key: Any] = [
                 .font: f, .foregroundColor: err.isEmpty ? (flash == i ? theme.text : theme.accent) : theme.faint,
-            ])
-            let w = min(ceil(str.size().width), reserve - UI.Space.m)
+            ]
+            if err.isEmpty, !a.str("short").isEmpty, (shown as NSString).size(withAttributes: style).width > width {
+                shown = a.str("short")
+            }
+            let str = NSAttributedString(string: shown, attributes: style)
+            let w = min(ceil(str.size().width), width)
             let r = snap(NSRect(x: right - w, y: line.minY + origin.y + base - f.ascender, width: w, height: UI.lineHeight(f)))
             if r.intersects(dirtyRect) {
                 str.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             }
             if err.isEmpty { hits.append((r.insetBy(dx: -UI.Space.xs, dy: -UI.Space.xxs), i)) }
         }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for (rect, _) in hits { addCursorRect(rect, cursor: .pointingHand) }
     }
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if let (_, i) = hits.first(where: { $0.0.contains(p) }), i < answers.count {
+        if let pad = enclosingScrollView as? PadNode, pad.answersAreCurrent,
+           let (_, i) = hits.first(where: { $0.0.contains(p) }), i < answers.count {
             let a = answers[i]
-            (enclosingScrollView as? PadNode)?.copy(a.str("plain").isEmpty ? a.str("text") : a.str("plain"))
+            pad.copy(a.str("plain").isEmpty ? a.str("text") : a.str("plain"))
             flash = i
             needsDisplay = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in

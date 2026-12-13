@@ -23,7 +23,7 @@ local function configure()
 end
 
 local function open_search(text)
-  zwei.push { title = "Files", icon = "symbol:doc", placeholder = "Search indexed files", text = text,
+  zwei.push { title = "Files", icon = "symbol:doc", placeholder = "Search by name, ext:pdf or kind:folder", text = text,
               source = "files", limit = zwei.opt.files.limit,
               empty = { icon = "doc", title = "No Files to Show", subtitle = "Search by file name." } }
 end
@@ -34,12 +34,28 @@ end
 
 local function mdfind(argv, limit) return zwei.proc.run(argv, { timeout = 3, max_nul_records = limit }) end
 
-local function cold(text, limit, version)
+local function filter(text)
+  local key, value, rest = text:match("^%s*(%a+):([^%s]+)%s*(.*)$")
+  if not key then return text end
+  key, value = key:lower(), value:lower()
+  if key == "kind" and value == "folder" then return rest, nil, true end
+  local extensions = key == "kind" and F._extensions(value) or key == "ext" and value:gsub("^%.", ""):gsub(",%.", ",")
+  if extensions and extensions:match("^[%w_,+-]+$") and #extensions <= 512 then return rest, extensions end
+  return text
+end
+
+local function rules()
+  local o, skip = opts(), {}
+  for _, s in ipairs(o.skip) do skip[#skip + 1] = Scan.absolute(s) or s end
+  return { roots = o.roots, skip = skip, hidden = o.hidden, depth = math.floor(math.max(1, math.min(64, o.depth))) }
+end
+
+local function cold(text, limit, version, extensions, folders)
   text = zwei.str.trim(text)
-  if text == "" or text:find("%c") then return {} end
+  if text:find("%c") then return {} end
   local folder, needle = text:match("^(.*)/([^/]*)$")
   needle = zwei.str.trim(needle or text)
-  if needle == "" then return {} end
+  if needle == "" and not extensions then return {} end
 
   local absolute, scope
   if folder and (folder == "" or folder == "~" or folder:sub(1, 1) == "/" or folder:sub(1, 2) == "~/") then
@@ -50,12 +66,9 @@ local function cold(text, limit, version)
     if not relative then return {} end
     if relative ~= "/" then scope = zwei.str.case(relative, "lower") .. "/" end
   end
-  local o = opts()
-  if #o.roots == 0 then return {} end
-  local skip = {}
-  for _, s in ipairs(o.skip) do skip[#skip + 1] = Scan.absolute(s) or s end
-  local request = { roots = o.roots, within = absolute, scope = scope, skip = skip, hidden = o.hidden,
-                    depth = math.floor(math.max(1, math.min(64, o.depth))) }
+  local request = rules()
+  if #request.roots == 0 then return {} end
+  request.within, request.scope = absolute, scope
   local locations = zwei.worker(SCAN, request)
   if version ~= rules_version or not locations or #locations.dirs == 0 then return {} end
   local argv = { "mdfind", "-0" }
@@ -71,6 +84,20 @@ local function cold(text, limit, version)
   local pattern = #words > 1 and table.concat(terms, "*") or escape(needle)
   argv[#argv + 1] = ('kMDItemFSName == "*%s*"cd'):format(pattern)
 
+  request.folders = folders
+  if extensions then
+    local conditions = {}
+    request.extensions = {}
+    for e in extensions:gmatch("[^,]+") do
+      conditions[#conditions + 1] = ('kMDItemFSName == "*.%s"cd'):format(e)
+      request.extensions[e] = true
+    end
+    if #conditions == 0 then return {} end
+    local clause = "(" .. table.concat(conditions, " || ") .. ")"
+    argv[#argv] = needle == "" and clause or argv[#argv] .. " && " .. clause
+  elseif folders then
+    argv[#argv] = argv[#argv] .. ' && kMDItemContentTypeTree == "public.folder"'
+  end
   local res = mdfind(argv, math.min(500, math.max(80, limit * 4)))
   if version ~= rules_version then return {} end
   local paths = {}
@@ -84,8 +111,9 @@ end
 -- A headless engine exits too soon to profit from an index, so it always searches cold.
 local function indexed(text, limit, ctx, deliver)
   local version = rules_version
+  local name, extensions, folders = filter(text)
   local function fallback()
-    local entries = cold(text, limit, version)
+    local entries = cold(name, limit, version, extensions, folders)
     if version == rules_version then deliver(entries) end
   end
   if zwei.headless then return fallback() end
@@ -95,7 +123,10 @@ local function indexed(text, limit, ctx, deliver)
     if version ~= rules_version then return end
     if N.index_status().entries == 0 then return fallback() end
   end
-  N.index_find(text, limit, false, deliver, ctx._client)
+  local query = extensions and ("ext:" .. extensions .. " " .. name) or name
+  N.index_find(query, limit, folders or false, function(entries)
+    if version == rules_version then deliver(entries) end
+  end, ctx._client)
 end
 
 local function file(hit)
@@ -114,13 +145,14 @@ end
 
 local function root(text, ctx)
   if not zwei.opt.files.root then return {} end
-  indexed(text, 5, ctx, function(paths)
+  local cap = math.floor(zwei.opt.files.root_limit)
+  indexed(text, cap + 1, ctx, function(paths)
     local out = {}
     local function more() open_search(text) end
-    for i = 1, math.min(4, #paths) do
+    for i = 1, math.min(cap, #paths) do
       local it = file(paths[i])
       it.section = "Files"
-      if #paths > 4 then
+      if #paths > cap then
         local actions = it.actions
         it.actions = function()
           local list = actions()
@@ -131,7 +163,7 @@ local function root(text, ctx)
       end
       out[i] = it
     end
-    if #paths > 4 then
+    if #paths > cap then
       out[#out + 1] = { title = "Search More Files", section = "Files", icon = "symbol:magnifyingglass",
                         action = "Search", id = "files.more", run = more }
     end
@@ -156,20 +188,21 @@ local function search_contents()
     empty = { icon = "doc.text.magnifyingglass", title = "No Files to Show", subtitle = "Enter at least three characters." },
     query = function(text)
       text = zwei.str.trim(text)
-      local roots = opts().roots
-      if #text < 3 or #roots == 0 or text:find("%c") then return {} end
-      local out, seen = {}, {}
-      local res = spotlight(text, roots, zwei.opt.files.limit)
+      local request, version = rules(), rules_version
+      if (utf8.len(text) or 0) < 3 or #request.roots == 0 or text:find("%c") then return {} end
+      local locations = zwei.worker(SCAN, request)
+      if version ~= rules_version or not locations or #locations.dirs == 0 then return {} end
+      request.roots, request.paths, request.limit = locations.roots, {}, zwei.opt.files.limit
+      local res = spotlight(text, locations.dirs, math.min(500, request.limit * 4))
+      if version ~= rules_version then return {} end
       if not res.ok and res.stdout == "" then
         return { { title = "Spotlight didn't answer", subtitle = "Try again in a moment.", icon = "symbol:exclamationmark.triangle",
                    disabled = "Spotlight didn't answer" } }
       end
-      for p in res.stdout:gmatch("[^%z]+") do
-        if not seen[p] then
-          seen[p] = true
-          out[#out + 1] = B.item(p, false)
-        end
-      end
+      for p in res.stdout:gmatch("[^%z]+") do request.paths[#request.paths + 1] = p end
+      local entries = zwei.worker(SCAN, request)
+      if version ~= rules_version then return {} end
+      local out = zwei.tbl.map(entries or {}, file)
       if #out == 0 then
         out[1] = { title = "No Matching Files", subtitle = "Spotlight searches indexed file contents.",
                    icon = "symbol:doc.text.magnifyingglass", run = function() return false end }
@@ -187,7 +220,7 @@ local function browse(text)
   local dir, partial = full:match("^(.*/)([^/]*)$")
   if not dir then return {} end
   local folder = dir == "/" and "/" or dir:gsub("/$", "")
-  local entries = B.list(folder, zwei.opt.files.hidden or partial:sub(1, 1) == ".", partial, 120)
+  local entries = B.list(folder, nil, partial, 120)
   local ctx = { dir = folder, text = partial,
                 into = function(p) zwei.query(path.short(p) .. "/") return false end,
                 up = function()
@@ -210,6 +243,7 @@ local function watch()
   local o = opts()
   for _, r in ipairs(o.roots) do
     watchers[#watchers + 1] = fs.watch(r, function(paths)
+      B.invalidate(paths)
       if N.index_touch(paths) then dirty = true end
     end, { recursive = true, names = true, hidden = o.hidden, skip = o.skip })
   end
@@ -220,6 +254,15 @@ return {
   options = {
     { "root", true, title = "Show Files in Main Search", group = "Search" },
     { "limit", 60, min = 5, max = 300, title = "Results", group = "Search" },
+    { "root_limit", 4, min = 1, max = 30, title = "Files in Main Search", tab = "Search", group = "Results" },
+    { "locations", { "~", "~/Desktop", "~/Documents", "~/Downloads", "/Applications", "~/Projects", "~/Pictures",
+                     "~/Movies", "~/Music", "~/Library/Mobile Documents/com~apple~CloudDocs", "/" },
+      type = "list", title = "Favorite Folders", tab = "Browse", group = "Locations" },
+    { "volumes", true, title = "Show Mounted Volumes", tab = "Browse", group = "Locations" },
+    { "recent", 8, min = 0, max = 30, title = "Recent Folders", tab = "Browse", group = "Locations" },
+    { "folders_first", false, title = "Keep Folders on Top", tab = "Browse", group = "Navigation" },
+    { "browse_hidden", false, title = "Show Hidden Files While Browsing", tab = "Browse", group = "Navigation" },
+    { "enter_folder", false, title = "Return Opens Folders in Zwei", tab = "Browse", group = "Navigation" },
     { "roots", { "/" }, title = "Indexed Locations", group = "Index" },
     { "skip", { "System", "private", "dev", "cores", "usr", "bin", "sbin", "opt", "Volumes", "Library", "node_modules",
                 "target", ".git", "DerivedData", "Pods", "__pycache__", "venv", ".venv", "site-packages", "Caches", ".Trash" },
@@ -265,16 +308,38 @@ return {
     { "Reveal in Finder", accepts = { "files" }, icon = "symbol:folder", run = function(p) zwei.open(p.files[1], { reveal = true }) end },
     { "Copy Paths", accepts = { "files" }, icon = "symbol:doc.on.doc",
       run = function(p) zwei.clip.copy(table.concat(p.files, "\n"), { toast = zwei.str.plural(#p.files, "path") }) end },
+    { "Copy Files", accepts = { "files" }, icon = "symbol:doc.on.clipboard", run = function(p)
+      zwei.clip.copy({ files = p.files }, { toast = zwei.str.plural(#p.files, "file") })
+    end },
+    { "Copy Names", accepts = { "files" }, icon = "symbol:textformat", run = function(p)
+      zwei.clip.copy(table.concat(zwei.tbl.map(p.files, path.base), "\n"), { toast = zwei.str.plural(#p.files, "name") })
+    end },
+    { "Copy Markdown Links", accepts = { "files" }, icon = "symbol:link", run = function(p)
+      local links = zwei.tbl.map(p.files, function(f) return zwei.str.mdlink(path.base(f), zwei.url.file(f)) end)
+      zwei.clip.copy(table.concat(links, "\n"), { toast = zwei.str.plural(#links, "link") })
+    end },
+    { "Share Files…", accepts = { "files" }, needs = "host", icon = "symbol:square.and.arrow.up",
+      run = function(p) N.host("files.share", { paths = p.files }) end },
+    { "Add to File Buffer", accepts = { "files" }, icon = "symbol:tray.and.arrow.down",
+      when = function(p) return not p.buffer end, run = function(p) B.collect(p.files) end },
     { "Move to Trash", accepts = { "files" }, icon = "symbol:trash", run = function(p)
+      if #p.files > 1 and not zwei.confirm("Move " .. #p.files .. " items to the Trash?", { ok = "Move to Trash", danger = true }) then return false end
       local n = F.trash(p.files)
       zwei.toast("Moved " .. zwei.str.plural(n, "item") .. " to Trash")
     end },
-    { "Compress", accepts = { "files" }, icon = "symbol:doc.zipper", run = function(p)
+    { "Compress", accepts = { "files" }, icon = "symbol:doc.zipper", when = function(p)
+      local dir = path.dir(p.files[1])
+      for _, f in ipairs(p.files) do if path.dir(f) ~= dir then return false end end
+      return true
+    end, run = function(p)
       local out = F.compress(p.files, "zip")
       if out then zwei.toast("Created " .. path.base(out), { icon = "file:" .. out }) end
     end },
     { "Extract", accepts = { "files" }, icon = "symbol:arrow.up.bin",
-      when = function(p) return F.types(p.files[1], false).archive end, run = function(p)
+      when = function(p)
+        for _, f in ipairs(p.files) do if not F.types(f, false).archive then return false end end
+        return true
+      end, run = function(p)
         for _, f in ipairs(p.files) do
           local dest = F.extract(f)
           if dest then zwei.toast("Extracted " .. path.base(dest), { icon = "file:" .. dest }) end
@@ -311,7 +376,7 @@ return {
         or key == "files.depth" then
         rules_version = rules_version + 1
         if configured then configure() end
-        watch()
+        if not zwei.headless then watch() end
       end
     end)
   end,

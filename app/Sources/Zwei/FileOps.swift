@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 import Vision
 
 enum Archive {
-    static let suffixes = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz", ".tar.lzma", ".tar.Z", ".tgz", ".tbz2", ".tbz", ".txz", ".tzst",
+    static let suffixes = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz", ".tar.lzma", ".tar.z", ".tgz", ".tbz2", ".tbz", ".txz", ".tzst",
                            ".zip", ".tar", ".gz", ".bz2", ".xz", ".zst", ".7z", ".rar", ".cpio", ".xar", ".jar", ".cab", ".iso"]
 
     static func stem(_ name: String) -> String {
@@ -107,16 +107,55 @@ extension Host {
 
     static func url(_ p: String) -> URL { URL(fileURLWithPath: (p as NSString).expandingTildeInPath) }
 
-    static func free(_ path: String) -> String {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: path) else { return path }
-        let dir = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
-        let ext = (name as NSString).pathExtension, stem = (name as NSString).deletingPathExtension
-        for n in 2..<10_000 {
-            let p = dir + "/" + stem + " \(n)" + (ext.isEmpty ? "" : "." + ext)
-            if !fm.fileExists(atPath: p) { return p }
+    private struct Output {
+        let dir: URL, temp: URL
+        let stem: String, ext: String
+
+        init(_ path: String) throws {
+            let target = Host.url(path)
+            dir = target.deletingLastPathComponent()
+            stem = target.deletingPathExtension().lastPathComponent
+            ext = target.pathExtension.isEmpty ? "" : "." + target.pathExtension
+            guard !stem.isEmpty, ext.utf8.count < 240 else { throw Fail("Choose a shorter filename") }
+            let staging = dir.appendingPathComponent(".zwei-" + UUID().uuidString, isDirectory: true)
+            temp = staging.appendingPathComponent("output" + ext, isDirectory: false)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
-        return path
+
+        func clean() {
+            unlink(temp.path)
+            rmdir(temp.deletingLastPathComponent().path)
+        }
+
+        func publish() throws -> String {
+            for i in 1...10_000 {
+                let suffix = (i == 1 ? "" : " \(i)") + ext
+                var base = stem.utf8.prefix(255 - suffix.utf8.count)
+                while String(validating: base, as: UTF8.self) == nil { base = base.dropLast() }
+                let name = String(decoding: base, as: UTF8.self) + suffix
+                let path = dir.appendingPathComponent(name, isDirectory: false).path
+                if renamex_np(temp.path, path, UInt32(RENAME_EXCL)) == 0 { return path }
+                let error = errno
+                if error != EEXIST { throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO) }
+            }
+            throw Fail("Choose another filename")
+        }
+    }
+
+    private static func save(_ doc: PDFDocument, _ path: String, options: [PDFDocumentWriteOption: Any] = [:], smallerThan: Int? = nil) throws -> [String: Any] {
+        let file = try Output(path)
+        defer { file.clean() }
+        guard doc.pageCount > 0, doc.write(to: file.temp, withOptions: options),
+              PDFDocument(url: file.temp)?.pageCount == doc.pageCount else { throw Fail("Couldn't save all PDF pages") }
+        var result: [String: Any] = ["pages": doc.pageCount]
+        if let before = smallerThan {
+            guard let after = try file.temp.resourceValues(forKeys: [.fileSizeKey]).fileSize, after > 0 else { throw Fail("Couldn't verify the PDF") }
+            guard after < before else { throw Fail("This PDF is already compact") }
+            result["before"] = before
+            result["after"] = after
+        }
+        result["path"] = try file.publish()
+        return result
     }
 
     static func installFileOps() {
@@ -237,14 +276,15 @@ extension Host {
                 }
                 guard let img else { throw Fail("Can't decode this image") }
                 let base = src.deletingPathExtension().path + (maxPx > 0 ? " \(maxPx)px" : "")
-                let out = free(a.str("out").ifEmpty(base + "." + ext))
-                guard let d = CGImageDestinationCreateWithURL(url(out) as CFURL, type.identifier as CFString, 1, nil) else { throw Fail("Can't write \(ext.uppercased())") }
+                let file = try Output(a.str("out").ifEmpty(base + "." + ext))
+                defer { file.clean() }
+                guard let d = CGImageDestinationCreateWithURL(file.temp as CFURL, type.identifier as CFString, 1, nil) else { throw Fail("Can't write \(ext.uppercased())") }
                 var props = (CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any]) ?? [:]
                 props[kCGImageDestinationLossyCompressionQuality] = a.num("quality", 0.85)
                 if maxPx > 0 { props[kCGImagePropertyOrientation] = 1 }
                 CGImageDestinationAddImage(d, img, props as CFDictionary)
                 guard CGImageDestinationFinalize(d) else { throw Fail("Couldn't save the image") }
-                return ["path": out]
+                return ["path": try file.publish()]
             }
             return nil
         }
@@ -262,9 +302,10 @@ extension Host {
                 guard let r = req.results?.first else { throw Fail("No subject found") }
                 let buf = try r.generateMaskedImage(ofInstances: r.allInstances, from: handler, croppedToInstancesExtent: a.bool("crop"))
                 let ci = CIImage(cvPixelBuffer: buf)
-                let out = free(src.deletingPathExtension().path + " cutout.png")
-                try CIContext().writePNGRepresentation(of: ci, to: url(out), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-                return ["path": out]
+                let file = try Output(src.deletingPathExtension().path + " cutout.png")
+                defer { file.clean() }
+                try CIContext().writePNGRepresentation(of: ci, to: file.temp, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                return ["path": try file.publish()]
             }
             return nil
         }
@@ -277,42 +318,45 @@ extension Host {
                     let out = PDFDocument()
                     for p in paths {
                         if let d = PDFDocument(url: url(p)) {
-                            for i in 0..<d.pageCount { if let pg = d.page(at: i) { out.insert(pg, at: out.pageCount) } }
+                            guard !d.isLocked, d.pageCount > 0 else { throw Fail("Unlock the PDF and check its pages") }
+                            for i in 0..<d.pageCount {
+                                guard let pg = d.page(at: i)?.copy() as? PDFPage else { throw Fail("Can't read page \(i + 1)") }
+                                out.insert(pg, at: out.pageCount)
+                            }
                         } else if let img = NSImage(contentsOf: url(p)), let pg = PDFPage(image: img) {
                             out.insert(pg, at: out.pageCount)
                         } else { throw Fail("Can't read \((p as NSString).lastPathComponent)") }
                     }
-                    let dest = free(a.str("out").ifEmpty(url(first).deletingLastPathComponent().appendingPathComponent("Combined.pdf").path))
-                    guard out.write(to: url(dest)) else { throw Fail("Couldn't save the PDF") }
-                    return ["path": dest, "pages": out.pageCount]
-                case "extract":
-                    guard let d = PDFDocument(url: url(first)) else { throw Fail("Can't read this PDF") }
-                    var pages: [Int] = []
-                    for part in a.str("pages").split(separator: ",") {
-                        let r = part.split(separator: "-").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-                        if r.count == 2 {
-                            let lo = max(1, min(r[0], r[1])), hi = min(d.pageCount, max(r[0], r[1]))
-                            if lo <= hi { pages += Array(lo...hi) }
-                        } else if let n = r.first { pages.append(n) }
+                    return try save(out, a.str("out").ifEmpty(url(first).deletingLastPathComponent().appendingPathComponent("Combined.pdf").path))
+                case "extract", "compress":
+                    let src = url(first)
+                    guard let d = PDFDocument(url: src), !d.isLocked, d.pageCount > 0 else { throw Fail("Check that the PDF opens without a password") }
+                    let base = src.deletingPathExtension().path
+                    if a.str("op") == "compress" {
+                        guard let filter = QuartzFilter(url: URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")) else {
+                            throw Fail("macOS's Reduce File Size filter is missing")
+                        }
+                        guard let before = try src.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw Fail("Can't read PDF size") }
+                        return try save(d, base + " compressed.pdf", options: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter], smallerThan: before)
                     }
-                    pages = pages.filter { $0 >= 1 && $0 <= d.pageCount }
-                    guard !pages.isEmpty else { throw Fail("No pages in 1–\(d.pageCount)") }
                     let out = PDFDocument()
-                    for p in pages { if let pg = d.page(at: p - 1)?.copy() as? PDFPage { out.insert(pg, at: out.pageCount) } }
-                    let dest = free(url(first).deletingPathExtension().path + " (pages \(pages.map(String.init).joined(separator: ","))).pdf")
-                    guard out.write(to: url(dest)) else { throw Fail("Couldn't save the PDF") }
-                    return ["path": dest, "pages": out.pageCount]
-                case "compress":
-                    guard let d = PDFDocument(url: url(first)) else { throw Fail("Can't read this PDF") }
-                    let dest = free(url(first).deletingPathExtension().path + " compressed.pdf")
-                    guard let filter = QuartzFilter(url: URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")) else {
-                        throw Fail("macOS's Reduce File Size filter is missing")
+                    var ranges: [String] = []
+                    for part in a.str("pages").split(separator: ",", omittingEmptySubsequences: false) {
+                        let bounds = part.split(separator: "-", omittingEmptySubsequences: false)
+                        let nums = bounds.compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                        guard (1...2).contains(bounds.count), nums.count == bounds.count,
+                              let lo = nums.min(), let hi = nums.max(), lo >= 1, hi <= d.pageCount else {
+                            throw Fail("Enter pages or ranges within 1–\(d.pageCount)")
+                        }
+                        ranges.append(lo == hi ? "\(lo)" : "\(lo)-\(hi)")
+                        for n in lo...hi {
+                            guard let pg = d.page(at: n - 1)?.copy() as? PDFPage else { throw Fail("Can't read page \(n)") }
+                            out.insert(pg, at: out.pageCount)
+                        }
                     }
-                    guard d.write(to: url(dest), withOptions: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter]) else { throw Fail("Couldn't save the PDF") }
-                    let before = (try? FileManager.default.attributesOfItem(atPath: url(first).path)[.size] as? Int) ?? 0
-                    let after = (try? FileManager.default.attributesOfItem(atPath: dest)[.size] as? Int) ?? 0
-                    if after >= before { try? FileManager.default.removeItem(atPath: dest); throw Fail("This PDF is already compact") }
-                    return ["path": dest, "before": before, "after": after]
+                    let label = ranges.joined(separator: ",")
+                    let suffix = label.utf8.count <= 48 ? " (pages \(label))" : " (\(out.pageCount) pages)"
+                    return try save(out, base + suffix + ".pdf")
                 default: throw Fail("Unknown PDF operation")
                 }
             }
@@ -332,7 +376,9 @@ extension Host {
                 reply(a, ["error": "This preset can't write \(a.str("type").ifEmpty("mov").uppercased())"])
                 return nil
             }
-            let out = free(a.str("out").ifEmpty(src.deletingPathExtension().path + " converted." + (a.str("type").ifEmpty("mov"))))
+            guard exports[id] == nil else { reply(a, ["error": "Export already in progress"]); return nil }
+            let ext = type == .m4a ? "m4a" : type == .mp4 ? "mp4" : "mov"
+            let out = a.str("out").ifEmpty(src.deletingPathExtension().path + " converted." + ext)
             exports[id] = Task { @MainActor in
                 let progress = Task { @MainActor in
                     for await state in s.states(updateInterval: 0.3) {
@@ -341,11 +387,13 @@ extension Host {
                 }
                 defer { progress.cancel(); exports[id] = nil }
                 do {
-                    try await s.export(to: url(out), as: type)
-                    reply(a, ["path": out])
+                    let file = try Output(out)
+                    defer { file.clean() }
+                    try await s.export(to: file.temp, as: type)
+                    try Task.checkCancellation()
+                    reply(a, ["path": try file.publish()])
                 } catch {
                     let cancelled = Task.isCancelled || error is CancellationError
-                    if cancelled { try? FileManager.default.removeItem(atPath: out) }
                     reply(a, ["error": cancelled ? "Cancelled" : error.localizedDescription])
                 }
             }

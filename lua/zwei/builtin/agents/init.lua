@@ -1,7 +1,7 @@
 local HARNESSES <const> = {
   { id = "claude", title = "Claude Code", bin = "claude", setup = "claude", resume = "claude --resume %s" },
   { id = "codex", title = "Codex", bin = "codex", setup = "codex", resume = "codex resume %s" },
-  { id = "pi", title = "pi", bin = "pi", setup = "pi" },
+  { id = "pi", title = "pi", bin = "pi", setup = "pi", skill_only = true },
   { id = "omp", title = "omp", bin = "omp" },
   { id = "hermes", title = "Hermes", bin = "hermes", paste = true },
   { id = "opencode", title = "OpenCode", bin = "opencode", setup = "opencode", paste = true },
@@ -20,6 +20,10 @@ local function opt() return zwei.opt.agents end
 local q <const> = zwei.str.shell
 
 local function harness(id) return zwei.tbl.find(HARNESSES, function(h) return h.id == id end) end
+local function setup_kind(h)
+  if h.skill_only then return "Skill" end
+  return (h.id == "claude" or h.id == "codex") and "Skill and MCP" or "MCP"
+end
 
 ---Every harness Zwei knows, with whether it is installed.
 ---@return {id: string, title: string, icon: string, ok: boolean, reason: string?}[]
@@ -76,8 +80,9 @@ function M.launch(id, dir, prompt)
   local ok, why = zwei.has("cli:" .. h.bin)
   if not ok then return zwei.toast(why, { kind = "warn" }) end
   dir = zwei.path.expand(dir or zwei.paths.config)
-  M.prepare(dir)
-  if opt().mcp and h.setup and M.registered(id) == false then M.install(id) end
+  local info = zwei.fs.stat(dir)
+  if not info or not info.dir then return zwei.toast("Choose an existing folder", { kind = "warn" }) end
+  if opt().mcp and h.setup and not h.skill_only and M.registered(id) == false then M.install(id) end
   local cmd = h.bin
   if prompt and prompt ~= "" then
     if h.paste then
@@ -168,7 +173,6 @@ local function session_item(s)
   local proj = s.project
   local function continue()
     if h and h.resume and s.id then
-      if proj then M.prepare(proj) end
       return zwei.term(string.format(h.resume, q(s.id)), { dir = proj })
     end
     M.launch(h and h.id or opt().harness, proj)
@@ -364,14 +368,16 @@ local function harness_items()
   for i, t in ipairs(M.targets()) do
     local h, a = harness(t.id), info[t.id] or info[harness(t.id).bin] or {}
     local bits = {}
-    if reg[i] == true then bits[#bits + 1] = "Zwei MCP ✓" elseif reg[i] == false then bits[#bits + 1] = "Zwei MCP not set up" end
+    local kind = setup_kind(h)
+    if reg[i] == true then bits[#bits + 1] = "Zwei " .. kind .. " ✓"
+    elseif reg[i] == false then bits[#bits + 1] = "Zwei " .. kind .. " not set up" end
     if a.skill_installed then bits[#bits + 1] = "ax skill ✓" end
     if a.path then bits[#bits + 1] = short(a.path) end
     out[#out + 1] = {
       title = t.title, icon = t.icon, disabled = not t.ok and t.reason or nil, subtitle = zwei.str.join(" · ", table.unpack(bits)),
       action = "Launch", run = function() local d = choose_folder() if d then M.launch(t.id, d) end end,
       actions = {
-        { "Set Up Zwei (Skill and MCP)", icon = "symbol:wrench.and.screwdriver", disabled = not h.setup and "Not supported" or nil,
+        { "Set Up Zwei (" .. kind .. ")", icon = "symbol:wrench.and.screwdriver", disabled = not h.setup and "Not supported" or nil,
           run = function() M.install(t.id) end },
         { "Launch in Config Folder", icon = "symbol:folder.badge.gearshape", run = function() M.launch(t.id, zwei.paths.config) end },
       },

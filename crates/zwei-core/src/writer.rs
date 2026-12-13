@@ -1,7 +1,7 @@
 //! One background thread for file writes that must land in order; call `sync` before exiting.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -38,6 +38,18 @@ pub fn sync() {
         let _ = tx.send(());
     }));
     let _ = rx.recv();
+}
+
+pub fn temp_dir(dir: &Path) -> io::Result<PathBuf> {
+    loop {
+        let id = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".zwei-stage-{}-{id}", std::process::id()));
+        match fs::DirBuilder::new().mode(0o700).create(&tmp) {
+            Ok(()) => return Ok(tmp),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// A new, empty file in `dir` for staging a write, created with `mode` (less the umask).

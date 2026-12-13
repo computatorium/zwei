@@ -220,13 +220,32 @@ end
 
 local privacy <const> = setmetatable({}, { __mode = "k" })
 
+local function preview(v, depth)
+  if type(v) == "string" and #v > 800 then return ("%d bytes"):format(#v) end
+  if type(v) ~= "table" then return v end
+  if depth == 0 then return "…" end
+  local out, n = {}, 0
+  for key, value in pairs(v) do
+    if n == 10 then out["…"] = "…" break end
+    out[preview(key, 0)] = preview(value, depth - 1)
+    n = n + 1
+  end
+  return out
+end
+
 local function trace(f, node, state, v, run)
-  if not M.tracing then return end
+  local job = run and run.job
+  local events = job and job.events
+  if events and rawget(f, "path") ~= job.path then events = nil end
+  if events and #events >= 4096 then job.truncated, events = true, nil end
+  if not M.tracing and not events then return end
   if run and run.private then v = nil end
-  local shown = v
-  if type(v) == "table" then shown = zwei.inspect(v, 2) elseif v ~= nil then shown = tostring(v) end
-  N.host("flow.trace", { flow = f.path, node = rawget(node, "index"), state = state,
-                         value = shown and zwei.str.truncate(shown, 200) or nil })
+  local shown = preview(v, 2)
+  if type(v) == "table" then shown = zwei.inspect(shown, 2) elseif v ~= nil then shown = tostring(shown) end
+  local e = { flow = rawget(f, "path"), node = rawget(node, "index"), state = state,
+              value = shown and zwei.str.truncate(shown, 200) or nil }
+  if M.tracing then N.host("flow.trace", e) end
+  if events then events[#events + 1] = e end
 end
 
 local function targets(node, p)
@@ -277,6 +296,8 @@ local function context(f, node, input, vars)
   return ctx
 end
 
+local interactive <const> = { selection = true, choosefile = true, paste = true }
+
 local function step(f, node, input, vars)
   local kind = rawget(node, "kind")
   local k = M.kinds[kind]
@@ -289,10 +310,13 @@ local function step(f, node, input, vars)
   if run.steps > math.max(10000, #f.nodes * 2) then
     error({ msg = "Workflow ran too many blocks without waiting. Check its wires or add a Wait block." }, 0)
   end
-  if kind == "secret" or (kind == "ask" and cfg.secret) then run.private = true end
+  local action = kind == "action" and zwei.kit._action(cfg[1])
+  if kind == "secret" or (kind == "ask" and cfg.secret) or (action and action.secret) then run.private = true end
   local ctx = context(f, node, input, vars)
   trace(f, node, "run", input, run)
-  local ok, out, p = xpcall(k.run, function(e)
+  local fn = k.run
+  if zwei.headless and interactive[kind] then fn = function() error("Open Zwei to use " .. k.title, 0) end end
+  local ok, out, p = xpcall(fn, function(e)
     if type(e) == "table" then return e end
     return { msg = message(e), trace = debug.traceback(tostring(e), 2), node = rawget(node, "index") }
   end, input, cfg, ctx)
@@ -325,27 +349,38 @@ local function report(f, err)
   N.report("flow " .. (f.meta.name or "?"), tostring(msg))
 end
 
-function Flow:_emit(node, v, p)
+local function launch(f, job, fn)
+  if job then job.pending = job.pending + 1 end
   M.busy = M.busy + 1
-  local runs = self.runs
-  local t <const> = task.go(function()
-    local vars, run = {}, {}
+  local runs = f.runs
+  local t <const> = task.go(fn)
+  local function done()
+    M.busy = M.busy - 1
+    runs[t] = nil
+    if job then
+      job.pending = job.pending - 1
+      if t.cancelled then job.error = "Workflow cancelled" end
+    end
+  end
+  if t:done() then done() else runs[t], t.on_done = true, done end
+end
+
+function Flow:_emit(node, v, p, job)
+  launch(self, job, function()
+    local vars, run = {}, { job = job }
     privacy[vars] = run
     local ok, r = pcall(fan, self, targets(node, p or "out"), v, vars)
     if run.private then r = not ok and "A private workflow step failed" or nil end
-    if ok then M.results[self.path or ""] = r
+    local path = rawget(self, "path") or ""
+    if ok then
+      if job then job.result = r else M.results[path] = r end
     else
       local msg = message(r)
-      run_errors[self.path or ""] = msg
+      if job then job.error = msg else run_errors[path] = msg end
       report(self, r)
       zwei.toast((self.meta.name or "Workflow") .. ": " .. msg, { kind = "error" })
     end
   end)
-  local function done()
-    M.busy = M.busy - 1
-    runs[t] = nil
-  end
-  if t:done() then done() else runs[t], t.on_done = true, done end
 end
 
 function Flow:_start(strict, defer_emits)
@@ -411,19 +446,21 @@ local function entries(f)
 end
 
 -- A manual run starts at the Start blocks, else at every trigger.
-function Flow:_run(v)
-  for _, node in ipairs(entries(self)) do self:_emit(node, v) end
+function Flow:_run(v, job)
+  local starts = entries(self)
+  if #starts == 0 then error("Add a trigger before running this workflow", 0) end
+  for _, node in ipairs(starts) do self:_emit(node, v, nil, job) end
 end
 
 local depths <const> = setmetatable({}, { __mode = "k" })
 
 ---Run the flow to completion in the current task and return its result.
-function Flow:_call(v, vars)
+function Flow:_call(v, vars, entry)
   vars = vars or {}
   if (depths[vars] or 0) > 16 then error({ msg = "workflows call each other too deeply" }, 0) end
   privacy[vars] = privacy[vars] or {}
   local last
-  for _, node in ipairs(entries(self)) do
+  for _, node in ipairs(entry and {entry} or entries(self)) do
     local x = fan(self, targets(node, "out"), v, vars)
     if x ~= nil then last = x end
   end
@@ -448,7 +485,7 @@ local K = M.kind
 local function pass(fn)
   return function(input, cfg, ctx)
     fn(input, cfg, ctx)
-    return input
+    return input, "out"
   end
 end
 
@@ -613,7 +650,7 @@ K("confirm", { title = "Confirm", icon = "checkmark.circle", group = "Input", po
   labels = { out = "yes", no = "no" }, keywords = "yes no question dialog", summary = "Asks yes or no",
   fields = { { "text", "Continue?" } },
   run = function(input, cfg, ctx)
-    if zwei.confirm(ctx.text(cfg[1] or "Continue?")) then return input end
+    if zwei.confirm(ctx.text(cfg[1] or "Continue?")) then return input, "out" end
     return input, "no"
   end })
 K("form", { title = "Form", icon = "list.bullet.rectangle", group = "Input", keywords = "dialog fields several inputs",
@@ -696,15 +733,23 @@ K("each", { title = "For Each", icon = "arrow.triangle.2.circlepath", group = "L
   run = function(input, cfg, ctx)
     local items, out = list(input), {}
     if cfg.parallel then
-      local ts = {}
-      for i, v in ipairs(items) do
-        yield_round(i)
-        ts[i] = task.child(function() return pcall(ctx.follow, ctx, "out", v) end)
-      end
-      for _, t in ipairs(ts) do
-        local ok, r = t:join()
-        if not ok then error(r, 0) end
-        if r ~= nil then out[#out + 1] = r end
+      local next = targets(ctx.node, "out")
+      for start = 1, #items, 16 do
+        local ts = {}
+        for i = start, math.min(start + 15, #items) do
+          yield_round(i)
+          local vars = setmetatable({ index = i }, { __index = ctx.vars, __newindex = ctx.vars })
+          privacy[vars], depths[vars] = privacy[ctx.vars], depths[ctx.vars]
+          ts[#ts + 1] = task.child(function() return pcall(fan, ctx.flow, next, items[i], vars) end)
+        end
+        for _, t in ipairs(ts) do
+          local ok, r = t:join()
+          if not ok then
+            for _, other in ipairs(ts) do other:cancel() end
+            error(r, 0)
+          end
+          if r ~= nil then out[#out + 1] = r end
+        end
       end
     else
       for i, v in ipairs(items) do
@@ -797,7 +842,7 @@ K("delay", { title = "Wait", icon = "hourglass", group = "Logic", keywords = "sl
   summary = "Waits, then continues", fields = { { "seconds", 1, type = "duration" } },
   run = function(input, cfg)
     zwei.wait(zwei.time.parse(cfg[1]) or 1)
-    return input
+    return input, "out"
   end })
 K("debounce", { title = "Debounce", icon = "timer", group = "Logic", keywords = "quiet settle latest burst",
   summary = "Lets only the latest of a burst through, once things are quiet",
@@ -808,7 +853,7 @@ K("debounce", { title = "Debounce", icon = "timer", group = "Logic", keywords = 
     rawset(n, "_gen", gen)
     zwei.wait(zwei.time.parse(cfg[1]) or 1)
     if rawget(n, "_gen") ~= gen then return nil end
-    return input
+    return input, "out"
   end })
 K("throttle", { title = "Throttle", icon = "speedometer", group = "Logic", keywords = "rate limit at most once",
   summary = "Lets one through, then drops the rest for a while",
@@ -818,14 +863,14 @@ K("throttle", { title = "Throttle", icon = "speedometer", group = "Logic", keywo
     local last = rawget(n, "_last")
     if last and now - last < (zwei.time.parse(cfg[1]) or 1) then return nil end
     rawset(n, "_last", now)
-    return input
+    return input, "out"
   end })
 K("set", { title = "Set Variable", icon = "character.textbox", group = "Logic", keywords = "variable store remember assign",
   summary = "Remembers a value for later blocks as {var.name}",
   fields = { { "name", "value" }, { "value", "{input}", key = "value" } },
   run = function(input, cfg, ctx)
     ctx.vars[cfg[1] or "value"] = ctx.value(fallback(cfg.value, "{input}"))
-    return input
+    return input, "out"
   end })
 K("get", { title = "Get Variable", icon = "character.cursor.ibeam", group = "Logic", keywords = "variable read recall",
   summary = "Continues with a variable's value",
@@ -846,7 +891,7 @@ K("push", { title = "Append to Variable", icon = "text.append", group = "Logic",
       ctx.vars[key] = t
     end
     t[#t + 1] = ctx.value(fallback(cfg.value, "{input}"))
-    return input
+    return input, "out"
   end })
 
 local function flowpath(name)
@@ -856,22 +901,22 @@ local function flowpath(name)
   return p
 end
 
-local load_flow
+local fresh
+
+local function nested(ctx)
+  local vars = {}
+  privacy[vars] = privacy[ctx.vars]
+  depths[vars] = (depths[ctx.vars] or 0) + 1
+  return vars
+end
 
 K("call", { title = "Run Workflow", icon = "point.3.connected.trianglepath.dotted", group = "Logic",
   keywords = "subflow call function reuse another workflow", summary = "Runs another workflow with this input and continues with its result",
   fields = { { "workflow", "", suggest = "flows" }, { "args", {}, key = "args", type = "map", hint = "variables for it" } },
   run = function(input, cfg, ctx)
     local p = flowpath(ctx.text(cfg[1]))
-    local g = M.flows[p]
-    if not g then
-      local err
-      g, err = load_flow(p)
-      if not g then error(err, 0) end
-    end
-    local vars = {}
-    privacy[vars] = privacy[ctx.vars]
-    depths[vars] = (depths[ctx.vars] or 0) + 1
+    local g = fresh(p)
+    local vars = nested(ctx)
     for k, v in pairs(cfg.args or {}) do vars[k] = ctx.value(v) end
     return g:_call(input, vars)
   end })
@@ -1313,7 +1358,7 @@ K("store", { title = "Stored Value", icon = "externaldrive", group = "Data", key
     if mode == "get" then return s[k] end
     if mode == "set" then
       s[k] = plain(v)
-      return input
+      return input, "out"
     end
     if mode == "add" then
       s[k] = (tonumber(s[k]) or 0) + (tonumber(v) or 1)
@@ -1326,7 +1371,7 @@ K("store", { title = "Stored Value", icon = "externaldrive", group = "Data", key
       return t
     end
     s[k] = nil
-    return input
+    return input, "out"
   end })
 K("env", { title = "Environment Variable", icon = "dollarsign.square", group = "Data", keywords = "env path home shell",
   summary = "A variable from the environment", fields = { { "name", "HOME" } },
@@ -1337,7 +1382,7 @@ K("secret", { title = "Secret", icon = "key.horizontal", group = "Data", keyword
   run = function(input, cfg)
     if cfg.save then
       assert(zwei.store.secret(cfg[1], show(input)), "could not save to the Keychain")
-      return input
+      return input, "out"
     end
     return zwei.store.secret(cfg[1]) or error("no secret named " .. tostring(cfg[1]) .. " in the Keychain", 0)
   end })
@@ -1362,7 +1407,7 @@ K("write", { title = "Write File", icon = "square.and.arrow.down", group = "File
     local s = show(input)
     if cfg.append and s:sub(-1) ~= "\n" then s = s .. "\n" end
     assert(zwei.fs.write(p, s, { append = cfg.append }))
-    return input
+    return input, "out"
   end })
 K("ls", { title = "List Folder", icon = "folder", group = "Files", keywords = "directory contents files ls",
   summary = "Paths in a folder",
@@ -1411,20 +1456,29 @@ K("copyfile", { title = "Copy Files", icon = "plus.rectangle.on.folder", group =
 K("rename", { title = "Rename Files", icon = "pencil", group = "Files", keywords = "rename batch name extension",
   summary = "Renames in place with {name}, {stem}, {ext}, {index} and {date}", fields = { { "name", "{stem}-{date}.{ext}" } },
   run = function(input, cfg, ctx)
-    local out = {}
-    for i, p in ipairs(paths(input)) do
+    local files, out, seen, sources = paths(input), {}, {}, {}
+    for i, p in ipairs(files) do
       local parts = { name = zwei.path.base(p), stem = zwei.path.stem(p), ext = zwei.path.ext(p) or "", index = i }
       local name = expand(cfg[1], p, ctx, parts)
       if name == "" or name == "." or name == ".." or name:find("/", 1, true) then
         error(("Rename Files: “%s” is not a file name. Use a name without “/”."):format(name), 0)
       end
       local to = zwei.path.join(zwei.path.dir(p), name)
-      if to ~= p then
-        local ok, err, taken = N.fs_move_exclusive(p, to)
-        if taken then error(("Rename Files: %s already exists. Add {index} to the name."):format(name), 0) end
-        assert(ok, err)
+      if sources[p] then error("Rename Files: repeated input " .. p, 0) end
+      sources[p] = true
+      if not zwei.fs.exists(p) then error("Rename Files: missing " .. p, 0) end
+      if seen[to] or (to ~= p and zwei.fs.exists(to)) then
+        error(("Rename Files: %s already exists. Add {index} to the name."):format(name), 0)
       end
-      out[#out + 1] = to
+      seen[to], out[i] = true, to
+    end
+    local count = 0
+    for i, p in ipairs(files) do
+      if out[i] ~= p then
+        local ok, err = N.fs_move_exclusive(p, out[i])
+        if not ok then error(("Rename Files: %d renamed before %s failed (%s)"):format(count, p, err), 0) end
+        count = count + 1
+      end
     end
     return type(input) == "table" and out or out[1]
   end })
@@ -1432,7 +1486,7 @@ K("trash", { title = "Move to Trash", icon = "trash", group = "Files", keywords 
   summary = "Moves the input paths to the Trash",
   run = function(input)
     for _, p in ipairs(paths(input)) do assert(zwei.fs.trash(p)) end
-    return input
+    return input, "out"
   end })
 K("stat", { title = "File Info", icon = "info.circle", group = "Files", keywords = "stat size date modified metadata",
   summary = "{path, name, ext, size, dir, mtime}",
@@ -1499,14 +1553,14 @@ K("open", { title = "Open", icon = "arrow.up.forward.square", group = "Apps", ke
       if not s:find("^%a[%w+.-]*:") then s = zwei.path.expand(s) end
       zwei.open(s, { with = (cfg.with or "") ~= "" and cfg.with or nil })
     end
-    return input
+    return input, "out"
   end })
 K("launch", { title = "Open App", icon = "app", group = "Apps", keywords = "launch start application run",
   summary = "Opens an app, passing input files to it", fields = { { "app", "Safari", type = "app", suggest = "apps" },
                                                                { "hide", false, key = "hide" } },
   run = function(input, cfg)
     assert(zwei.app.open(cfg[1], { files = type(input) == "table" and input or nil, hide = cfg.hide }))
-    return input
+    return input, "out"
   end })
 
 local function app(name)
@@ -1626,16 +1680,29 @@ K("keys", { title = "Press Keys", icon = "command", group = "Apps", keywords = "
 K("type", { title = "Type Text", icon = "keyboard", group = "Apps", keywords = "keystrokes input typing",
   summary = "Types text into the front app", fields = { { "text", "{input}" } },
   run = pass(function(_, cfg, ctx) zwei.key.type(ctx.text(cfg[1])) end) })
+local function clip_options(ctx)
+  if privacy[ctx.vars].private then
+    return { transient = true, concealed = true, clear = zwei.option.get("passwords.clear_after", 30) }
+  end
+end
+
 K("paste", { title = "Paste", icon = "doc.on.clipboard", group = "Apps", keywords = "insert clipboard front app",
   summary = "Pastes text into the front app", fields = { { "text", "{input}" } },
-  run = pass(function(_, cfg, ctx) zwei.clip.paste(ctx.text(cfg[1] or "{input}")) end) })
+  run = pass(function(_, cfg, ctx)
+    assert(zwei.clip.paste(ctx.text(cfg[1] or "{input}"), clip_options(ctx)), "Could not paste")
+  end) })
+
+function Ctx:_command(node, input)
+  local f = rawget(node, "flow")
+  if zwei.fs.read(f.path) ~= f.source then error("Workflow changed on disk. Reload Zwei.", 0) end
+  f:_call(input, nested(self), node)
+end
+
 K("run", { title = "Run Command", icon = "return", group = "Apps", keywords = "zwei command launcher",
   summary = "Runs a Zwei command by name", fields = { { "command", "" } },
-  run = pass(function(_, cfg) assert(require("zwei.pkg").run(cfg[1])) end) })
+  run = pass(function(_, cfg, ctx) assert(require("zwei.pkg")._run_wait(cfg[1], nil, ctx)) end) })
 
 -- App actions from zwei.kit
-
-local kitfns = setmetatable({}, { __mode = "k" })
 
 local function kitlib()
   local ok, k = pcall(require, "zwei.kit")
@@ -1651,24 +1718,6 @@ local function kitmeta()
   return {}
 end
 
-local function kitaction(fn)
-  local hit = kitfns[fn]
-  if hit then return hit end
-  local k = kitlib()
-  if not k then return nil end
-  for _, s in ipairs(kitmeta()) do
-    local ok, kit = pcall(k.get, s.name)
-    if ok and kit then
-      for _, a in ipairs(s.actions) do
-        if rawget(kit, a.name) == fn then
-          kitfns[fn] = { kit = s, action = a }
-          return kitfns[fn]
-        end
-      end
-    end
-  end
-end
-
 K("action", { title = "App Action", icon = "square.stack.3d.up", group = "Apps", dynamic = "action",
   keywords = "app kit automate integration", summary = "An action from an app kit, such as zwei.kit.music.play",
   fields = { { "action", "", type = "action" } },
@@ -1681,11 +1730,11 @@ K("action", { title = "App Action", icon = "square.stack.3d.up", group = "Apps",
         p[k] = ctx.value(v)
       end
     end
-    local info = kitaction(fn)
-    local first = info and info.action.params[1]
+    local info = zwei.kit._action(fn)
+    local first = info and info.params[1]
     if first and p[first.name] == nil and input ~= nil and type(input) ~= "table" then p[first.name] = input end
     local r = fn(p)
-    if r == nil then return input end
+    if r == nil then return input, "out" end
     return r
   end })
 
@@ -1786,7 +1835,7 @@ K("screenshot", { title = "Screenshot", icon = "camera.viewfinder", group = "Sys
                                       path = (cfg.path or "") ~= "" and ctx.text(cfg.path) or nil }
     if err then error(err, 0) end
     if not r then return nil end
-    if cfg.clip then return input end
+    if cfg.clip then return input, "out" end
     return r
   end })
 K("ocr", { title = "Recognize Text", icon = "text.viewfinder", group = "System", keywords = "ocr scan read image text vision",
@@ -1843,7 +1892,8 @@ K("download", { title = "Download", icon = "arrow.down.circle", group = "Web", k
       if name == "." or name == ".." or name:find("[/\\%c]") then error("Choose a URL with a single filename", 0) end
       dest = zwei.path.join(dest, name)
     end
-    local p, err = zwei.http.download(url, dest)
+    if zwei.fs.exists(dest) then error(dest .. " already exists. Choose another download location.", 0) end
+    local p, err = zwei.http.download(url, dest, nil, true)
     if not p then error(err, 0) end
     return p
   end })
@@ -1865,17 +1915,23 @@ K("notify", { title = "Notification", icon = "bell", group = "Output", ports = {
   fields = { { "text", "{input}" }, { "title", "", key = "title" }, { "subtitle", "", key = "subtitle" },
              { "sound", false, key = "sound" }, { "actions", {}, key = "actions", type = "list" } },
   run = function(input, cfg, ctx)
+    local activation = rawget(ctx.flow, "activation")
     local function clicked(action)
-      M.busy = M.busy + 1
-      local ok, err = pcall(ctx.follow, ctx, action or "click", input)
-      M.busy = M.busy - 1
-      if not ok then report(ctx.flow, err) end
+      if activation ~= rawget(ctx.flow, "activation") then return end
+      local path = rawget(ctx.flow, "path")
+      if path and zwei.fs.read(path) ~= ctx.flow.source then return end
+      launch(ctx.flow, nil, function()
+        local ok, err = pcall(ctx.follow, ctx, action or "click", input)
+        if not ok then report(ctx.flow, privacy[ctx.vars].private and "A private workflow step failed" or err) end
+      end)
     end
+    local wired = ctx:has("click")
+    for _, action in ipairs(cfg.actions or {}) do wired = wired or ctx:has(action) end
     zwei.notify { title = ctx.text((cfg.title or "") ~= "" and cfg.title or ctx.flow.meta.name or "Zwei"),
                   body = ctx.text(cfg[1] or "{input}"), subtitle = (cfg.subtitle or "") ~= "" and ctx.text(cfg.subtitle) or nil,
                   sound = cfg.sound and "default" or nil, actions = cfg.actions and #cfg.actions > 0 and cfg.actions or nil,
-                  click = clicked }
-    return input
+                  click = wired and clicked or nil }
+    return input, "out"
   end })
 K("toast", { title = "Toast", icon = "text.bubble", group = "Output", keywords = "hud message popup",
   summary = "A short message on screen", fields = { { "text", "{input}" } },
@@ -1889,18 +1945,19 @@ K("copy", { title = "Copy", icon = "doc.on.doc", group = "Output", keywords = "c
   presets = { { title = "Copy Image", icon = "photo", args = { "{input}", { key = "as", value = "image" } }, keywords = "picture png" },
               { title = "Copy Files", icon = "doc.on.doc", args = { "{input}", { key = "as", value = "files" } } } },
   run = pass(function(_, cfg, ctx)
-    local as = cfg.as or "text"
-    if as == "files" then return zwei.clip.set { files = paths(ctx.value(cfg[1] or "{input}")) } end
-    if as == "image" then return zwei.clip.set { image = zwei.path.expand(show(one(ctx.value(cfg[1] or "{input}")))) } end
-    zwei.clip.set(ctx.text(cfg[1] or "{input}"))
+    local text, v = cfg[1] or "{input}", nil
+    if cfg.as == "files" then v = { files = paths(ctx.value(text)) }
+    elseif cfg.as == "image" then v = { image = zwei.path.expand(show(one(ctx.value(text)))) }
+    else v = ctx.text(text) end
+    assert(zwei.clip.set(v, clip_options(ctx)), "Could not copy to the clipboard")
   end) })
 K("show", { title = "Show Results", icon = "list.bullet.rectangle", group = "Output", keywords = "list display launcher view",
   summary = "Lists the results in the launcher; choosing one copies it", fields = { { "title", "Results" } },
   run = pass(function(input, cfg, ctx)
-    local items = {}
+    local items, opts = {}, clip_options(ctx)
     for i, v in ipairs(list(type(input) == "string" and zwei.str.lines(input) or input)) do
       local s = type(v) == "table" and (v.title or v.name or zwei.json.encode(v)) or tostring(v)
-      items[i] = { title = s, text = s, run = function() zwei.clip.set(s) end }
+      items[i] = { title = s, text = not opts and s or nil, run = function() zwei.clip.set(s, opts) end }
     end
     zwei.push { title = ctx.text(cfg[1] or "Results"), items = items }
     zwei.show()
@@ -1954,7 +2011,7 @@ local function workflow_chunk(path, source)
   return load(text, "@" .. path, "t")
 end
 
-load_flow = function(path, source)
+local function load_flow(path, source)
   if source == nil then
     local err
     source, err = zwei.fs.read(path)
@@ -1985,8 +2042,8 @@ end
 
 function M.dir() return N.paths.config .. "/flows" end
 
-function M.boot()
-  for _, e in ipairs(zwei.fs.list(M.dir())) do
+function M.boot(entries)
+  for _, e in ipairs(entries or zwei.fs.list(M.dir())) do
     if e.name:match("%.lua$") then M.load(e.path) end
   end
 end
@@ -2099,7 +2156,8 @@ function M._save(path, source, draft, publish)
   return revision, err
 end
 
-function M._run_saved(path, source, input)
+fresh = function(path, source)
+  source = source or assert(zwei.fs.read(path))
   local f = M.flows[path]
   if f and f.source == source then
     local issues = M.check(f)
@@ -2109,8 +2167,13 @@ function M._run_saved(path, source, input)
     f, err = checked_flow(path, source)
     if not f then error(err, 0) end
   end
-  M.results[path], run_errors[path] = nil, nil
-  f:_run(input)
+  return f
+end
+
+function M._run_saved(path, source, input, job)
+  local f = fresh(path, source)
+  if not job then M.results[path], run_errors[path] = nil, nil end
+  f:_run(input, job)
 end
 
 -- catalogue for the editor
@@ -2269,6 +2332,7 @@ function M.types()
       out[#out + 1] = ""
     end
     local shape, pos = {}, 0
+    local required = e.kind == "lua" or e.kind == "action"
     for _, fd in ipairs(k.fields or {}) do
       local t = LT[fd.type or ""]
       if not t then
@@ -2280,7 +2344,11 @@ function M.types()
         elseif type(fd[2]) == "number" then t = "number|string"
         else t = "string" end
       end
-      t = (t:find("|", 1, true) or t:find("^fun")) and ("(" .. t .. ")?") or (t .. "?")
+      if required then
+        t = t:gsub("^string|", "")
+      else
+        t = (t:find("|", 1, true) or t:find("^fun")) and ("(" .. t .. ")?") or (t .. "?")
+      end
       if fd.key then shape[#shape + 1] = fd.key .. ": " .. t else
         pos = pos + 1
         shape[#shape + 1] = "[" .. pos .. "]: " .. t
@@ -2293,7 +2361,7 @@ function M.types()
     end
     if k.dynamic and k.dynamic ~= "action" then ports[#ports + 1] = "one per " .. k.dynamic .. " entry" end
     out[#out + 1] = "---" .. e.title .. ": " .. (k.summary or "") .. (#ports > 0 and (". Outputs: " .. table.concat(ports, ", ")) or "")
-    out[#out + 1] = "---@param cfg {" .. table.concat(shape, ", ") .. "}?"
+    out[#out + 1] = "---@param cfg {" .. table.concat(shape, ", ") .. "}" .. (required and "" or "?")
     out[#out + 1] = "---@return zwei.FlowNode"
     out[#out + 1] = "function Flow:" .. e.kind .. "(cfg) end"
     out[#out + 1] = ""
@@ -2336,7 +2404,11 @@ zwei._rpc["flow.check"] = function(a)
     return err and { err } or {}
   end
   if not a or type(a.path) ~= "string" or a.path == "" then return { "Choose a workflow file" } end
-  local f, err = load_flow(a.path)
+  return zwei._rpc["flow.validate"](a)
+end
+
+zwei._rpc["flow.validate"] = function(a)
+  local f, err = load_flow(a.path, a.source)
   if not f then return { message(err) } end
   return M.check(f)
 end
@@ -2358,13 +2430,38 @@ end
 ---Run the workflow file at `path` with optional `input`.
 function M.run(path, input)
   if type(path) ~= "string" or path == "" then error("Choose a workflow file", 0) end
-  local f, err = M.flows[path], nil
-  if not f then f, err = M.load(path) end
-  if not f then error(message(err), 0) end
-  M.results[path], run_errors[path] = nil, nil
-  f:_run(input)
+  M._run_saved(path, nil, input)
 end
 zwei._rpc["flow.run"] = function(a) M.run(a and a.path, a and a.input) end
+local jobs <const> = {}
+
+local function status(job, release)
+  local running = job.pending > 0
+  if running and not release then return { id = job.id, running = true } end
+  jobs[job.id] = nil
+  if job.timer then N.timer_cancel(job.timer) end
+  local events, result = job.events, job.result
+  job.events, job.result = nil, nil
+  return { id = job.id, running = running, result = plain(result), error = job.error,
+           events = events, truncated = job.truncated }
+end
+
+zwei._rpc["flow.execute"] = function(a)
+  local id = zwei.str.uuid()
+  local job = { id = id, path = a.path, pending = 0, events = a.trace and {} or nil }
+  if type(a.source) ~= "string" then error("Supply the workflow source", 0) end
+  M._run_saved(a.path, a.source, a.input, job)
+  if job.pending > 0 then
+    jobs[id] = job
+    job.timer = N.timer(180, false, function() jobs[id], job.events = nil, nil end)
+  end
+  return status(job)
+end
+
+zwei._rpc["flow.poll"] = function(a)
+  return status(assert(jobs[a.id], "Workflow run expired or Zwei reloaded"), a.release)
+end
+
 zwei._rpc["flow.trace"] = function(a) M.tracing = a.on and true or false end
 ---Workflow files in the workflows folder: `{path, name, icon, disabled, broken}`.
 function M.list()

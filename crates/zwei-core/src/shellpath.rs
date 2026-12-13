@@ -75,10 +75,11 @@ pub fn init(state: &Path, refresh: bool) {
     if let Ok(mut p) = PATH.write() {
         *p = path;
     }
-    let fresh = std::fs::metadata(&cache)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| t.elapsed().is_ok_and(|a| a < MAX_AGE));
-    if refresh && !fresh {
+    if refresh
+        && !std::fs::metadata(&cache)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|a| a < MAX_AGE))
+    {
         std::thread::spawn(move || {
             if let Some(login) = login_path() {
                 let _ = crate::writer::atomic(&cache, login.as_bytes());

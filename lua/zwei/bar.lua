@@ -303,7 +303,7 @@ local function wrap(it, V)
   return V
 end
 
-local function describe(it, list, pre, map)
+local function describe(it, list, pre, map, refresh)
   if type(list) == "function" then list = call(it, list, it) end
   local out = {}
   for i, e in ipairs(list or {}) do
@@ -314,12 +314,17 @@ local function describe(it, list, pre, map)
     else
       local ref = pre .. i
       map[ref] = e
-      local d = { ref = ref, name = e[1] or e.title or e.name, icon = e.icon, key = e.key, detail = e.detail,
-                  badge = e.badge }
+      local name = e[1] or e.title or e.name
+      local d = { ref = ref, name = name, identity = tostring(e.id or name or ""), icon = e.icon, key = e.key,
+                  detail = e.detail, badge = e.badge }
       if e.view then
-        local app = view.mount(wrap(it, e.view), it)
-        it.views[#it.views + 1] = app
-        d.view, d.w = app._id, e.w
+        if refresh then
+          d.view = 0
+        else
+          local app = view.mount(wrap(it, e.view), it)
+          it.views[#it.views + 1] = app
+          d.view, d.w = app._id, e.w
+        end
       elseif e.slider ~= nil then
         local v = e.slider
         if type(v) == "string" then v = N.opt_get(v) end
@@ -332,7 +337,7 @@ local function describe(it, list, pre, map)
         d.checked = checked or nil
         d.mixed = e.mixed
         d.disabled = zwei.has.why(e)
-        if e.items then d.children = describe(it, e.items, ref .. ".", map) end
+        if e.items then d.children = describe(it, e.items, ref .. ".", map, refresh) end
       end
       out[#out + 1] = d
     end
@@ -352,7 +357,7 @@ local function run(it, fn, ...)
   return t
 end
 
-local function act(it, mode)
+local function act(it, mode, session)
   local sp = it.spec
   if mode == "panel" and sp.panel then
     if it.app then view.unmount(it.app) end
@@ -362,7 +367,7 @@ local function act(it, mode)
   end
   if not sp.menu then return {} end
   unmount(it)
-  it.map = {}
+  it.map, it.menu_session, it.menu_pending = {}, session, nil
   local m = describe(it, sp.menu, "", it.map)
   return #m > 0 and { menu = m } or {}
 end
@@ -382,27 +387,37 @@ zwei._rpc["bar.click"] = function(a)
     if r ~= "menu" and r ~= "panel" then return { handled = true } end
     h = r
   end
-  return act(it, h)
+  return act(it, h, a.session)
 end
 
 zwei._rpc["bar.menu"] = function(a)
   local it = items[a.id]
-  if not it or not it.spec.menu or #it.views > 0 then return {} end
-  it.map = {}
-  return { menu = describe(it, it.spec.menu, "", it.map) }
+  if not it or it.menu_session ~= a.session or not it.spec.menu or #it.views > 0 then return {} end
+  local pending = {}
+  local menu = describe(it, it.spec.menu, "", pending, true)
+  it.menu_pending = pending
+  return { menu = menu }
+end
+
+zwei._rpc["bar.menu.commit"] = function(a)
+  local it = items[a.id]
+  if not it or it.menu_session ~= a.session or not it.menu_pending then return false end
+  if a.accept then it.map = it.menu_pending end
+  it.menu_pending = nil
+  return true
 end
 
 zwei._rpc["bar.pick"] = function(a)
   local it = items[a.id]
-  local e = it and it.map and it.map[a.ref]
-  if not e then return end
+  local e = it and it.menu_session == a.session and it.map and it.map[a.ref]
+  if not e or zwei.has.why(e) then return end
   if e.toggle then zwei.option.set(e.toggle, not N.opt_get(e.toggle)) end
   if e.run then run(it, e.run, e, it) else touch(it) end
 end
 
 zwei._rpc["bar.slide"] = function(a)
   local it = items[a.id]
-  local e = it and it.map and it.map[a.ref]
+  local e = it and it.menu_session == a.session and it.map and it.map[a.ref]
   if not e then return end
   if type(e.slider) == "string" then zwei.option.set(e.slider, a.value) end
   if e.on then run(it, e.on, a.value, it) end
@@ -415,7 +430,10 @@ zwei._rpc["bar.closed"] = function(a)
     view.unmount(it.app)
     it.app = nil
   end
-  if a.menu then unmount(it) end
+  if a.menu and it.menu_session == a.session then
+    it.map, it.menu_session, it.menu_pending = nil, nil, nil
+    unmount(it)
+  end
   mark(it)
 end
 

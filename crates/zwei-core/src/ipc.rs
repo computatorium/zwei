@@ -217,7 +217,6 @@ fn handle(stream: UnixStream, spawner: Spawner) {
     }
 }
 
-/// Whether an app is listening on the control socket.
 pub fn running(paths: &Paths) -> bool {
     UnixStream::connect(&paths.socket).is_ok()
 }

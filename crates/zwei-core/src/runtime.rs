@@ -14,8 +14,26 @@ pub use embedded::EDITORS;
 
 mod agents;
 pub use agents::{
-    entries, guide, llms, pristine, runtime_files, search, type_files, write_owned, Entry,
+    entries, guide, llms, pristine, runtime_files, search, type_entries, type_files, write_owned,
+    Entry,
 };
+
+fn lookup<T: Copy>(files: &[(&str, T)], rel: &str) -> Option<T> {
+    let i = files.binary_search_by(|(n, _)| n.cmp(&rel)).ok()?;
+    Some(files[i].1)
+}
+
+fn files(prefix: &str) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+    let start = embedded::FILES.partition_point(|(n, _)| *n < prefix);
+    embedded::FILES[start..]
+        .iter()
+        .copied()
+        .take_while(move |(n, _)| n.starts_with(prefix))
+}
+
+fn type_sources() -> impl Iterator<Item = (&'static str, &'static str)> {
+    files("types/").map(|(n, s)| (&n["types/".len()..], s))
+}
 
 /// Contents of a runtime file. `ZWEI_RUNTIME=/path/to/lua` loads from disk
 /// instead, for working on the runtime without rebuilding.
@@ -28,18 +46,16 @@ fn runtime_root() -> Option<PathBuf> {
 }
 
 fn source_file(root: Option<&Path>, rel: &str) -> Option<Cow<'static, str>> {
-    let inside = Path::new(rel)
-        .components()
-        .all(|c| matches!(c, std::path::Component::Normal(_)));
-    if let Some(root) = root.filter(|_| inside) {
+    if let Some(root) = root.filter(|_| {
+        Path::new(rel)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    }) {
         if let Ok(s) = std::fs::read_to_string(root.join(rel)) {
             return Some(Cow::Owned(s));
         }
     }
-    embedded::FILES
-        .iter()
-        .find(|(n, _)| *n == rel)
-        .map(|(_, s)| Cow::Borrowed(*s))
+    lookup(embedded::FILES, rel).map(Cow::Borrowed)
 }
 
 enum Module {
@@ -55,7 +71,7 @@ fn module_file(name: &str) -> Option<(String, Module)> {
     let root = runtime_root();
     for rel in [format!("{base}.lua"), format!("{base}/init.lua")] {
         if root.is_none() {
-            if let Some((_, b)) = embedded::BYTECODE.iter().find(|(n, _)| *n == rel) {
+            if let Some(b) = lookup(embedded::BYTECODE, &rel) {
                 return Some((rel, Module::Bytecode(b)));
             }
         }
@@ -87,8 +103,7 @@ fn package_files_in(root: Option<&Path>, name: &str) -> Vec<(String, String)> {
         return Vec::new();
     }
     let dir = format!("zwei/builtin/{name}/");
-    let mut files: BTreeMap<_, _> = embedded::FILES
-        .iter()
+    let mut files: BTreeMap<_, _> = files(&dir)
         .filter_map(|(n, s)| Some((n.strip_prefix(&dir)?.to_string(), s.to_string())))
         .collect();
     if let Some(root) = root {
@@ -139,11 +154,7 @@ pub fn list(prefix: &str) -> Vec<String> {
 }
 
 fn list_in(root: Option<&Path>, prefix: &str) -> Vec<String> {
-    let mut out: Vec<String> = embedded::FILES
-        .iter()
-        .map(|(n, _)| n.to_string())
-        .filter(|n| n.starts_with(prefix))
-        .collect();
+    let mut out: Vec<String> = files(prefix).map(|(n, _)| n.to_string()).collect();
     let dir = &prefix[..prefix.rfind('/').map_or(0, |i| i + 1)];
     let inside = Path::new(dir)
         .components()
@@ -152,9 +163,9 @@ fn list_in(root: Option<&Path>, prefix: &str) -> Vec<String> {
         let mut disk = Vec::new();
         walk(&root.join(dir), dir, &mut disk);
         out.extend(disk.into_iter().filter(|n| n.starts_with(prefix)));
+        out.sort_unstable();
+        out.dedup();
     }
-    out.sort();
-    out.dedup();
     out
 }
 
@@ -178,8 +189,7 @@ pub fn builtin_packages() -> Vec<String> {
 }
 
 fn builtin_packages_in(root: Option<&Path>) -> Vec<String> {
-    let mut out: Vec<String> = embedded::FILES
-        .iter()
+    let mut out: Vec<String> = files("zwei/builtin/")
         .filter_map(|(n, _)| n.strip_prefix("zwei/builtin/"))
         .filter_map(|rest| match rest.split_once('/') {
             Some((dir, "init.lua")) => Some(dir.to_string()),
@@ -248,37 +258,49 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn stamp_file(paths: &Paths) -> std::path::PathBuf {
-    paths.types.join(".options.stamp")
+fn stamp_matches(path: &Path, stamp: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|s| s == stamp)
 }
 
-/// Hash of everything written by `write_types`: the version, embedded types, the guide, the paths and `options`.
-fn full_stamp(paths: &Paths, options: u64) -> String {
+fn static_stamp(paths: &Paths) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (
-        crate::VERSION,
-        options,
+        embedded::TYPES_STAMP,
         &paths.types,
         &paths.config,
         &paths.data,
     )
         .hash(&mut h);
-    embedded::FILES
-        .iter()
-        .filter(|(n, _)| n.starts_with("types/"))
-        .for_each(|f| f.hash(&mut h));
-    guide().hash(&mut h);
     format!("{:016x}", h.finish())
+}
+
+fn static_current(paths: &Paths, stamp_path: &Path, stamp: &str) -> bool {
+    stamp_matches(stamp_path, stamp)
+        && paths.types.join("llms.txt").is_file()
+        && type_sources().all(|(n, _)| paths.types.join(n).is_file())
+        && (guide().is_empty()
+            || ["AGENTS.md", "CLAUDE.md"]
+                .iter()
+                .all(|n| paths.config.join(n).is_file()))
+        && [".luarc.json", ".luarc.jsonc"]
+            .iter()
+            .any(|n| paths.config.join(n).is_file())
 }
 
 /// Whether the types, guide and editor files on disk are current for option stamp `stamp`.
 pub fn types_current(paths: &Paths, stamp: u64) -> bool {
-    ["options.lua", "llms.txt", "zwei.lua"]
-        .iter()
-        .all(|f| paths.types.join(f).exists())
-        && (guide().is_empty() || paths.config.join("AGENTS.md").exists())
-        && std::fs::read_to_string(stamp_file(paths)).ok() == Some(full_stamp(paths, stamp))
+    runtime_root().is_none()
+        && stamp_matches(
+            &paths.types.join(".options.stamp"),
+            &format!("{stamp:016x}"),
+        )
+        && paths.types.join("options.lua").is_file()
+        && static_current(
+            paths,
+            &paths.types.join(".runtime.stamp"),
+            &static_stamp(paths),
+        )
 }
 
 /// Put the LuaLS type definitions on disk and point the config dir at them.
@@ -295,25 +317,37 @@ pub fn materialize_bg(paths: &Paths, generated_options: Option<String>, stamp: u
 }
 
 fn write_types(paths: &Paths, generated_options: Option<&str>, stamp: Option<u64>) {
-    for (name, src) in embedded::FILES {
-        if let Some(rel) = name.strip_prefix("types/") {
-            let _ = write_if_changed(&paths.types.join(rel), src);
-        }
-    }
+    let force = stamp.is_none();
+    let options_stamp = paths.types.join(".options.stamp");
     if let Some(g) = generated_options.filter(|g| !g.is_empty()) {
-        let written = write_if_changed(&paths.types.join("options.lua"), g).is_ok();
-        match stamp.filter(|_| written) {
-            Some(s) => {
-                agents::materialize(paths);
-                write_luarc(paths, &paths.config);
-                _ = crate::writer::atomic(&stamp_file(paths), full_stamp(paths, s).as_bytes());
-                return;
+        let out = paths.types.join("options.lua");
+        if let Some(s) = stamp.filter(|_| runtime_root().is_none()) {
+            let s = format!("{s:016x}");
+            if !stamp_matches(&options_stamp, &s) || !out.is_file() {
+                _ = std::fs::remove_file(&options_stamp);
+                if write_if_changed(&out, g).is_ok() {
+                    _ = write_if_changed(&options_stamp, &s);
+                }
             }
-            None => _ = std::fs::remove_file(stamp_file(paths)),
+        } else {
+            _ = std::fs::remove_file(&options_stamp);
+            _ = write_if_changed(&out, g);
         }
     }
-    agents::materialize(paths);
-    write_luarc(paths, &paths.config);
+    let path = paths.types.join(".runtime.stamp");
+    let stamp = static_stamp(paths);
+    if !force && static_current(paths, &path, &stamp) {
+        return;
+    }
+    let mut ok = true;
+    for (name, src) in type_sources() {
+        ok &= write_if_changed(&paths.types.join(name), src).is_ok();
+    }
+    ok &= agents::materialize(paths).is_ok();
+    ok &= editor_luarc(paths, &paths.config).is_ok();
+    if ok {
+        _ = write_if_changed(&path, &stamp);
+    }
 }
 
 /// `.luarc.json` is read by lua-language-server in every editor.

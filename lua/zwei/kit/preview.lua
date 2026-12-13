@@ -32,26 +32,34 @@ local FORMATS <const> = { "png", "jpeg", "heic", "tiff", "pdf" }
 
 local sibling = u.sibling
 
-local function topdf(path)
-  if zwei.path.ext(path):lower() == "pdf" then return path, false end
-  local tmp = zwei.fs.tmp() .. ".pdf"
-  u.sh { "sips", "-s", "format", "pdf", path, "--out", tmp }
-  return tmp, true
+local Temp <const> = { __close = function(t) zwei.fs.rm(t.dir) end }
+
+local function publish(out, write)
+  if zwei.fs.exists(out) then error("File already exists: " .. out, 0) end
+  local dir = zwei.path.dir(out)
+  if dir:sub(1, 1) ~= "/" then dir = "./" .. dir end
+  local temp <close> = setmetatable({ dir = assert(_zwei_native.fs_temp(dir, true)) }, Temp)
+  local ext = zwei.path.ext(out)
+  local stage = zwei.path.join(temp.dir, "output" .. (ext and ("." .. ext) or ""))
+  write(stage, temp.dir)
+  local ok, err, collision = zwei.fs.move(stage, out, { exclusive = true })
+  if not ok then error(collision and ("File already exists: " .. out) or err, 0) end
+  return out
 end
 
 local function combine(files, out)
-  local args, temps = { out }, {}
-  local ok, err = pcall(function()
-    for _, f in ipairs(files) do
-      local pdf, temp = topdf(f)
+  return publish(out, function(stage, dir)
+    local args = { stage }
+    for i, f in ipairs(files) do
+      local pdf = f
+      if (zwei.path.ext(f) or ""):lower() ~= "pdf" then
+        pdf = zwei.path.join(dir, "input " .. i .. ".pdf")
+        u.sh { "sips", "-s", "format", "pdf", f, "--out", pdf }
+      end
       args[#args + 1] = pdf
-      if temp then temps[#temps + 1] = pdf end
     end
-    return u.jxa(COMBINE, table.unpack(args))
+    u.jxa(COMBINE, table.unpack(args))
   end)
-  for _, t in ipairs(temps) do zwei.fs.rm(t) end
-  if not ok then error(err, 0) end
-  return out
 end
 
 local function files(s)
@@ -76,18 +84,20 @@ return {
       run = function(p)
         local ext = p.format == "jpeg" and "jpg" or p.format
         local out = sibling(p.file, ext)
-        u.sh { "sips", "-s", "format", p.format, p.file, "--out", out }
-        return out
+        return publish(out, function(stage) u.sh { "sips", "-s", "format", p.format, p.file, "--out", stage } end)
       end },
     { "resize", "Resize Image", returns = "path of the resized copy",
       params = { { "file", "file" }, { "size", "number", hint = "longest side in pixels" } },
       run = function(p)
-        local out = sibling(p.file, zwei.path.ext(p.file), " " .. math.floor(p.size))
-        u.sh { "sips", "-Z", tostring(math.floor(p.size)), p.file, "--out", out }
-        return out
+        local ext, size = zwei.path.ext(p.file), math.floor(p.size)
+        if size < 1 then error("Enter a positive image size", 0) end
+        if not ext then error("The image needs a file extension", 0) end
+        local out = sibling(p.file, ext, " " .. size)
+        return publish(out, function(stage) u.sh { "sips", "-Z", tostring(size), p.file, "--out", stage } end)
       end },
     { "rotate", "Rotate Image", params = { { "file", "file" }, { "degrees", "enum", choices = { "90", "180", "270" } } },
-      summary = "Rotates in place", run = function(p) u.sh { "sips", "-r", p.degrees, p.file } end },
+      summary = "Rotates in place", confirm = "Replace the original with the rotated image?",
+      run = function(p) u.sh { "sips", "-r", p.degrees, p.file } end },
     { "pages", "Page Count", params = { { "file", "file" } }, returns = "number of PDF pages",
       run = function(p) return u.jxa(PAGES, p.file) end },
     { "text", "Extract PDF Text", params = { { "file", "file" } }, returns = "plain text",

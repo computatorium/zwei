@@ -12,6 +12,7 @@
 ---@field choices string[]? for enum
 ---@field hint string? placeholder shown when prompting
 ---@field dir boolean? file params that expect a folder
+---@field secret boolean? use a private input prompt
 
 ---@class zwei.KitAction
 ---@field [1] string name (a Lua identifier)
@@ -23,6 +24,8 @@
 ---@field icon zwei.Icon?
 ---@field keywords string[]?
 ---@field ttl number? sources: seconds before a launcher source reloads
+---@field secret boolean? result goes to the concealed clipboard in App Actions
+---@field confirm (string|fun(p: table): string?)? a confirmation prompt in the launcher
 ---@field item fun(row: any): zwei.Item? sources: turns a row into a launcher item
 ---@field run fun(p: table): any receives params by name, already coerced
 
@@ -58,6 +61,7 @@
 ---@field choices string[]?
 ---@field hint string?
 ---@field dir boolean?
+---@field secret boolean?
 
 ---@class zwei.KitActionMeta
 ---@field name string
@@ -66,6 +70,7 @@
 ---@field list boolean true for sources
 ---@field summary string?
 ---@field returns string?
+---@field secret boolean?
 ---@field needs zwei.Needs?
 ---@field params zwei.KitParamMeta[]
 
@@ -525,11 +530,13 @@ function calendar.add(title, start, duration, calendar, location, notes, allday)
 ---@overload fun(p: {date: string|integer?}): any
 function calendar.show(date) end
 
----Recurring events show only on their first date
+---Calendar events starting today, including recurring instances in the Zwei app
 ---@param days number? Days
----@overload fun(p: {days: number?}): any
----@return table[] # {title, start, stop, calendar, id, allday, location}
-function calendar.events(days) end
+---@param hide_finished boolean? Hide_finished
+---@param hide_all_day boolean? Hide_all_day
+---@overload fun(p: {days: number?, hide_finished: boolean?, hide_all_day: boolean?}): any
+---@return table[] # {title, start, stop, calendar, id, allday, location, calendar_id?, occurrence?, url?, meeting_url?}
+function calendar.events(days, hide_finished, hide_all_day) end
 
 ---Calendars
 ---@return table[] # {name, writable}
@@ -1035,6 +1042,10 @@ local safari = {}
 ---@overload fun(p: {url: string}): any
 function safari.open(url) end
 
+---Current Tab
+---@return any # {title, url} or nil
+function safari.front() end
+
 ---Current URL
 ---@return any # URL of the front tab
 function safari.url() end
@@ -1047,15 +1058,17 @@ function safari.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function safari.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function safari.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function safari.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function safari.close(window, index, app, tab_id) end
 
 ---Needs Develop › Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1069,7 +1082,7 @@ function safari.js(code) end
 function safari.reading(url) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function safari.tabs() end
 
 ---Google Chrome: Tabs, history, bookmarks and profiles
@@ -1080,6 +1093,10 @@ local chrome = {}
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
 function chrome.open(url) end
+
+---Current Tab
+---@return any # {title, url} or nil
+function chrome.front() end
 
 ---Current URL
 ---@return any # URL of the front tab
@@ -1093,15 +1110,17 @@ function chrome.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function chrome.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function chrome.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function chrome.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function chrome.close(window, index, app, tab_id) end
 
 ---Needs Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1121,7 +1140,7 @@ function chrome.profile(profile) end
 function chrome.window(url, incognito) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function chrome.tabs() end
 
 ---History
@@ -1138,7 +1157,7 @@ function chrome.history(query, profile) end
 function chrome.bookmarks(profile) end
 
 ---Profiles
----@return table[] # {dir, name, user}
+---@return table[] # {app, dir, name, user}
 function chrome.profiles() end
 
 ---Arc: Tabs, history, bookmarks and profiles
@@ -1149,6 +1168,10 @@ local arc = {}
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
 function arc.open(url) end
+
+---Current Tab
+---@return any # {title, url} or nil
+function arc.front() end
 
 ---Current URL
 ---@return any # URL of the front tab
@@ -1162,15 +1185,17 @@ function arc.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function arc.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function arc.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function arc.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function arc.close(window, index, app, tab_id) end
 
 ---Needs Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1184,7 +1209,7 @@ function arc.js(code) end
 function arc.profile(profile) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function arc.tabs() end
 
 ---History
@@ -1201,7 +1226,7 @@ function arc.history(query, profile) end
 function arc.bookmarks(profile) end
 
 ---Profiles
----@return table[] # {dir, name, user}
+---@return table[] # {app, dir, name, user}
 function arc.profiles() end
 
 ---Brave: Tabs, history, bookmarks and profiles
@@ -1212,6 +1237,10 @@ local brave = {}
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
 function brave.open(url) end
+
+---Current Tab
+---@return any # {title, url} or nil
+function brave.front() end
 
 ---Current URL
 ---@return any # URL of the front tab
@@ -1225,15 +1254,17 @@ function brave.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function brave.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function brave.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function brave.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function brave.close(window, index, app, tab_id) end
 
 ---Needs Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1253,7 +1284,7 @@ function brave.profile(profile) end
 function brave.window(url, incognito) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function brave.tabs() end
 
 ---History
@@ -1270,7 +1301,7 @@ function brave.history(query, profile) end
 function brave.bookmarks(profile) end
 
 ---Profiles
----@return table[] # {dir, name, user}
+---@return table[] # {app, dir, name, user}
 function brave.profiles() end
 
 ---Microsoft Edge: Tabs, history, bookmarks and profiles
@@ -1281,6 +1312,10 @@ local edge = {}
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
 function edge.open(url) end
+
+---Current Tab
+---@return any # {title, url} or nil
+function edge.front() end
 
 ---Current URL
 ---@return any # URL of the front tab
@@ -1294,15 +1329,17 @@ function edge.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function edge.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function edge.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function edge.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function edge.close(window, index, app, tab_id) end
 
 ---Needs Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1322,7 +1359,7 @@ function edge.profile(profile) end
 function edge.window(url, incognito) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function edge.tabs() end
 
 ---History
@@ -1339,7 +1376,7 @@ function edge.history(query, profile) end
 function edge.bookmarks(profile) end
 
 ---Profiles
----@return table[] # {dir, name, user}
+---@return table[] # {app, dir, name, user}
 function edge.profiles() end
 
 ---Vivaldi: Tabs, history, bookmarks and profiles
@@ -1350,6 +1387,10 @@ local vivaldi = {}
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
 function vivaldi.open(url) end
+
+---Current Tab
+---@return any # {title, url} or nil
+function vivaldi.front() end
 
 ---Current URL
 ---@return any # URL of the front tab
@@ -1363,15 +1404,17 @@ function vivaldi.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function vivaldi.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function vivaldi.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function vivaldi.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function vivaldi.close(window, index, app, tab_id) end
 
 ---Needs Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1391,7 +1434,7 @@ function vivaldi.profile(profile) end
 function vivaldi.window(url, incognito) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function vivaldi.tabs() end
 
 ---History
@@ -1408,7 +1451,7 @@ function vivaldi.history(query, profile) end
 function vivaldi.bookmarks(profile) end
 
 ---Profiles
----@return table[] # {dir, name, user}
+---@return table[] # {app, dir, name, user}
 function vivaldi.profiles() end
 
 ---Chromium: Tabs, history, bookmarks and profiles
@@ -1419,6 +1462,10 @@ local chromium = {}
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
 function chromium.open(url) end
+
+---Current Tab
+---@return any # {title, url} or nil
+function chromium.front() end
 
 ---Current URL
 ---@return any # URL of the front tab
@@ -1432,15 +1479,17 @@ function chromium.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function chromium.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function chromium.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function chromium.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function chromium.close(window, index, app, tab_id) end
 
 ---Needs Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1460,7 +1509,7 @@ function chromium.profile(profile) end
 function chromium.window(url, incognito) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function chromium.tabs() end
 
 ---History
@@ -1477,7 +1526,7 @@ function chromium.history(query, profile) end
 function chromium.bookmarks(profile) end
 
 ---Profiles
----@return table[] # {dir, name, user}
+---@return table[] # {app, dir, name, user}
 function chromium.profiles() end
 
 ---Opera: Tabs, history, bookmarks and profiles
@@ -1488,6 +1537,10 @@ local opera = {}
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
 function opera.open(url) end
+
+---Current Tab
+---@return any # {title, url} or nil
+function opera.front() end
 
 ---Current URL
 ---@return any # URL of the front tab
@@ -1501,15 +1554,17 @@ function opera.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function opera.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function opera.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function opera.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function opera.close(window, index, app, tab_id) end
 
 ---Needs Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1529,7 +1584,7 @@ function opera.profile(profile) end
 function opera.window(url, incognito) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function opera.tabs() end
 
 ---History
@@ -1546,7 +1601,7 @@ function opera.history(query, profile) end
 function opera.bookmarks(profile) end
 
 ---Profiles
----@return table[] # {dir, name, user}
+---@return table[] # {app, dir, name, user}
 function opera.profiles() end
 
 ---Opera GX: Tabs, history, bookmarks and profiles
@@ -1557,6 +1612,10 @@ local operagx = {}
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
 function operagx.open(url) end
+
+---Current Tab
+---@return any # {title, url} or nil
+function operagx.front() end
 
 ---Current URL
 ---@return any # URL of the front tab
@@ -1570,15 +1629,17 @@ function operagx.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function operagx.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function operagx.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function operagx.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function operagx.close(window, index, app, tab_id) end
 
 ---Needs Allow JavaScript from Apple Events
 ---@param code string Code
@@ -1598,7 +1659,7 @@ function operagx.profile(profile) end
 function operagx.window(url, incognito) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function operagx.tabs() end
 
 ---History
@@ -1615,7 +1676,7 @@ function operagx.history(query, profile) end
 function operagx.bookmarks(profile) end
 
 ---Profiles
----@return table[] # {dir, name, user}
+---@return table[] # {app, dir, name, user}
 function operagx.profiles() end
 
 ---Orion: Open URLs and switch tabs
@@ -1626,6 +1687,10 @@ local orion = {}
 ---@param url string Url
 ---@overload fun(p: {url: string}): any
 function orion.open(url) end
+
+---Current Tab
+---@return any # {title, url} or nil
+function orion.front() end
 
 ---Current URL
 ---@return any # URL of the front tab
@@ -1639,18 +1704,20 @@ function orion.title() end
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function orion.focus(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function orion.focus(window, index, app, tab_id) end
 
 ---Close Tab
 ---@param window number Window
 ---@param index number Index
 ---@param app string? App, bundle id; the running one when empty
----@overload fun(p: {window: number, index: number, app: string?}): any
-function orion.close(window, index, app) end
+---@param tab_id string? Tab ID, identify the tab if its position changes
+---@overload fun(p: {window: number, index: number, app: string?, tab_id: string?}): any
+function orion.close(window, index, app, tab_id) end
 
 ---Tabs
----@return table[] # {title, url, window, window_title, index, active, incognito, app}
+---@return table[] # {title, url, window, window_title, index, tab_id, active, incognito, app}
 function orion.tabs() end
 
 ---Firefox: Open URLs, private windows, history and bookmarks
@@ -2153,6 +2220,13 @@ local nvim = {}
 ---@overload fun(p: {path: string, line: number?, server: string?}): any
 function nvim.open(path, line, server) end
 
+---Open File at Line
+---@param path string Path
+---@param line number? Line
+---@param server string? Server
+---@overload fun(p: {path: string, line: number?, server: string?}): any
+function nvim.file(path, line, server) end
+
 ---Send Keys
 ---@param keys string Keys
 ---@param server string? Server
@@ -2306,7 +2380,7 @@ function fantastical.show(date, mini) end
 ---@overload fun(p: {query: string}): any
 function fantastical.search(query) end
 
----Events from the calendars Fantastical shows
+---Events from Apple Calendar with links to Fantastical
 ---@param days number? Days
 ---@overload fun(p: {days: number?}): any
 ---@return table[] # {title, start, stop, calendar, id, allday, location}
@@ -2424,7 +2498,7 @@ function obsidian.vaults() end
 ---@param query string? Query
 ---@param vault string? Vault
 ---@overload fun(p: {query: string?, vault: string?}): any
----@return table[] # {title, path, rel, vault}
+---@return table[] # {title, path, rel, vault, vault_id}
 function obsidian.notes(query, vault) end
 
 ---Notion: Open pages in the app
@@ -2825,7 +2899,7 @@ function git.log(dir, count) end
 ---Changes
 ---@param dir string Repository
 ---@overload fun(p: {dir: string}): any
----@return table[] # {status, path}
+---@return table[] # {status, path, old}
 function git.changes(dir) end
 
 ---Repositories

@@ -2,7 +2,6 @@
 import AppKit
 
 enum UI {
-    /// 4-point grid.
     enum Space {
         static let xxs: CGFloat = 2, xs: CGFloat = 4, s: CGFloat = 8, m: CGFloat = 12, l: CGFloat = 16, xl: CGFloat = 24
     }
@@ -23,7 +22,6 @@ enum UI {
 
     static func snap(_ x: CGFloat, _ scale: CGFloat) -> CGFloat { (x * scale).rounded() / scale }
 
-    /// Monospaced digits in any face, for counters and line numbers.
     static func digits(_ f: NSFont) -> NSFont {
         let d = f.fontDescriptor.addingAttributes([.featureSettings: [[
             NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
@@ -63,10 +61,8 @@ enum UI {
         return NSRect(x: x, y: y, width: snap(r.maxX, scale) - x, height: snap(r.maxY, scale) - y)
     }
 
-    /// Height of one line of `font`.
     static func lineHeight(_ font: NSFont) -> CGFloat { ceil(font.ascender - font.descender + font.leading) }
 
-    /// One line of text, truncated to `r`.
     static func text(_ s: String, in r: NSRect, font: NSFont, color: NSColor, align: NSTextAlignment = .left,
                      truncate: NSLineBreakMode = .byTruncatingTail) {
         let p = NSMutableParagraphStyle()
@@ -76,7 +72,6 @@ enum UI {
             .draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
-    /// One line of text vertically centred in `r`, on whole points.
     static func text(_ s: String, centeredIn r: NSRect, font: NSFont, color: NSColor, align: NSTextAlignment = .left,
                      truncate: NSLineBreakMode = .byTruncatingTail) {
         let h = lineHeight(font)
@@ -94,13 +89,11 @@ enum UI {
         rule.fill(using: .sourceOver)
     }
 
-    /// Ink for a row's title and secondary text, honouring accent selection and disabled items.
     static func ink(_ t: Theme, selected: Bool, disabled: Bool = false) -> (primary: NSColor, secondary: NSColor) {
         if selected && t.selection == "accent" { return (t.onAccent, t.onAccent.withAlphaComponent(0.78)) }
         return (disabled ? t.faint : t.text, t.dim)
     }
 
-    /// A capsule with centred text: counts, crumbs, alias and status chips.
     @discardableResult
     static func chip(_ s: String, at p: NSPoint, height h: CGFloat, font: NSFont, fill: NSColor, ink: NSColor,
                      stroke: NSColor? = nil, anchor: NSTextAlignment = .left, minWidth: CGFloat = 0) -> NSRect {
@@ -119,14 +112,12 @@ enum UI {
         return r
     }
 
-    /// An SF Symbol with its accessibility description, at a size and weight from the ramp.
     static func symbol(_ name: String, _ label: String?, size: CGFloat = Size.body, weight: NSFont.Weight = .regular,
                        scale: NSImage.SymbolScale = .medium) -> NSImage? {
         NSImage(systemSymbolName: name, accessibilityDescription: label)?
             .withSymbolConfiguration(.init(pointSize: size, weight: weight, scale: scale))
     }
 
-    /// A borderless symbol button with tooltip and accessibility label: toolbars, HUDs, overlays.
     static func iconButton(_ name: String, _ label: String, size: CGFloat = Size.callout, target: AnyObject?, action: Selector?) -> NSButton {
         let b = NSButton(image: symbol(name, label, size: size) ?? NSImage(), target: target, action: action)
         b.isBordered = false
@@ -137,7 +128,6 @@ enum UI {
     }
 }
 
-/// Row anatomy shared by the launcher list and the switcher list.
 struct RowMetrics {
     let height: CGFloat, icon: CGFloat, pad: CGFloat, gap: CGFloat
     let title: NSFont, subtitle: NSFont, hint: NSFont
@@ -153,7 +143,6 @@ struct RowMetrics {
     }
 }
 
-/// Search header anatomy shared by the launcher and the switcher.
 struct HeaderMetrics {
     let height: CGFloat, icon: CGFloat, pad: CGFloat, gap: CGFloat, query: NSFont
 
@@ -183,7 +172,6 @@ class DrawnView: NSView {
 }
 
 extension NSPasteboard {
-    /// Puts plain text on the general pasteboard.
     static func copy(_ s: String) {
         general.clearContents()
         general.setString(s, forType: .string)
@@ -191,7 +179,6 @@ extension NSPasteboard {
 }
 
 extension NSView {
-    /// One device pixel.
     var px: CGFloat { 1 / UI.scale(self) }
     func snap(_ x: CGFloat) -> CGFloat { UI.snap(x, UI.scale(self)) }
     func snap(_ r: NSRect) -> NSRect { UI.snap(r, UI.scale(self)) }

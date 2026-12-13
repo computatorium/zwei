@@ -31,12 +31,12 @@ return {
       run = function(p) zwei.open("x-fantastical3://search?query=" .. zwei.url.encode(p.query)) end },
   },
   sources = {
-    { "agenda", "Agenda", summary = "Events from the calendars Fantastical shows",
+    { "agenda", "Agenda", summary = "Events from Apple Calendar with links to Fantastical",
       params = { { "days", "number", default = 1 } }, returns = "{title, start, stop, calendar, id, allday, location}",
       ttl = 120,
       run = function(p) return require("zwei.kit").get("calendar").events(p.days) end,
       item = function(e)
-        local when = e.allday and "All day" or (os.date("%H:%M", e.start) .. "–" .. os.date("%H:%M", e.stop))
+        local when = e.allday and "All day" or (zwei.time.stamp(e.start, "time") .. "–" .. zwei.time.stamp(e.stop, "time"))
         if os.date("%Y-%m-%d", e.start) ~= os.date("%Y-%m-%d") then when = os.date("%a %d %b ", e.start) .. when end
         return { title = e.title, subtitle = when .. " · " .. e.calendar, icon = "symbol:calendar",
                  run = function() zwei.open("x-fantastical3://show/calendar/" .. os.date("%Y-%m-%d", e.start)) end }

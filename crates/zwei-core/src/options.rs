@@ -66,7 +66,6 @@ pub struct Options {
     user: Map<String, JV>,
     user_loaded: bool,
     declared: Map<String, JV>,
-    /// Keys the settings block sets more than once.
     twice: Vec<String>,
     locations: HashMap<String, Location>,
     source: String,
@@ -790,9 +789,13 @@ impl Options {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         crate::VERSION.hash(&mut h);
-        crate::runtime::file("zwei/types.lua").hash(&mut h);
-        for d in &self.defs {
+        include_str!("../../../lua/zwei/types.lua").hash(&mut h);
+        for d in self.defs.iter().filter(|d| !d.hidden) {
             (&d.key, &d.kind, &d.title, &d.choices).hash(&mut h);
+            match &d.default {
+                JV::Bool(_) | JV::Number(_) | JV::String(_) => d.default.hash(&mut h),
+                _ => 0_u8.hash(&mut h),
+            }
         }
         for (n, _) in &self.themes {
             n.hash(&mut h);
@@ -1012,7 +1015,8 @@ pub fn parse_duration(s: &str) -> Option<f64> {
         return n.is_finite().then_some(n);
     }
     if let Some((m, sec)) = s.split_once(':') {
-        return Some(m.parse::<f64>().ok()? * 60.0 + sec.parse::<f64>().ok()?);
+        let total = m.parse::<f64>().ok()? * 60.0 + sec.parse::<f64>().ok()?;
+        return total.is_finite().then_some(total);
     }
     let (mut total, mut num, mut any) = (0.0, String::new(), false);
     for c in s.chars() {
@@ -1032,11 +1036,14 @@ pub fn parse_duration(s: &str) -> Option<f64> {
             any = true;
         }
     }
-    (any && num.is_empty()).then_some(total)
+    (any && num.is_empty() && total.is_finite()).then_some(total)
 }
 
 pub fn format_duration(secs: f64) -> String {
-    let s = secs.max(0.0).round() as u64;
+    if secs < 0.0 || secs.fract() != 0.0 || secs >= u64::MAX as f64 {
+        return secs.to_string();
+    }
+    let s = secs as u64;
     let (h, m, sec) = (s / 3600, s % 3600 / 60, s % 60);
     let mut out = String::new();
     if h > 0 {
@@ -1048,7 +1055,11 @@ pub fn format_duration(secs: f64) -> String {
     if sec > 0 || out.is_empty() {
         out.push_str(&format!("{sec}s"));
     }
-    out
+    if parse_duration(&out) == Some(secs) {
+        out
+    } else {
+        secs.to_string()
+    }
 }
 
 fn list(value: JV) -> Option<Vec<JV>> {
@@ -1739,7 +1750,6 @@ fn table_json(t: &Tbl) -> JV {
     }
 }
 
-/// Apply one change to a settings block, or explain why it can't be done safely.
 fn edit_block(
     block: &str,
     key: &str,
@@ -1818,5 +1828,40 @@ fn norm(v: &JV) -> JV {
         JV::Array(a) => JV::Array(a.iter().map(norm).collect()),
         JV::Number(n) => n.as_f64().map_or(v.clone(), |f| json!(f)),
         v => v.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_types_stamp_tracks_defaults_and_visibility() {
+        let mut options = Options::default();
+        options.defs.push(OptionDef {
+            key: "custom.enabled".into(),
+            kind: "bool".into(),
+            default: json!(false),
+            ..Default::default()
+        });
+        let original = options.stamp();
+        options.defs[0].default = json!(true);
+        assert_ne!(original, options.stamp());
+        options.defs[0].hidden = true;
+        let hidden = options.stamp();
+        assert_ne!(original, hidden);
+        options.defs[0].default = json!(false);
+        assert_eq!(hidden, options.stamp());
+    }
+
+    #[test]
+    fn duration_round_trips_through_settings_text() {
+        for seconds in [0.0, 0.125, 1.5, 65.75, 3599.9, 3600.0, 3661.0, -0.25, 1e20] {
+            let text = format_duration(seconds);
+            assert_eq!(parse_duration(&text), Some(seconds), "{text}");
+        }
+        assert_eq!(format_duration(3661.0), "1h1m1s");
+        assert_eq!(parse_duration("0:NaN"), None);
+        assert_eq!(parse_duration("0:inf"), None);
     }
 }

@@ -132,7 +132,7 @@ final class WorkflowDesigner {
 
     var isDirty: Bool { model.dirty }
 
-    func load(_ path: String?) { model.load(path) }
+    func load(_ path: String?, reset: Bool = false) { model.load(path, reset: reset) }
     func show() { model.refresh() }
     func finishEditing() -> Bool { !model.dirty || model.save() }
 
@@ -205,8 +205,8 @@ private final class DesignerModel: ObservableObject {
         return tree.map { visit($0, depth: 0) } ?? []
     }
 
-    func load(_ path: String?) {
-        if self.path != path {
+    func load(_ path: String?, reset: Bool = false) {
+        if reset || self.path != path {
             self.path = path
             tree = nil
             saved = nil
@@ -762,11 +762,19 @@ private struct DesignerComponentPreview: View {
                 .allowsHitTesting(false)
         case "picker", "segmented":
             let options = value("options")?.list ?? value("choices")?.list ?? []
-            Picker(title, selection: .constant(options.first ?? "")) {
-                ForEach(options, id: \.self) { Text($0).tag($0) }
-            }.allowsHitTesting(false)
-        case "slider": Slider(value: .constant(0.5)).frame(minWidth: 90).allowsHitTesting(false)
-        case "stepper": Stepper(title, value: .constant(0)).allowsHitTesting(false)
+            let initial = value("value")?.string ?? ""
+            let picker = Picker(title, selection: .constant(options.contains(initial) ? initial : (options.first ?? ""))) {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, option in Text(option).tag(option) }
+            }
+            if node.kind == "segmented" { picker.pickerStyle(.segmented).allowsHitTesting(false) }
+            else { picker.allowsHitTesting(false) }
+        case "slider":
+            let lo = value("min")?.number ?? 0, hi = value("max")?.number ?? 1
+            let val = value("value")?.number ?? lo
+            let fraction = hi > lo ? max(0, min(1, (val - lo) / (hi - lo))) : 0
+            Slider(value: .constant(fraction)) { Text(title) }.frame(minWidth: 90).allowsHitTesting(false)
+        case "stepper":
+            Stepper("\(title)  \((value("value")?.number ?? 0).formatted())", value: .constant(0)).allowsHitTesting(false)
         case "progress": ProgressView(value: value("value")?.number ?? 0).frame(minWidth: 90)
         case "divider": Divider().frame(minWidth: 70)
         case "spacer": Color.clear.frame(minWidth: 18, minHeight: 18)

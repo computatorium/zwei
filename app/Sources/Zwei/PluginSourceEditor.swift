@@ -34,6 +34,7 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
         }
 
         var data: Data { bom + Data(code.string.utf8) }
+        var matchesSaved: Bool { code.string.utf8.elementsEqual(saved.dropFirst(bom.count)) }
     }
 
     private let root: URL
@@ -234,7 +235,7 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
 
     func textDidChange(_ notification: Notification) {
         guard let current, notification.object as? CodeView === current.code else { return }
-        let dirty = current.saved != current.data
+        let dirty = !current.matchesSaved
         if current.dirty != dirty {
             current.dirty = dirty
             updateState()

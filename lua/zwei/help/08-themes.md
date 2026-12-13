@@ -19,6 +19,7 @@ Zwei comes with these themes:
 
 | Kind | Themes |
 | --- | --- |
+| Adaptive palettes | `fjord` (blue glass), `grove` (forest green), `iris` (violet blur), `clay` (warm serif), `slate` (dense monospace), `orchard` (berry and rose) |
 | Glass and blur | `glass` (the default), `clear`, `tinted`, `frost`, `aqua`, `spotlight`, `mono`, `aurora` (violet clear glass), `popover` (a small menu at the pointer), `hud` (a dense dark blur), `zen` (text only, centered) |
 | Solid | `graphite`, `paper`, `ink`, `newsprint` (serif, inverted selection), `phosphor` (green terminal), `high_contrast` |
 | Editor palettes | `catppuccin_latte`, `catppuccin_frappe`, `catppuccin_macchiato`, `catppuccin_mocha`, `nord`, `dracula`, `solarized_light`, `solarized_dark`, `gruvbox_light`, `gruvbox_dark`, `tokyo_day`, `tokyo_night`, `rose_pine_dawn`, `rose_pine`, `one_light`, `one_dark`, `github_light`, `github_dark`, `everforest_light`, `everforest`, `kanagawa_lotus`, `kanagawa` |
@@ -26,6 +27,8 @@ Zwei comes with these themes:
 | Classic | `rofi` (a centered list), `dmenu` (a bar across the top of the screen) |
 
 Glass themes follow the macOS appearance unless they set a scheme. Editor palettes are solid, so their colors look as they do in the editor.
+
+In Settings, filter the cards by appearance or open the menu next to the filters to jump to a theme by name. The filters describe the original presets. The cards include your overrides. Choose **Adaptive** for themes that follow the Mac's light and dark modes. To keep one version of an adaptive theme, set **Color Scheme** to **Light** or **Dark**.
 
 The theme applies to everything Zwei draws over the desktop: the launcher, the switcher, previews, toasts, Large Type and progress panels. They share its material, colors, fonts, row height, icon size and selection style.
 
@@ -38,12 +41,13 @@ In Settings › Appearance › **Theme**:
 | Setting | Values |
 | --- | --- |
 | `appearance.scheme` | `auto` (follow macOS), `light`, `dark` |
+| `appearance.palette` | `system`, `fjord`, `grove`, `iris`, `clay`, `slate`, `orchard`. Supplies the background, text, secondary text, separator and accent wherever the individual color is empty. |
 | `appearance.material` | `glass`, `clear`, `blur`, `solid` |
 | `appearance.opacity` | Background opacity, 0 to 1 |
 | `appearance.accent`, `appearance.tint`, `appearance.background` | Colors |
 | `appearance.text`, `appearance.text_secondary`, `appearance.separator` | Colors |
-| `appearance.selection` | `subtle` (a light fill), `accent` (a solid fill), `outline` |
-| `appearance.selection_color` | The fill for `accent` and the outline for `outline`; the accent color if empty |
+| `appearance.selection` | `subtle` (neutral), `tinted` (a soft accent wash with a thin edge), `accent` (solid), `outline` |
+| `appearance.selection_color` | The color for tinted, solid and outline selections. Uses the accent color if empty. |
 | `appearance.selection_text` | Text on an `accent` selection; black or white, whichever reads better, if empty |
 
 Colors are hex: `#3a72c4`, `#37c`, or with opacity `#3a72c480` or `#37c8`. Settings offers opacity for the accent, tint, background, separator and selection colors. Leave a color empty to use the system color. With **Increase Contrast** turned on in System Settings › Accessibility › Display, secondary text and separators move closer to the text color.
@@ -86,14 +90,18 @@ In Settings › Appearance › **Results**:
 
 - `appearance.density`: `comfortable`, `compact` or `dense`. Each density has its own row height and icon size (`appearance.row_height.compact`, `appearance.icon_size.compact` and so on).
 - `appearance.icons`, `appearance.subtitles`, `appearance.badges` and `appearance.sections` show or hide those parts of each row.
+- `appearance.subtitle_position` places the subtitle alongside the title (`inline`) or on a second line (`stacked`). List rows grow to fit the text. Single-line bars stay inline.
 - `appearance.icon_style`: `plain` draws standalone symbols. Choose `tile` to add a tile to custom plugin and user command symbols.
 - `appearance.scrollbar`: `overlay`, `always` or `hidden`.
 - `appearance.footer` and `appearance.footer_hints` show the footer and its shortcut hints.
+- `appearance.result_count` displays the total number of matches when the footer has room. Notices and problems take priority.
 - The preview pane: `launcher.preview`, `appearance.preview_position` and `appearance.preview_width`.
 
 ## Text
 
 In Settings › Appearance › **Text**: the font (`appearance.font`), monospaced text (`appearance.mono`), match highlighting (`appearance.highlight_matches`), the sizes of the search field, titles, subtitles and section headers, and the search field's placeholder (`launcher.placeholder`).
+
+Choose `bold`, `underline` or `color` for `appearance.match_style`. Color uses the accent on matching letters and falls back to bold when contrast is low.
 
 ## Motion
 

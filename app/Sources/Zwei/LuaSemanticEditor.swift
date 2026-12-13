@@ -10,20 +10,38 @@ private final class LuaAnalysisTicket: Sendable {
 }
 
 private final class LuaSemanticWorker: @unchecked Sendable {
+    private struct Stamp: Equatable {
+        let modified: Date?
+        let size: Int?
+        let identity: String?
+    }
+
     let queue = DispatchQueue(label: "zwei.flow.language", qos: .userInitiated)
-    private var cachedDirectory: URL?
+    private var stamps: [URL: Stamp] = [:]
     private var library: LuaSemanticLibrary?
-    private var hasTypes = false
-    private var builtAt = Date.distantPast
+
+    private func snapshot(_ types: URL?, ticket: LuaAnalysisTicket) -> [URL: Stamp] {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey, .fileResourceIdentifierKey, .isRegularFileKey]
+        guard let types, let files = FileManager.default.enumerator(at: types, includingPropertiesForKeys: Array(keys),
+                                                                   options: [.skipsHiddenFiles]) else { return [:] }
+        var result: [URL: Stamp] = [:]
+        for case let file as URL in files where file.pathExtension == "lua" {
+            if ticket.cancelled { break }
+            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
+            result[file] = Stamp(modified: values.contentModificationDate, size: values.fileSize,
+                                 identity: values.fileResourceIdentifier.map { String(describing: $0) })
+        }
+        return result
+    }
 
     func analyze(_ source: String, types: URL?, ticket: LuaAnalysisTicket) -> LuaSemantic? {
         guard !ticket.cancelled else { return nil }
-        if types != cachedDirectory || library == nil || (!hasTypes && types != nil && Date().timeIntervalSince(builtAt) > 5) {
-            let index = LuaSemanticLibrary(types: types, cancelled: { ticket.cancelled })
+        let next = snapshot(types, ticket: ticket)
+        guard !ticket.cancelled else { return nil }
+        if library == nil || next != stamps {
+            let index = LuaSemanticLibrary(files: next.keys.sorted { $0.path < $1.path }, cancelled: { ticket.cancelled })
             guard !ticket.cancelled else { return nil }
-            cachedDirectory = types
-            builtAt = Date()
-            hasTypes = index.members["zwei.Flow"] != nil
+            stamps = next
             library = index
         }
         guard let library else { return nil }
@@ -73,8 +91,7 @@ class LuaSemanticTextView: NSTextView {
         let work = DispatchWorkItem { [weak self] in
             guard let result = worker.analyze(source, types: types, ticket: ticket) else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.revision == version, !ticket.cancelled,
-                      self.string.utf16.elementsEqual(source.utf16) else { return }
+                guard let self, self.revision == version, !ticket.cancelled else { return }
                 self.pending = nil
                 self.analysis = result
                 self.underline(result.issues)
@@ -94,7 +111,6 @@ class LuaSemanticTextView: NSTextView {
     /// Called on the main thread whenever fresh analysis lands.
     func analysisDidChange() {}
 
-    /// Show completions for the word at the caret; the default is AppKit's list.
     func presentCompletions(_ analysis: LuaSemantic, range: NSRange, automatic: Bool) {
         if automatic, analysis.completion(range: range, in: string as NSString).count < 2 { return }
         super.complete(nil)
@@ -103,6 +119,12 @@ class LuaSemanticTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         updateLuaAnalysis()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted, pending == nil { updateLuaAnalysis() }
+        return accepted
     }
 
     override func complete(_ sender: Any?) {

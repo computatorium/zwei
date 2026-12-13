@@ -285,6 +285,7 @@ pub fn open_actions(
         return Err("actions are available in the launcher".into());
     }
     let mut result = resolve(st, client, index, gen)?;
+    let _owner = super::source_owner(st, result.source);
     let item = lua_item(lua, st, client, &result).ok_or("that item is gone")?;
     let spec = source_spec(lua, st, result.source);
     let actions = menu(lua, st, client, &item, spec.as_ref(), &payload(&item));
@@ -316,7 +317,7 @@ pub fn close_actions(st: &State, client: Client, id: u64) {
 }
 
 pub fn activate_action(st: &State, client: Client, id: u64, path: &[usize]) -> Result<JV, String> {
-    let (item, result, query, run, keep_open) = {
+    let (item, result, query, run, keep_open, source) = {
         let snapshot = st.action_snapshot.borrow();
         let menu = snapshot
             .as_ref()
@@ -340,8 +341,10 @@ pub fn activate_action(st: &State, client: Client, id: u64, path: &[usize]) -> R
             menu.query.clone(),
             run,
             action.keep_open,
+            menu.result.source,
         )
     };
+    let _owner = super::source_owner(st, source);
     execute(st, client, result.as_ref(), &item, run, keep_open, &query)
 }
 
@@ -363,6 +366,7 @@ pub fn detail(lua: &Lua, st: &State, client: Client, index: usize, gen: u64) -> 
     let Ok(r) = resolve(st, client, index, gen) else {
         return empty;
     };
+    let _owner = super::source_owner(st, r.source);
     let Some(item) = lua_item(lua, st, client, &r) else {
         return empty;
     };
@@ -423,6 +427,7 @@ pub fn activate(
     key: &str,
 ) -> Result<JV, String> {
     let r = resolve(st, client, index, gen)?;
+    let _owner = super::source_owner(st, r.source);
     let item = lua_item(lua, st, client, &r).ok_or("that item is gone")?;
     let key = normalize(key);
     if let Some(why) = reason(&item) {

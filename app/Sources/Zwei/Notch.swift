@@ -1,11 +1,8 @@
 import AppKit
 
-/// Read from the screen itself, so every model, scaling and external display gets its own numbers.
 struct TopEdge {
     let frame: NSRect
-    /// The menu bar strip: the safe-area inset under a notch, the reserved strip otherwise.
     let bar: CGFloat
-    /// The camera housing in screen coordinates, nil on screens without one.
     let notch: NSRect?
     let scale: CGFloat
 
@@ -13,13 +10,11 @@ struct TopEdge {
     /// below pop-up menus so the launcher's own menus still open over it.
     static let level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 1)
 
-    /// Menu bar managers that open their own bar when the pointer rests in the menu bar, and the setting to change.
     static let managers: [(id: String, note: String)] = [
         ("com.jordanbaird.Ice", "Ice is running: if its bar opens under Zwei, turn off Show on Hover in Ice Settings ▸ General."),
         ("com.surteesstudios.Bartender", "Bartender is running: if its items open under Zwei, turn off showing them on hover in Bartender's settings."),
     ]
 
-    /// Says once per manager what to expect with a top-edge layout.
     static func noteManagers() {
         let d = UserDefaults.standard
         for m in managers where !d.bool(forKey: "notch.noted." + m.id)
@@ -50,11 +45,9 @@ struct TopEdge {
     }
 
     func px(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
-    /// The concave flare where a shape meets the top edge.
     var shoulder: CGFloat { px(bar / 5) }
     /// Corner of the housing, from its height: macOS doesn't report it.
     var housing: CGFloat { px((notch?.height ?? bar) * 0.3) }
-    /// Where a shape grows from and retracts into: the notch down to the menu bar line, or a stand-in at the top centre.
     var seed: NSRect {
         let w = notch?.width ?? px(bar * 5)
         return NSRect(x: notch?.minX ?? px(frame.midX - w / 2), y: frame.maxY - bar, width: w, height: bar)
@@ -121,7 +114,6 @@ enum TopShape {
 
 extension Theme {
     static let topModes: Set = ["menubar", "island", "wings"]
-    /// "menubar", "island" or "wings" when the launcher lives at the top edge, else "".
     var topMode: String { Self.topModes.contains(layout) ? layout : "" }
 
     /// The launcher in a notch layout: true black, so it joins the housing without a seam. The theme keeps its
@@ -144,7 +136,6 @@ extension Theme {
         return t
     }
 
-    /// Type and icons sized for a strip `band` points tall, as the menu bar sizes its own.
     func fitted(to band: CGFloat) -> Theme {
         var t = self
         t.querySize = min(querySize, max(13, (band * 0.45).rounded()))

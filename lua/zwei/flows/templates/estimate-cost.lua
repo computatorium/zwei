@@ -6,7 +6,7 @@ local quote = f:form {
   "Project Cost",
   fields = { "Hours: number", "Rate: number", "Include buffer: bool" },
 }
-local valid = f:when { "input.Hours and input.Hours > 0 and input.Rate and input.Rate >= 0" }
+local valid = f:when { "(tonumber(input.Hours) or 0) > 0 and (tonumber(input.Rate) or -1) >= 0" }
 local amount = f:math { "input.Hours * input.Rate * (input['Include buffer'] and 1.15 or 1)" }
 local currency = f:number { "currency", decimals = 2 }
 local show = f:largetype { "Estimated Cost: {input}" }

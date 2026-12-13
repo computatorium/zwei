@@ -10,28 +10,50 @@ local menu
 
 local short <const> = path.short
 
+local watched = setmetatable({}, { __mode = "v" })
+local generation = 0
+
+function M.invalidate(paths)
+  for _, p in ipairs(paths) do
+    watched[path.dir(p)], watched[p] = nil, nil
+  end
+end
+
 ---A filtered page with size and date. Small folders are cached whole, so any filter or sort reuses one scan.
 function M.list(dir, hidden, text, limit, offset, full)
-  if hidden == nil then hidden = zwei.opt.files.hidden end
+  if hidden == nil then hidden = zwei.opt.files.browse_hidden or text:sub(1, 1) == "." end
   local sort = text == "" and M.sort or "name"
-  local key = "files\0" .. dir .. "\0" .. tostring(hidden) .. "\0" .. (fs.stamp(dir) or "")
-  local page = table.concat({ sort, limit, text, offset or "", full or "" }, "\0")
-  local function scan()
-    local r, err = zwei.worker(WORKER, { dir = dir, hidden = hidden, text = text, sort = sort,
-                                         limit = limit, small = 512, offset = offset, full = full })
-    if r and r.error then return nil, r.error end
-    if r then r.page = page end
-    return r, err
+  local folders = zwei.opt.files.folders_first
+  local page = table.concat({ sort, tostring(folders), limit, text, offset or "", full or "" }, "\0")
+  local function load()
+    local stamp, problem = fs.stamp(dir)
+    if not stamp then return nil, problem end
+    if not watched[dir] then
+      generation = generation + 1
+      watched[dir] = { generation }
+    end
+    local token = watched[dir]
+    local key = table.concat({ "files", dir, tostring(hidden), stamp, token[1] }, "\0")
+    local function scan()
+      local r, err = zwei.worker(WORKER, { dir = dir, hidden = hidden, text = text, sort = sort,
+                                           folders_first = folders, limit = limit, small = 512, offset = offset, full = full })
+      if not r or r.error then return nil, r and r.error or err end
+      if r.stamp ~= stamp or token ~= watched[dir] then return nil, "changed" end
+      r.page, r.token = page, token
+      return r
+    end
+    local entry, err = zwei.store.cache(key, 3, scan, MEM)
+    if entry and not entry.small and entry.page ~= page then
+      if text ~= "" then return scan() end
+      return zwei.store.cache(key .. "\0" .. page, 3, scan, MEM)
+    end
+    return entry, err
   end
-  local function cached(k) return zwei.store.cache(k, 3, scan, MEM) end
-  local entry, err = cached(key)
-  if err == "cancelled" then entry, err = cached(key) end
-  if entry and not entry.small and entry.page ~= page then
-    if text == "" then entry, err = cached(key .. "\0" .. page) else entry, err = scan() end
-  end
+  local entry, err = load()
+  if err == "cancelled" or err == "changed" then entry, err = load() end
   if not entry or not entry.entries then return {}, err end
   if entry.small then
-    local entries, first, more = Scan.sorted(entry.entries, text, sort, limit, false, offset, full)
+    local entries, first, more = Scan.sorted(entry.entries, text, sort, limit, false, offset, full, folders)
     return entries, nil, first, more
   end
   return entry.entries, nil, entry.offset, entry.more
@@ -43,6 +65,7 @@ local function store() return zwei.store("files") end
 
 function M.remember(dir)
   local s = store()
+  if zwei.opt.files.recent == 0 then return end
   local list = { dir }
   for _, d in ipairs(s.recent or {}) do
     if d ~= dir and #list < 30 then list[#list + 1] = d end
@@ -50,26 +73,17 @@ function M.remember(dir)
   s.recent = list
 end
 
-function M.recent()
-  local out = {}
-  for _, d in ipairs(store().recent or {}) do
-    if fs.exists(d) then out[#out + 1] = d end
+local function favorite(dir)
+  local saved
+  for _, d in ipairs(zwei.opt.files.locations) do
+    if Scan.absolute(d) == dir then saved = d break end
   end
-  return out
-end
-
-function M.locations()
-  local h = path.home
-  local favs = { h, h .. "/Desktop", h .. "/Documents", h .. "/Downloads", "/Applications", h .. "/Projects", h .. "/Pictures",
-                 h .. "/Movies", h .. "/Music", h .. "/Library/Mobile Documents/com~apple~CloudDocs", "/" }
-  local out = {}
-  for _, d in ipairs(favs) do
-    if fs.exists(d) then out[#out + 1] = d end
-  end
-  for _, v in ipairs(fs.list("/Volumes")) do
-    if v.name ~= "Macintosh HD" and v.dir then out[#out + 1] = v.path end
-  end
-  return out
+  return { saved and "Remove from Favorite Folders" or "Add to Favorite Folders",
+           icon = saved and "symbol:star.slash" or "symbol:star", run = function()
+    zwei.option.toggle("files.locations", saved or short(dir), not saved)
+    zwei.refresh()
+    return false
+  end }
 end
 
 -- MARK: navigation
@@ -110,18 +124,75 @@ local function sorts()
   return out
 end
 
-local function buffer()
-  local files = F.buffer()
-  local items = {}
-  if #files > 0 then
-    for _, a in ipairs(require("zwei.drag").actions { files = files }) do items[#items + 1] = a end
+function M.collect(paths)
+  local files, seen = F.buffer(), {}
+  for _, p in ipairs(files) do seen[p] = true end
+  for _, p in ipairs(paths) do
+    if not seen[p] then files[#files + 1], seen[p] = p, true end
   end
-  items[#items + 1] = { title = "Clear Buffer", icon = "symbol:xmark.circle", run = function() F.buffer_clear() zwei.toast("Buffer cleared") end }
-  zwei.push { title = zwei.str.plural(#files, "file") .. " in Buffer", icon = "symbol:tray.full",
-              placeholder = "Act on " .. zwei.str.plural(#files, "file"), items = items }
+  zwei.toast(zwei.str.plural(#files, "file") .. " in Buffer", { icon = "symbol:tray.full" })
+end
+
+local function adjust(p, delta)
+  local files = F.buffer()
+  for i, f in ipairs(files) do
+    if f == p then
+      if delta == 0 then table.remove(files, i)
+      elseif files[i + delta] then files[i], files[i + delta] = files[i + delta], f end
+      break
+    end
+  end
+  zwei.refresh()
+  return false
+end
+
+local function buffer_items()
+  local files = zwei.tbl.copy(F.buffer())
+  if #files == 0 then return {} end
+  local items = require("zwei.drag").actions { files = files, buffer = true }
+  for _, it in ipairs(items) do it.section = "Actions" end
+  items[#items + 1] = { title = "Clear Buffer", section = "Actions", icon = "symbol:xmark.circle", run = function()
+    F.buffer_clear()
+    zwei.refresh()
+    return false
+  end }
+  local entries, err = zwei.worker(WORKER, { paths = files })
+  if not entries then error(err, 0) end
+  for i, e in ipairs(entries) do
+    local p = e.path
+    local it = M.item(p, e.dir)
+    it.section, it.subtitle = "Buffer", i .. " · " .. short(path.dir(p))
+    local actions = it.actions
+    it.actions = function()
+      local list = { { "Remove from Buffer", key = "alt+delete", icon = "symbol:tray.and.arrow.up", run = function() return adjust(p, 0) end } }
+      if i > 1 then list[#list + 1] = { "Move Earlier", icon = "symbol:arrow.up", run = function() return adjust(p, -1) end } end
+      if i < #files then list[#list + 1] = { "Move Later", icon = "symbol:arrow.down", run = function() return adjust(p, 1) end } end
+      list[#list + 1] = "-"
+      for _, a in ipairs(actions()) do list[#list + 1] = a end
+      return list
+    end
+    items[#items + 1] = it
+  end
+  return items
+end
+
+local function buffer()
+  zwei.push { title = "File Buffer", icon = "symbol:tray.full", placeholder = "Search actions and collected files",
+              items = buffer_items, empty = { icon = "tray", title = "Empty Buffer", subtitle = "Press ⌥↑ on a file to add it." } }
   return false
 end
 M.buffer = buffer
+
+local function toggle_hidden()
+  zwei.option.set("files.browse_hidden", not zwei.opt.files.browse_hidden)
+  zwei.refresh()
+  return false
+end
+
+local function hidden_action()
+  return { zwei.opt.files.browse_hidden and "Hide Hidden Files" or "Show Hidden Files",
+           key = "cmd+shift+.", icon = "symbol:eye", run = toggle_hidden }
+end
 
 ---Navigation and buffer actions for an entry; `ctx.dir` is the folder being shown, `ctx.text` the filter.
 function M.nav(p, isdir, ctx)
@@ -132,6 +203,15 @@ function M.nav(p, isdir, ctx)
   local out, go = {}, {}
   if isdir then
     out[#out + 1] = { "Open in Zwei", key = "tab", icon = "symbol:arrow.right", run = into }
+    out[#out + 1] = favorite(p)
+  end
+  if ctx.dir then out[#out + 1] = hidden_action() end
+  if #(store().recent or {}) > 0 then
+    go[#go + 1] = { "Clear Recent Folders", icon = "symbol:clock.arrow.circlepath", run = function()
+      store().recent = {}
+      zwei.refresh()
+      return false
+    end }
   end
   out[#out + 1] = { "Enclosing Folder", key = "cmd+up", icon = "symbol:arrow.up", run = goup }
   if ctx.dir and ctx.text == "" then go[#go + 1] = { "Enclosing Folder", key = "left", icon = "symbol:arrow.left", run = goup } end
@@ -147,10 +227,11 @@ function M.nav(p, isdir, ctx)
     { "Add to Buffer", key = "alt+down", icon = "symbol:tray.and.arrow.down", keep_open = true, run = add },
     { "Remove Last", key = "alt+left", icon = "symbol:tray.and.arrow.up", keep_open = true, run = function()
       zwei.toast(F.buffer_pop() .. " in Buffer")
+      zwei.refresh()
       return false
     end },
     { "Act on Buffer…", key = "alt+right", icon = "symbol:tray.full", run = buffer },
-    { "Clear Buffer", icon = "symbol:xmark.circle", keep_open = true, run = function() F.buffer_clear() zwei.toast("Buffer cleared") return false end },
+    { "Clear Buffer", icon = "symbol:xmark.circle", keep_open = true, run = function() F.buffer_clear() zwei.refresh() zwei.toast("Buffer cleared") return false end },
   } }
   return out
 end
@@ -170,7 +251,10 @@ function M.item(p, isdir, ctx)
   return {
     title = path.base(p), subtitle = sub, icon = (isdir and "folder:" or "file:") .. p, file = p, id = p,
     drill = drill, drill_title = drill and "Open Folder" or nil,
-    run = function() zwei.open(p) end,
+    run = function()
+      if drill and zwei.opt.files.enter_folder and not F.types(p, true).bundle then return drill() end
+      zwei.open(p)
+    end,
     actions = function()
       local list = {}
       for _, a in ipairs(menu(p, isdir)) do list[#list + 1] = a end
@@ -229,7 +313,7 @@ function open(dir)
       if #out == 0 then
         local title = err and "Could Not Open Folder" or text == "" and "Empty Folder" or "No Matches"
         out[1] = { title = title, subtitle = err and err:match("[^\r\n]+") or short(dir), icon = "symbol:folder",
-                   actions = back,
+                   actions = { back[1], back[2], hidden_action(), favorite(dir) },
                    run = function() return false end }
       end
       return out
@@ -245,21 +329,29 @@ end
 M.open = open
 
 ---Root view: recent folders, favourites and volumes.
-function M.locations_view()
+local function location_items()
+  local o = zwei.opt.files
+  local entries, err = zwei.worker(WORKER, { recent = store().recent or {}, limit = math.floor(o.recent),
+                                            locations = o.locations, volumes = o.volumes })
+  if not entries then error(err, 0) end
   local items = {}
-  local function add(d, section)
-    local it = M.item(d, true, { up = function() return false end })
-    it.section, it.subtitle = section, short(d)
-    it.run = function() open(d) return false end
-    it.id = section .. d
+  for _, entry in ipairs(entries) do
+    local d = entry.path
+    local it = M.item(d, true)
+    if d == "/" then it.title = "Macintosh HD" end
+    it.section, it.subtitle = entry.section, short(d)
+    it.run = function() return open(d) end
     items[#items + 1] = it
   end
-  for i, d in ipairs(M.recent()) do if i <= 8 then add(d, "Recent") end end
-  for _, d in ipairs(M.locations()) do add(d, "Locations") end
   if #F.buffer() > 0 then
     items[#items + 1] = { title = "Buffer", subtitle = zwei.str.plural(#F.buffer(), "file"), icon = "symbol:tray.full", section = "Locations", run = buffer }
   end
-  zwei.push { title = "Folders", icon = "symbol:folder", placeholder = "Recent folders and locations", items = items }
+  return items
+end
+
+function M.locations_view()
+  zwei.push { title = "Folders", icon = "symbol:folder", placeholder = "Recent folders and locations", items = location_items,
+              empty = { icon = "folder", title = "No Locations", subtitle = "Add favorite folders in Files settings." } }
   return false
 end
 

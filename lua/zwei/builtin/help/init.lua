@@ -43,7 +43,7 @@ local function ask(text)
   local first = text:lower():match("^(%a+)")
   local question = text:find("?", 1, true) or (first and QUESTION[first])
   if not question and not text:find(" ") then return {} end
-  local hs = help.search(text, question and 3 or 2)
+  local hs = help.search(text, question and 3 or 2, true)
   local out = {}
   for i, h in ipairs(hs) do
     if question or h.score >= 18 then

@@ -1,7 +1,6 @@
 //! Canvas extras: the block info card shown on hover, and read-only cards for Lua the graph cannot show.
 import AppKit
 
-/// What a block card describes: a kind or one of its presets.
 struct BlockInfo: Equatable {
     let title: String, group: String, icon: String, help: String, io: String
 
@@ -47,7 +46,7 @@ final class BlockTip {
 
     /// Shows `info` beside `rect` (screen coordinates) after the hover delay, or at once when a card is already up.
     func show(_ info: BlockInfo, beside rect: NSRect, from view: NSView) {
-        guard info != shown || !panel.isVisible else { return reposition(rect) }
+        if info == shown, panel.isVisible, panel.parent === view.window { return reposition(rect) }
         work?.cancel()
         let w = DispatchWorkItem { [weak self, weak view] in
             guard let self, let view, let window = view.window else { return }

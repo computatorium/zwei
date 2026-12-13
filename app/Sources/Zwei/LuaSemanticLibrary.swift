@@ -24,13 +24,11 @@ struct LuaSemanticLibrary {
     var globals: [String: LuaSymbol] = [:]
     var members: [String: [String: LuaSymbol]] = [:]
 
-    init(types: URL?, cancelled: () -> Bool = { false }) {
+    init(files: [URL], cancelled: () -> Bool = { false }) {
         standardLibrary()
-        if let types, let files = FileManager.default.enumerator(at: types, includingPropertiesForKeys: nil) {
-            for case let file as URL in files where file.pathExtension == "lua" {
-                if cancelled() { return }
-                if let text = try? String(contentsOf: file, encoding: .utf8) { read(text, cancelled: cancelled) }
-            }
+        for file in files {
+            if cancelled() { return }
+            if let text = try? String(contentsOf: file, encoding: .utf8) { read(text, cancelled: cancelled) }
         }
         globals["zwei"] = LuaSymbol(type: "zwei")
         members["zwei", default: [:]]["flow"] = LuaSymbol(type: "zwei.flowlib")

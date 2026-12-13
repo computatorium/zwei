@@ -80,9 +80,10 @@ local function clock(s)
     return nil
   end
   h, m, sec = tonumber(h), tonumber(m) or 0, tonumber(sec) or 0
+  if ap ~= "" and (h < 1 or h > 12) then return nil end
   if ap == "p" and h < 12 then h = h + 12 end
   if ap == "a" and h == 12 then h = 0 end
-  if h > 23 or m > 59 then return nil end
+  if h > 23 or m > 59 or sec > 59 then return nil end
   return h, m, sec
 end
 
@@ -92,6 +93,10 @@ local function days(y, m, d)
   local yoe = y - era * 400
   local doy = (153 * (m + (m > 2 and -3 or 9)) + 2) // 5 + d - 1
   return era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
+end
+
+local function valid(y, m, d)
+  return m >= 1 and m <= 12 and d >= 1 and d <= days(y, m + 1, 1) - days(y, m, 1)
 end
 
 ---Unix time from a date: a number, `"now"`, ISO `2026-12-07T14:00Z`, `2026-12-07 14:00`, `12/25/2026`,
@@ -136,10 +141,12 @@ function M.date(v, hour)
     local h, m, sec = clock(rest)
     if rest ~= "" and not h then return nil end
     y, mo, d = tonumber(y), tonumber(mo), tonumber(d)
+    if not valid(y, mo, d) then return nil end
     if zone ~= "z" and not off then return at({ year = y, month = mo, day = d }, h, m, sec) end
     local delta = 0
     if off then
       local sign, oh, om = off:match("([+-])(%d%d):?(%d%d)")
+      if zone == "z" or tonumber(oh) > 23 or tonumber(om) > 59 then return nil end
       delta = (tonumber(oh) * 3600 + tonumber(om) * 60) * (sign == "-" and -1 or 1)
     end
     return days(y, mo, d) * 86400 + (h or 0) * 3600 + (m or 0) * 60 + (sec or 0) - delta
@@ -150,7 +157,10 @@ function M.date(v, hour)
   if year then tail = tail:sub(5):match("^%s*(.*)$") end
   if mname and MONTH[mname] then
     local h, m, sec = clock(tail)
-    return at({ year = tonumber(year) or today.year, month = MONTH[mname], day = tonumber(day) }, h, m, sec)
+    if tail ~= "" and not h then return nil end
+    local y, mth, d = tonumber(year) or today.year, MONTH[mname], tonumber(day)
+    if not valid(y, mth, d) then return nil end
+    return at({ year = y, month = mth, day = d }, h, m, sec)
   end
   local word, tail2 = s:match("^(%a+)%s*(.*)$")
   if word == "next" then word, tail2 = tail2:match("^(%a+)%s*(.*)$") end

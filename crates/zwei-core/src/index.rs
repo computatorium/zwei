@@ -4,7 +4,7 @@ use nucleo_matcher::chars::{graphemes, normalize, to_lower_case};
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -71,9 +71,10 @@ pub struct Index {
     scanning: AtomicBool,
     count: AtomicUsize,
     built: Mutex<Option<SystemTime>>,
-    opts: Mutex<Option<Options>>,
+    opts: Mutex<Option<(Options, Arc<Rules>)>>,
     latest: [AtomicU64; 2],
     gen: AtomicU64,
+    snapshot_loaded: AtomicBool,
     snapshot: PathBuf,
     on_publish: Option<Box<dyn Fn() + Send + Sync>>,
 }
@@ -242,8 +243,9 @@ impl Tree {
 }
 
 struct Rules {
-    names: std::collections::HashSet<String>,
+    names: HashSet<String>,
     paths: Vec<PathBuf>,
+    roots: Vec<(PathBuf, PathBuf)>,
     hidden: bool,
     depth: u8,
     limit: usize,
@@ -251,18 +253,44 @@ struct Rules {
 
 impl Rules {
     fn new(opts: &Options) -> Rules {
-        let mut names = std::collections::HashSet::new();
+        let mut names = HashSet::new();
         let mut paths = Vec::new();
         for s in &opts.skip {
             if s == "~" || s.starts_with("~/") || s.starts_with('/') {
-                paths.push(crate::paths::expand(s));
+                let path = crate::paths::expand(s);
+                if let Ok(real) = path.canonicalize() {
+                    if real != path {
+                        paths.push(real);
+                    }
+                }
+                paths.push(path);
             } else {
                 names.insert(s.clone());
             }
         }
+        let roots: Vec<_> = opts
+            .roots
+            .iter()
+            .map(|root| {
+                let real = root.canonicalize().unwrap_or_else(|_| root.clone());
+                (root.clone(), real)
+            })
+            .collect();
+        let mut skips = Vec::new();
+        for (root, real) in &roots {
+            for path in &paths {
+                if real.starts_with(path) {
+                    skips.push(root.clone());
+                } else if let Ok(relative) = path.strip_prefix(real) {
+                    skips.push(root.join(relative));
+                }
+            }
+        }
+        paths.extend(skips);
         Rules {
             names,
             paths,
+            roots,
             hidden: opts.hidden,
             depth: opts.depth,
             limit: opts.limit,
@@ -275,6 +303,33 @@ impl Rules {
 
     fn skip_path(&self, path: &Path) -> bool {
         self.paths.iter().any(|p| path.starts_with(p))
+    }
+
+    fn affected<'a>(&'a self, event: &'a Path) -> impl Iterator<Item = (PathBuf, bool)> + 'a {
+        self.roots.iter().filter_map(move |(root, real)| {
+            let relative = event
+                .strip_prefix(root)
+                .or_else(|_| event.strip_prefix(real))
+                .ok()?;
+            if self.skip_path(root) {
+                return None;
+            }
+            if relative.as_os_str().is_empty() {
+                return Some((root.clone(), true));
+            }
+            let depth = relative.components().count();
+            if depth > usize::from(self.depth) + 1
+                || !relative.components().enumerate().all(|(i, part)| {
+                    matches!(part, Component::Normal(name) if name.to_str().is_some_and(|name| {
+                        !self.skip_name(name) && (i + 1 == depth || !bundle(name))
+                    }))
+                })
+            {
+                return None;
+            }
+            let path = root.join(relative);
+            (!self.skip_path(&path)).then_some((path, false))
+        })
     }
 }
 
@@ -379,7 +434,7 @@ mod recents {
 #[derive(Default)]
 struct Chunk {
     names: String,
-    kids: Vec<(u16, bool, u64, u32)>,
+    kids: Vec<Entry>,
 }
 
 struct Work {
@@ -423,22 +478,23 @@ fn read(
             sub = ids.fetch_add(1, Ordering::Relaxed);
             more.push((e.path(), sub, depth + 1));
         }
-        let len = name.len().min(u16::MAX as usize);
-        c.names.push_str(&name[..len]);
+        let Ok(len) = u16::try_from(name.len()) else {
+            continue;
+        };
+        c.names.push_str(name);
         c.kids
-            .push((len as u16, is_dir, mask_of(name.as_bytes()), sub));
+            .push(Entry::new(0, len, is_dir, 0, sub, mask_of(name.as_bytes())));
     }
     c
 }
 
 /// Walk the roots on a few threads, then lay the chunks out as one tree.
-fn scan(opts: &Options, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
-    let rules = Rules::new(opts);
+fn scan(rules: &Rules, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
     let mut t = Tree::default();
     let ids = AtomicU32::new(0);
     let mut queue = Vec::new();
     let mut tops = Vec::new();
-    for root in &opts.roots {
+    for (root, _) in &rules.roots {
         if rules.skip_path(root) || !root.is_dir() {
             continue;
         }
@@ -446,14 +502,19 @@ fn scan(opts: &Options, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
             "" => "/".to_string(),
             n => n.to_string(),
         };
+        let Ok(len) = u16::try_from(name.len()) else {
+            continue;
+        };
         let off = t.names.len() as u32;
         t.names.push_str(&name);
-        t.roots.push(name.clone());
-        let len = name.len().min(u16::MAX as usize) as u16;
+        t.roots.push(name);
         t.entries.push(Entry::new(off, len, true, 0, NONE, 0));
         let id = ids.fetch_add(1, Ordering::Relaxed);
         tops.push(((t.entries.len() - 1) as u32, id));
         queue.push((root.clone(), id, 0u8));
+    }
+    if queue.is_empty() || stop() {
+        return t;
     }
     let work = Mutex::new(Work { queue, active: 0 });
     let cv = std::sync::Condvar::new();
@@ -466,7 +527,7 @@ fn scan(opts: &Options, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
     std::thread::scope(|s| {
         let handles: Vec<_> = (0..threads)
             .map(|_| {
-                let (work, cv, rules, ids, found) = (&work, &cv, &rules, &ids, &found);
+                let (work, cv, ids, found) = (&work, &cv, &ids, &found);
                 s.spawn(move || {
                     lower_qos();
                     let mut done: Vec<(u32, Chunk)> = Vec::new();
@@ -483,7 +544,7 @@ fn scan(opts: &Options, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
                         w.active += 1;
                         drop(w);
                         let mut more = Vec::new();
-                        let halt = found.load(Ordering::Relaxed) >= opts.limit || stop();
+                        let halt = found.load(Ordering::Relaxed) >= rules.limit || stop();
                         if !halt {
                             let c = read(rules, &dir, depth, ids, &mut more, found, stop);
                             done.push((id, c));
@@ -514,6 +575,17 @@ fn scan(opts: &Options, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
             }
         }
     });
+    if stop() {
+        return t;
+    }
+    let (entries, names) = chunks
+        .iter()
+        .flatten()
+        .fold((0, 0), |(entries, names), chunk| {
+            (entries + chunk.kids.len(), names + chunk.names.len())
+        });
+    t.entries.reserve_exact(entries);
+    t.names.reserve_exact(names);
     let mut stack: Vec<(u32, u32, u8)> = tops.into_iter().map(|(e, id)| (e, id, 0)).collect();
     stack.reverse();
     while let Some((parent, id, depth)) = stack.pop() {
@@ -521,25 +593,20 @@ fn scan(opts: &Options, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
             continue;
         };
         let mut at = 0usize;
-        for (len, dir, mask, sub) in c.kids {
-            let off = t.names.len() as u32;
-            t.names.push_str(&c.names[at..at + len as usize]);
-            at += len as usize;
-            t.entries.push(Entry::new(
-                off,
-                len,
-                dir,
-                depth.saturating_add(1),
-                parent,
-                mask,
-            ));
+        for mut entry in c.kids {
+            let len = entry.len() as usize;
+            let sub = entry.parent;
+            entry.name = t.names.len() as u32;
+            entry.parent = parent;
+            entry.bits |= (depth.saturating_add(1) as u64) << 40;
+            t.names.push_str(&c.names[at..at + len]);
+            at += len;
+            t.entries.push(entry);
             if sub != NONE {
                 stack.push(((t.entries.len() - 1) as u32, sub, depth + 1));
             }
         }
     }
-    t.names.shrink_to_fit();
-    t.entries.shrink_to_fit();
     t
 }
 
@@ -685,37 +752,48 @@ impl Index {
     pub fn configure(self: &Arc<Self>, opts: Options) {
         {
             let mut cur = self.opts.lock().unwrap();
-            if cur.as_ref() == Some(&opts)
+            if cur.as_ref().is_some_and(|(old, _)| old == &opts)
                 && (self.count.load(Ordering::Relaxed) > 0 || self.scanning.load(Ordering::Acquire))
             {
                 return;
             }
-            if cur.as_ref().is_some_and(|old| old != &opts) {
+            if cur.as_ref().is_some_and(|(old, _)| old != &opts) {
                 let version = self.recent.lock().unwrap().version;
-                self.publish(Tree::default(), None, Some(version));
+                self.publish(Tree::default(), None, Some(version), false);
             }
-            *cur = Some(opts);
+            let rules = Arc::new(Rules::new(&opts));
+            *cur = Some((opts, rules));
         }
         self.rebuild();
     }
 
     /// Stop any scan; the index stays idle until configured again.
     pub fn stop(&self) {
-        *self.opts.lock().unwrap() = None;
+        let mut opts = self.opts.lock().unwrap();
+        *opts = None;
         self.gen.fetch_add(1, Ordering::AcqRel);
     }
 
-    fn clear_recent(&self, version: u64) {
+    fn clear_recent(&self, version: u64) -> bool {
         let mut recent = self.recent.lock().unwrap();
-        if recent.version == version {
-            Arc::make_mut(&mut recent).clear();
+        if recent.version != version || recent.order.is_empty() {
+            return false;
         }
+        Arc::make_mut(&mut recent).clear();
+        true
     }
 
-    fn publish(&self, t: Tree, built: Option<SystemTime>, cover: Option<u64>) -> Arc<Tree> {
+    fn publish(
+        &self,
+        t: Tree,
+        built: Option<SystemTime>,
+        cover: Option<u64>,
+        cached: bool,
+    ) -> Arc<Tree> {
         let tree = Arc::new(t);
         let mut current = self.tree.write().unwrap();
         *current = tree.clone();
+        self.snapshot_loaded.store(cached, Ordering::Release);
         self.count.store(tree.entries.len(), Ordering::Relaxed);
         if let Some(version) = cover {
             self.clear_recent(version);
@@ -732,12 +810,15 @@ impl Index {
     /// latest options; a saved snapshot serves searches until the first
     /// scan finishes.
     pub fn rebuild(self: &Arc<Self>) {
-        if self.opts.lock().unwrap().is_none() {
-            return;
-        }
-        self.gen.fetch_add(1, Ordering::AcqRel);
-        if self.scanning.swap(true, Ordering::AcqRel) {
-            return;
+        {
+            let opts = self.opts.lock().unwrap();
+            if opts.is_none() {
+                return;
+            }
+            self.gen.fetch_add(1, Ordering::AcqRel);
+            if self.scanning.swap(true, Ordering::AcqRel) {
+                return;
+            }
         }
         let me = self.clone();
         let worker = std::thread::Builder::new()
@@ -745,9 +826,15 @@ impl Index {
             .spawn(move || {
                 lower_qos();
                 loop {
-                    let gen = me.gen.load(Ordering::Acquire);
-                    let Some(opts) = me.opts.lock().unwrap().clone() else {
-                        break;
+                    let (gen, opts, rules) = {
+                        let mut current = me.opts.lock().unwrap();
+                        let gen = me.gen.load(Ordering::Acquire);
+                        let Some((opts, rules)) = current.as_mut() else {
+                            me.scanning.store(false, Ordering::Release);
+                            break;
+                        };
+                        *rules = Arc::new(Rules::new(opts));
+                        (gen, opts.clone(), rules.clone())
                     };
                     let key = opts_hash(&opts);
                     let snap = !me.snapshot.as_os_str().is_empty();
@@ -757,40 +844,52 @@ impl Index {
                                 .and_then(|m| m.modified())
                                 .ok();
                             let current = me.opts.lock().unwrap();
-                            if current.as_ref() != Some(&opts) {
+                            if me.gen.load(Ordering::Acquire) != gen
+                                || current.as_ref().map(|(opts, _)| opts).is_none()
+                            {
                                 continue;
                             }
-                            me.publish(t, at, None);
+                            me.publish(t, at, None, true);
                         }
                     }
                     let version = me.recent.lock().unwrap().version;
-                    let t = scan(&opts, &|| me.gen.load(Ordering::Relaxed) != gen);
+                    let t = scan(&rules, &|| me.gen.load(Ordering::Relaxed) != gen);
                     let current = me.opts.lock().unwrap();
-                    if me.gen.load(Ordering::Acquire) != gen || current.as_ref() != Some(&opts) {
+                    if me.gen.load(Ordering::Acquire) != gen
+                        || current.as_ref().map(|(opts, _)| opts) != Some(&opts)
+                    {
                         continue;
                     }
+                    let cached = me.snapshot_loaded.load(Ordering::Acquire);
                     let same = **me.tree.read().unwrap() == t;
                     if same {
-                        me.clear_recent(version);
+                        let cleared = {
+                            let _tree = me.tree.write().unwrap();
+                            me.snapshot_loaded.store(false, Ordering::Release);
+                            me.clear_recent(version)
+                        };
                         *me.built.lock().unwrap() = Some(SystemTime::now());
+                        if cached || cleared {
+                            if let Some(notify) = &me.on_publish {
+                                notify();
+                            }
+                        }
                         drop(current);
                         if snap && t.entries.is_empty() {
                             let _ = save(&me.snapshot, key, &t);
                         }
                     } else {
-                        let t = me.publish(t, Some(SystemTime::now()), Some(version));
+                        let t = me.publish(t, Some(SystemTime::now()), Some(version), false);
                         drop(current);
                         if snap {
                             let _ = save(&me.snapshot, key, &t);
                         }
                     }
-                    me.scanning.store(false, Ordering::Release);
-                    if me.gen.load(Ordering::Acquire) != gen
-                        && !me.scanning.swap(true, Ordering::AcqRel)
-                    {
-                        continue;
+                    let _current = me.opts.lock().unwrap();
+                    if me.gen.load(Ordering::Acquire) == gen {
+                        me.scanning.store(false, Ordering::Release);
+                        break;
                     }
-                    break;
                 }
             });
         if worker.is_err() {
@@ -801,38 +900,27 @@ impl Index {
     /// Note changed paths; returns true when any of them is indexable.
     pub fn touch(self: &Arc<Self>, paths: &[String]) -> bool {
         let current = self.opts.lock().unwrap();
-        let Some(opts) = current.as_ref() else {
+        let Some((_, rules)) = current.as_ref() else {
             return false;
         };
-        let rules = Rules::new(opts);
         let mut guard = self.recent.lock().unwrap();
-        let r = Arc::make_mut(&mut guard);
-        let already_overflowed = r.evicted_deletion;
         let mut any = false;
-        for p in paths {
-            let path = PathBuf::from(p);
-            if rules.skip_path(&path)
-                || !opts.roots.iter().any(|root| {
-                    let Ok(relative) = path.strip_prefix(root) else {
-                        return false;
-                    };
-                    let depth = relative.components().count();
-                    (1..=usize::from(opts.depth) + 1).contains(&depth)
-                        && relative.components().enumerate().all(|(i, part)| {
-                            part.as_os_str().to_str().is_some_and(|name| {
-                                !rules.skip_name(name) && (i + 1 == depth || !bundle(name))
-                            })
-                        })
-                })
-            {
-                continue;
+        let mut rebuild = false;
+        for event in paths {
+            for (path, root) in rules.affected(Path::new(event)) {
+                let exists = std::fs::symlink_metadata(&path)
+                    .is_ok_and(|m| !m.file_type().is_symlink() || (root && path.is_dir()));
+                any = true;
+                let recent = Arc::make_mut(&mut guard);
+                let had_overflow = recent.evicted_deletion;
+                rebuild |=
+                    root || (exists && recent.present.get(&path) != Some(&true) && path.is_dir());
+                if !root || !exists {
+                    recent.put(path, exists);
+                }
+                rebuild |= recent.evicted_deletion && !had_overflow;
             }
-            any = true;
-            let exists =
-                std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink());
-            r.put(path, exists);
         }
-        let rebuild = r.evicted_deletion && !already_overflowed;
         drop(guard);
         drop(current);
         if rebuild {
@@ -877,13 +965,39 @@ impl Index {
         if query.is_empty() || limit == 0 || stale() {
             return Vec::new();
         }
+        let (extensions, query) = if let Some(query) = query.strip_prefix("ext:") {
+            let (exts, rest) = query.split_once(char::is_whitespace).unwrap_or((query, ""));
+            let extensions: HashSet<_> = exts
+                .split(',')
+                .map(|ext| ext.trim_start_matches('.').to_ascii_lowercase())
+                .filter(|ext| !ext.is_empty())
+                .collect();
+            if extensions.is_empty() || dirs_only {
+                return Vec::new();
+            }
+            (Some(extensions), rest.trim())
+        } else {
+            (None, query)
+        };
+        let matches_ext = |name: &str, dir: bool| {
+            extensions.as_ref().is_none_or(|exts| {
+                !dir && Path::new(name)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        exts.contains(ext)
+                            || (ext.bytes().any(|b| b.is_ascii_uppercase())
+                                && exts.contains(&ext.to_ascii_lowercase()))
+                    })
+            })
+        };
         let Some((scope, needle)) = Scope::split(query) else {
             return Vec::new();
         };
-        if needle.is_empty() {
+        let lower = needle.trim().to_lowercase();
+        if lower.is_empty() && extensions.is_none() {
             return Vec::new();
         }
-        let lower = needle.trim().to_lowercase();
         let words: Vec<_> = lower
             .split(word_separator)
             .filter(|word| !word.is_empty())
@@ -911,16 +1025,21 @@ impl Index {
             false,
         );
         let qmask = mask_of(pattern.as_bytes());
-        let (tree, recent) = {
+        let (tree, recent, cached) = {
             let tree = self.tree.read().unwrap();
-            (tree.clone(), self.recent.lock().unwrap().clone())
+            (
+                tree.clone(),
+                self.recent.lock().unwrap().clone(),
+                self.snapshot_loaded.load(Ordering::Acquire),
+            )
         };
-        let deleted: std::collections::HashSet<_> = recent
-            .present
-            .iter()
-            .filter(|(_, exists)| !**exists)
-            .filter_map(|(path, _)| path.file_name()?.to_str())
-            .collect();
+        let verify = cached || recent.evicted_deletion;
+        let mut deleted = HashSet::new();
+        for (path, _) in recent.present.iter().filter(|(_, exists)| !**exists) {
+            deleted.insert(path.file_name().and_then(|name| name.to_str()));
+        }
+        let named = deleted.iter().filter_map(|name| *name).collect();
+        let check_all_ancestors = deleted.contains(&None);
         let is_deleted = |path: &Path| {
             !deleted.is_empty()
                 && path
@@ -928,87 +1047,102 @@ impl Index {
                     .any(|p| recent.present.get(p) == Some(&false))
         };
         let n = tree.entries.len();
-        let threads = std::thread::available_parallelism()
-            .map(|p| p.get())
-            .unwrap_or(4)
-            .clamp(1, 8);
-        let chunk = n.div_ceil(threads).max(4096);
-        let mut heaps: Vec<BinaryHeap<Candidate>> = Vec::new();
-        std::thread::scope(|s| {
-            let handles: Vec<_> = (0..n)
-                .step_by(chunk)
-                .map(|start| {
-                    let (tree, atom, lower, words, scope, stale, is_deleted, deleted) = (
-                        &tree,
-                        &atom,
-                        &lower,
-                        &words,
-                        &scope,
-                        &stale,
-                        &is_deleted,
-                        &deleted,
-                    );
-                    s.spawn(move || {
-                        let mut config = Config::DEFAULT;
-                        config.prefer_prefix = true;
-                        let mut m = Matcher::new(config);
-                        let mut heap: BinaryHeap<Candidate> = BinaryHeap::with_capacity(limit);
-                        let mut buf = Vec::new();
-                        let mut bytes = Vec::new();
-                        let mut parent = NONE;
-                        let mut in_scope = true;
-                        for i in start..(start + chunk).min(n) {
-                            if i % 8192 == 0 && stale() {
-                                return BinaryHeap::new();
-                            }
-                            let e = &tree.entries[i];
-                            if (e.mask() & qmask != qmask && e.mask() & (1 << 38) == 0)
-                                || e.parent == NONE
-                                || (dirs_only && !e.dir())
-                            {
-                                continue;
-                            }
-                            if let Some(scope) = scope {
-                                if e.parent != parent {
-                                    parent = e.parent;
-                                    in_scope = scope.matches(&tree.path(parent));
-                                }
-                            }
-                            if !in_scope {
-                                continue;
-                            }
-                            let name = tree.name(e);
-                            let Some(score) =
-                                atom.score(filename(name, &mut buf, &mut bytes, join), &mut m)
-                            else {
-                                continue;
-                            };
-                            let mut sc = score as u32 * 4 + aligned_bonus(name, lower, words);
-                            sc = sc.saturating_sub(e.depth() as u32 * 9);
-                            if e.dir() {
-                                sc += 12;
-                            }
-                            if !deleted.is_empty()
-                                && tree.has_named_ancestor(i as u32, deleted)
-                                && is_deleted(Path::new(&tree.path(i as u32)))
-                            {
-                                continue;
-                            }
-                            let candidate = Reverse((sc, Reverse(i as u32)));
-                            if heap.len() < limit {
-                                heap.push(candidate);
-                            } else if let Some(mut worst) = heap.peek_mut() {
-                                if candidate < *worst {
-                                    *worst = candidate;
-                                }
-                            }
-                        }
-                        heap
-                    })
-                })
-                .collect();
-            heaps = handles.into_iter().filter_map(|h| h.join().ok()).collect();
+        let scan_range = |start: usize, end: usize| {
+            let mut config = Config::DEFAULT;
+            config.prefer_prefix = true;
+            let mut m = None;
+            let mut heap: BinaryHeap<Candidate> = BinaryHeap::with_capacity(limit.min(end - start));
+            let mut buf = Vec::new();
+            let mut bytes = Vec::new();
+            let mut parent = NONE;
+            let mut in_scope = true;
+            for i in start..end {
+                if (i - start).is_multiple_of(8192) && stale() {
+                    return BinaryHeap::new();
+                }
+                let e = &tree.entries[i];
+                if (e.mask() & qmask != qmask && e.mask() & (1 << 38) == 0)
+                    || e.parent == NONE
+                    || (dirs_only && !e.dir())
+                {
+                    continue;
+                }
+                if let Some(scope) = &scope {
+                    if e.parent != parent {
+                        parent = e.parent;
+                        in_scope = scope.matches(&tree.path(parent));
+                    }
+                }
+                if !in_scope {
+                    continue;
+                }
+                let name = tree.name(e);
+                if !matches_ext(name, e.dir()) {
+                    continue;
+                }
+                let score = if pattern.is_empty() {
+                    0
+                } else if let Some(score) = atom.score(
+                    filename(name, &mut buf, &mut bytes, join),
+                    m.get_or_insert_with(|| Matcher::new(config.clone())),
+                ) {
+                    score
+                } else {
+                    continue;
+                };
+                let mut sc = score as u32 * 4 + aligned_bonus(name, &lower, &words);
+                sc = sc.saturating_sub(e.depth() as u32 * 9);
+                if e.dir() {
+                    sc += 12;
+                }
+                let candidate = Reverse((sc, Reverse(i as u32)));
+                if heap.len() == limit && heap.peek().is_some_and(|worst| candidate >= *worst) {
+                    continue;
+                }
+                if verify
+                    || check_all_ancestors
+                    || (!deleted.is_empty() && tree.has_named_ancestor(i as u32, &named))
+                {
+                    let path = tree.path(i as u32);
+                    let path = Path::new(&path);
+                    if is_deleted(path)
+                        || (verify
+                            && !std::fs::symlink_metadata(path).is_ok_and(|m| {
+                                !m.file_type().is_symlink() && m.is_dir() == e.dir()
+                            }))
+                    {
+                        continue;
+                    }
+                }
+                if heap.len() < limit {
+                    heap.push(candidate);
+                } else if let Some(mut worst) = heap.peek_mut() {
+                    *worst = candidate;
+                }
+            }
+            heap
+        };
+        static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let threads = *THREADS.get_or_init(|| {
+            std::thread::available_parallelism()
+                .map_or(4, usize::from)
+                .clamp(1, 8)
         });
+        let chunk = n.div_ceil(threads).max(16_384);
+        let heaps = if n <= chunk {
+            vec![scan_range(0, n)]
+        } else {
+            std::thread::scope(|s| {
+                let scan_range = &scan_range;
+                let handles: Vec<_> = (chunk..n)
+                    .step_by(chunk)
+                    .map(|start| s.spawn(move || scan_range(start, (start + chunk).min(n))))
+                    .collect();
+                let mut heaps = vec![scan_range(0, chunk)];
+                heaps.extend(handles.into_iter().filter_map(|h| h.join().ok()));
+                heaps
+            })
+        };
         if stale() {
             return Vec::new();
         }
@@ -1030,7 +1164,9 @@ impl Index {
                 }
             })
             .collect();
-        let mut m = Matcher::new(Config::DEFAULT);
+        let mut seen = HashSet::new();
+        out.retain(|h| seen.insert(h.path.clone()));
+        let mut m = None;
         let mut buf = Vec::new();
         let mut bytes = Vec::new();
         for p in recent.order.iter().rev() {
@@ -1047,28 +1183,34 @@ impl Index {
                 continue;
             };
             let path = p.to_string_lossy();
-            if out.iter().any(|h| h.path == path) {
+            if seen.contains::<str>(&path) {
                 continue;
             }
-            if let Some(score) = atom.score(filename(name, &mut buf, &mut bytes, join), &mut m) {
-                let dir = p.is_dir();
-                if dirs_only && !dir {
-                    continue;
-                }
-                out.push(Hit {
-                    path: path.into_owned(),
-                    name: name.to_string(),
-                    dir,
-                    score: score as u32 * 4 + aligned_bonus(name, &lower, &words) + 40,
-                });
+            let Ok(meta) = std::fs::symlink_metadata(p) else {
+                continue;
+            };
+            let dir = meta.is_dir();
+            if meta.file_type().is_symlink() || (dirs_only && !dir) || !matches_ext(name, dir) {
+                continue;
             }
+            let score = if pattern.is_empty() {
+                0
+            } else if let Some(score) = atom.score(
+                filename(name, &mut buf, &mut bytes, join),
+                m.get_or_insert_with(|| Matcher::new(Config::DEFAULT)),
+            ) {
+                score
+            } else {
+                continue;
+            };
+            out.push(Hit {
+                path: path.into_owned(),
+                name: name.to_string(),
+                dir,
+                score: score as u32 * 4 + aligned_bonus(name, &lower, &words) + 40,
+            });
         }
         out.sort_by_key(|a| std::cmp::Reverse(a.score));
-        if recent.evicted_deletion {
-            out.retain(|h| Path::new(&h.path).exists());
-        }
-        let mut seen = std::collections::HashSet::new();
-        out.retain(|h| seen.insert(h.path.clone()));
         out.truncate(limit);
         out
     }
@@ -1098,3 +1240,70 @@ pub const SKIP: &[&str] = &[
     ".build",
     "out",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn events_preserve_root_alias_and_remove_descendants() {
+        let scratch = crate::paths::staging(&std::env::temp_dir()).unwrap();
+        let real = scratch.join("real");
+        let alias = scratch.join("alias");
+        fs::create_dir_all(real.join("folder")).unwrap();
+        fs::create_dir(real.join("folder.pdf")).unwrap();
+        fs::write(real.join("folder/report.PDF"), b"report").unwrap();
+        symlink(&real, &alias).unwrap();
+        let opts = Options {
+            roots: vec![alias.clone()],
+            skip: vec![real.join("skip").to_string_lossy().into_owned()],
+            hidden: false,
+            limit: 100,
+            depth: 4,
+        };
+        let rules = Arc::new(Rules::new(&opts));
+        let index = Arc::new(Index::default());
+        index.publish(scan(&rules, &|| false), None, None, false);
+        *index.opts.lock().unwrap() = Some((opts, rules));
+        let find = |query| index.search(query, 10, false);
+
+        let parent = real.canonicalize().unwrap();
+        let hits = find("ext:pdf");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(Path::new(&hits[0].path), alias.join("folder/report.PDF"));
+
+        let added = parent.join("added.png");
+        fs::write(&added, b"png").unwrap();
+        assert!(index.touch(&[added.to_string_lossy().into_owned()]));
+        assert_eq!(
+            Path::new(&find("ext:png added")[0].path),
+            alias.join("added.png"),
+        );
+
+        fs::remove_dir_all(parent.join("folder")).unwrap();
+        assert!(index.touch(&[parent.join("folder").to_string_lossy().into_owned()]));
+        assert!(find("ext:pdf").is_empty());
+        fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn verification_backfills_missing_snapshot_hits() {
+        let root = crate::paths::staging(&std::env::temp_dir()).unwrap();
+        fs::write(root.join("report.pdf"), b"stale").unwrap();
+        fs::write(root.join("report2.pdf"), b"current").unwrap();
+        let rules = Rules::new(&Options {
+            roots: vec![root.clone()],
+            skip: Vec::new(),
+            hidden: false,
+            limit: 100,
+            depth: 4,
+        });
+        let index = Index::default();
+        index.publish(scan(&rules, &|| false), None, None, true);
+        fs::remove_file(root.join("report.pdf")).unwrap();
+        let hits = index.search("report", 1, false);
+        assert_eq!(hits[0].name, "report2.pdf");
+        fs::remove_dir_all(root).unwrap();
+    }
+}

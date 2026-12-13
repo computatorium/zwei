@@ -51,12 +51,12 @@ Zwei is a keyboard launcher for macOS 26. A Rust engine embeds Lua 5.4. A Swift 
 
 ```sh
 scripts/dev build     # cargo and swift release builds
-scripts/dev check     # clippy, lint, swift build
+scripts/dev check     # lint, clippy, Rust tests, scratch engine checks, Swift build
 scripts/dev lint      # luac -p on lua/**, sh -n on scripts
 scripts/dev bundle    # dist/Zwei.app; --install installs it
 ```
 
-`scripts/dev` with no task lists the rest (`release`, `dmg`, `notices`). `scripts/bundle.sh` is a one-line shim: 0.1.0 installers build newer tags through it. `site/install.sh` calls `scripts/dev bundle`, or `scripts/bundle.sh` for tags before 0.1.1. CI runs `scripts/dev check`. There is no test suite; verify on a scratch engine.
+`scripts/dev` with no task lists the rest (`release`, `dmg`, `notices`). `scripts/bundle.sh` is a one-line shim: 0.1.0 installers build newer tags through it. `site/install.sh` calls `scripts/dev bundle`, or `scripts/bundle.sh` for tags before 0.1.1. CI runs `scripts/dev check`, including a scratch engine check for the calculator, generated kit types and workflow templates.
 
 - Run against a scratch engine: `ZWEI_CONFIG_DIR=/tmp/z/config ZWEI_DATA_DIR=/tmp/z/data target/release/zwei <cmd>`. With no app on that socket, the CLI boots headless.
 - `ZWEI_RUNTIME=$PWD/lua` loads the Lua runtime from disk instead of the embedded copy, so Lua changes need no rebuild.

@@ -28,7 +28,7 @@ Events need a time in the future and last an hour unless you say `for …`. When
 
 Add a time to quit, quit all or hide: `quit Music at 6pm`, `hide Music in 20 minutes`, `quit everything every weekday at 7pm`. The time must be at least a minute away. Return schedules it and shows **Scheduled**.
 
-Scheduled actions survive restarts; repeating ones re-arm after each run. **Scheduled Actions** lists them: Return cancels one, ⌘Return runs it now. If a scheduled run fails, a notification says so.
+Scheduled actions survive restarts. Use “every other Monday”, “every month” or “every year” to repeat on a calendar schedule. Monthly schedules skip months without the selected day. **Scheduled Actions** lists them: Return cancels one, ⌘Return runs it now. If the scheduled action is no longer available or fails, a notification says so.
 
 ## Options
 

@@ -111,7 +111,6 @@ fn remove_at(lua: &Lua, st: &State, pos: usize) -> String {
         let mut views = st.views.borrow_mut();
         let view = views.remove(pos);
         if let Some(above) = views.get_mut(pos) {
-            // The covering view now restores the removed view's parent.
             above.saved.clone_from(&view.saved);
         } else {
             if let Some(parent) = views.last_mut() {

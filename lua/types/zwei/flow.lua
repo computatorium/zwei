@@ -219,7 +219,7 @@ function Flow:call(cfg) end
 function Flow:stop(cfg) end
 
 ---Lua: Runs a Lua function with the input
----@param cfg {[1]: (string|fun(input: any, ctx: zwei.FlowCtx): any)?}?
+---@param cfg {[1]: fun(input: any, ctx: zwei.FlowCtx): any}
 ---@return zwei.FlowNode
 function Flow:lua(cfg) end
 
@@ -659,7 +659,7 @@ function Flow:paste(cfg) end
 function Flow:run(cfg) end
 
 ---App Action: An action from an app kit, such as zwei.kit.music.play
----@param cfg {[1]: (fun(p: table?): any)?, [string]: any}?
+---@param cfg {[1]: fun(p: table?): any, [string]: any}
 ---@return zwei.FlowNode
 function Flow:action(cfg) end
 

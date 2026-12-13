@@ -53,7 +53,7 @@ end
 
 local function load()
   if not loaded then
-    for _, name in ipairs(K.members("Browsers")) do K.meta(name) end
+    for _, name in ipairs(K.members("Browsers")) do K.title(name) end
     loaded = true
   end
   return apps
@@ -73,15 +73,18 @@ local TABS <const> = [[
 var app = Application(argv[0]), safari = argv[1] === "safari", out = [];
 if (!app.running()) return out;
 app.windows().forEach(function (w) {
-  var id, name, titles, urls, active = -1, mode = "";
+  var id, name, titles, urls, ids = [], active = -1, mode = "";
   try {
-    id = w.id(); name = w.name(); urls = w.tabs.url(); titles = safari ? w.tabs.name() : w.tabs.title();
+    id = w.id(); urls = w.tabs.url(); titles = safari ? w.tabs.name() : w.tabs.title();
   } catch (e) { return; }
+  try { name = w.name(); } catch (e) {}
+  try { ids = w.tabs.id() || []; } catch (e) {}
   try { active = safari ? w.currentTab().index() : w.activeTabIndex(); }
-  catch (e) { try { active = w.tabs.id().indexOf(w.activeTab.id()) + 1; } catch (e2) {} }
+  catch (e) { try { active = ids.indexOf(w.activeTab.id()) + 1; } catch (e2) {} }
   try { mode = w.mode(); } catch (e) {}
   for (var i = 0; i < urls.length; i++) {
-    out.push({ title: titles[i] || "", url: urls[i] || "", window: id, window_title: name || "", index: i + 1,
+    out.push({ title: titles[i] || "", url: urls[i] || "", tab_id: ids[i] == null ? null : String(ids[i]),
+               window: id, window_title: name || "", index: i + 1,
                active: active === i + 1, incognito: mode === "incognito" });
   }
 });
@@ -111,6 +114,59 @@ local SCRIPTS <const> = {
 
 local CLOSE <const> = AT .. 'tell application id "APP" to close tab i of window id w'
 
+local SELECT <const> = [[
+set wanted to item 3 of argv
+set wantedURL to item 4 of argv
+set wantedTitle to item 5 of argv
+tell application id "APP"
+  if not running then return "missing"
+  if not (exists window id w) then return "missing"
+  set hit to 0
+  if wanted is not "" then
+    set j to 0
+    repeat with tabRef in tabs of window id w
+      set j to j + 1
+      set thisID to id of tabRef
+      if (thisID as text) is wanted then
+        set hit to j
+        set picked to tab id thisID of window id w
+        exit repeat
+      end if
+    end repeat
+  else
+    if wantedURL is "" then return "missing"
+    set j to 0
+    considering case
+      repeat with tabRef in tabs of window id w
+        set j to j + 1
+        set tabURL to URL of tabRef
+        set tabTitle to TAB_TITLE of tabRef
+        if tabURL is missing value then set tabURL to ""
+        if tabTitle is missing value then set tabTitle to ""
+        if tabURL is wantedURL and tabTitle is wantedTitle then
+          if hit is not 0 then return "missing"
+          set hit to j
+        end if
+      end repeat
+    end considering
+  end if
+  if hit is 0 then return "missing"
+  if wanted is "" then
+    set picked to tab hit of window id w
+    considering case
+      if URL of picked is not wantedURL or TAB_TITLE of picked is not wantedTitle then return "missing"
+    end considering
+  end if
+  OPERATION
+  return "ok"
+end tell]]
+
+local LOOKUP_FOCUS <const> = {
+  chrome = "set active tab index of window id w to hit\nset index of window id w to 1\nactivate",
+  arc = "tell picked to select\nactivate",
+  safari = "set current tab of window id w to picked\nset index of window id w to 1\nactivate",
+}
+
 local NEW <const> = [[
 tell application id "APP"
   if (item 1 of argv) is "true" then
@@ -136,25 +192,40 @@ function M.front(id) return u.jxa(FRONT, id, family(id)) end
 ---Open tabs of a running browser: `{title, url, window, window_title, index, active, incognito, app}`.
 function M.tabs(id)
   local rows = u.jxa(TABS, id, family(id)) or {}
-  for _, t in ipairs(rows) do t.app = id end
+  for _, t in ipairs(rows) do t.app, t.snapshot = id, true end
   return rows
 end
 
-function M.focus(t) M.tell(t.app, SCRIPTS[family(t.app)].focus, t.window, t.index) end
+local function select_tab(t, close)
+  local fam = family(t.app)
+  local op = close and "close picked" or LOOKUP_FOCUS[fam]
+  local body = SELECT:gsub("TAB_TITLE", fam == "safari" and "name" or "title"):gsub("OPERATION", op)
+  if M.tell(t.app, AT .. body, t.window, t.index, t.tab_id or "", t.url, t.title) ~= "ok" then
+    zwei.refresh()
+    error("The tab changed. Search again.", 0)
+  end
+end
 
-function M.close(t) M.tell(t.app, CLOSE, t.window, t.index) end
+function M.focus(t)
+  if t.snapshot then return select_tab(t, false) end
+  M.tell(t.app, SCRIPTS[family(t.app)].focus, t.window, t.index)
+end
+
+function M.close(t)
+  if t.snapshot then select_tab(t, true) else M.tell(t.app, CLOSE, t.window, t.index) end
+  M.closed = M.closed + 1
+  zwei.refresh()
+end
 
 ---A launcher item for a tab row: Return switches to it.
 function M.tab(t)
   local it = M.page(t)
   it.tab = t
+  it.id = "browser-tab:" .. t.app .. ":" .. t.window .. ":" .. (t.tab_id or t.index)
   it.badge = t.incognito and "incognito" or (t.active and "active" or nil)
   it.run = function() M.focus(t) end
-  it.actions[#it.actions + 1] = { "Close Tab", key = "cmd+w", icon = "symbol:xmark", keep_open = true, run = function()
-    M.close(t)
-    M.closed = M.closed + 1
-    zwei.refresh()
-  end }
+  it.actions[#it.actions + 1] = { "Close Tab", key = "cmd+w", icon = "symbol:xmark", keep_open = true,
+                                 run = function() M.close(t) end }
   return it
 end
 
@@ -183,7 +254,8 @@ local function open(ids)
 end
 
 local AT_TAB <const> = { { "window", "number" }, { "index", "number" },
-                         { "app", "string", opt = true, hint = "bundle id; the running one when empty" } }
+                         { "app", "string", opt = true, hint = "bundle id; the running one when empty" },
+                         { "tab_id", "string", "Tab ID", opt = true, hint = "identify the tab if its position changes" } }
 
 -- The kit shared by every browser whose tabs are scriptable.
 local function scripted(o, ids, fam)
@@ -192,10 +264,14 @@ local function scripted(o, ids, fam)
   local function at(p)
     local app = (p.app or "") ~= "" and p.app or M.pick(ids)
     assert(zwei.tbl.index(ids, app), ("%s is not a %s bundle id"):format(tostring(app), o.title))
-    return { window = p.window, index = p.index, app = app }
+    local w, i = math.tointeger(p.window), math.tointeger(p.index)
+    if not w or not i or i < 1 then error("Enter a window ID and a positive tab index", 0) end
+    return { window = w, index = i, app = app, snapshot = p.snapshot or p.tab_id ~= nil,
+             tab_id = p.tab_id, url = p.url or "", title = p.title or "" }
   end
   local actions = {
     open(ids),
+    { "front", "Current Tab", returns = "{title, url} or nil", run = function() return M.front(M.pick(ids)) end },
     { "url", "Current URL", returns = "URL of the front tab", run = function() return front().url end },
     { "title", "Current Title", returns = "title of the front tab", run = function() return front().title end },
     { "focus", "Switch to Tab", params = AT_TAB, run = function(p) M.focus(at(p)) end },
@@ -209,7 +285,7 @@ local function scripted(o, ids, fam)
   return {
     name = o.name, title = o.title, app = ids, url = o.url, summary = o.summary, actions = actions,
     sources = {
-      { "tabs", "Tabs", returns = "{title, url, window, window_title, index, active, incognito, app}", ttl = 3,
+      { "tabs", "Tabs", returns = "{title, url, window, window_title, index, tab_id, active, incognito, app}", ttl = 3,
         run = function()
           local out = {}
           for _, id in ipairs(running(ids)) do
@@ -241,15 +317,23 @@ end
 local function resolve(s, want)
   if (want or "") == "" then return nil end
   for key, p in pairs(s.info_cache or {}) do
-    if want:lower() == (p.name or ""):lower() then return key end
+    if want:lower() == (p.name or ""):lower() or want:lower() == key:lower() then return key end
   end
+  if want == "." or want == ".." or want:find("[/%z]") then error("Enter a browser profile name", 0) end
   return want
 end
 
--- The profile folder to read: the one asked for, else the last used, else Default, else the root (Opera).
+-- The last-used folder when unspecified, else Default or the root (Opera).
 local function folder(root, want)
   local s = state(root)
-  for _, d in ipairs { resolve(s, want) or "", s.last_used or "", "Default" } do
+  local dir = resolve(s, want)
+  if dir then
+    local path = root .. "/" .. dir
+    local st = zwei.fs.stat(path)
+    if st and st.dir then return path end
+    error("Browser profile not found: " .. want, 0)
+  end
+  for _, d in ipairs { s.last_used or "", "Default" } do
     if d ~= "" and zwei.fs.exists(root .. "/" .. d) then return root .. "/" .. d end
   end
   return root
@@ -271,8 +355,9 @@ function M.chromium(o)
 
   local function profiles()
     local out = {}
-    for key, p in pairs(state(root()).info_cache or {}) do
-      out[#out + 1] = { dir = key, name = p.name or key, user = (p.user_name or "") ~= "" and p.user_name or nil }
+    local id = M.pick(ids)
+    for key, p in pairs(state(dirs[id]).info_cache or {}) do
+      out[#out + 1] = { app = id, dir = key, name = p.name or key, user = (p.user_name or "") ~= "" and p.user_name or nil }
     end
     table.sort(out, function(a, b) return a.dir < b.dir end)
     return out
@@ -280,7 +365,10 @@ function M.chromium(o)
 
   local a = k.actions
   a[#a + 1] = { "profile", "Open Profile", params = { { "profile", "string", hint = "Default, Profile 1, … or its name" } },
-    run = function(p) launch(M.pick(ids), resolve(state(root()), p.profile)) end }
+    run = function(p)
+      local id = M.pick(ids)
+      launch(id, zwei.path.base(folder(dirs[id], p.profile)))
+    end }
   if not o.arc then
     a[#a + 1] = { "window", "New Window",
       params = { { "url", "url", opt = true }, { "incognito", "bool", "Private", default = false } },
@@ -307,10 +395,10 @@ function M.chromium(o)
       return out
     end,
     item = visit(ids, "symbol:bookmark") }
-  s[#s + 1] = { "profiles", "Profiles", returns = "{dir, name, user}", ttl = 300, run = profiles,
+  s[#s + 1] = { "profiles", "Profiles", returns = "{app, dir, name, user}", ttl = 300, run = profiles,
     item = function(x)
       return { title = x.name, subtitle = x.user or x.dir, icon = "symbol:person.crop.circle",
-               run = function() launch(M.pick(ids), x.dir) end }
+               run = function() launch(x.app, x.dir) end }
     end }
   return k
 end

@@ -51,20 +51,23 @@ enum Motion {
     }
 
     static func present(_ w: NSWindow, _ layer: CALayer?, anchor: CGPoint) {
+        Fader.cancel(w)
         layer?.removeAnimation(forKey: "dismiss")
+        layer?.removeAnimation(forKey: "present")
         guard on else { w.alphaValue = 1; return }
         let f = feel
         w.alphaValue = 0
         Fader.run(w, to: 1, f.fade, out: true)
-        guard let layer, f.from < 1 else { return }
+        guard moves, let layer, f.from < 1 else { return }
         let a = spring("transform", NSValue(caTransform3D: scale(f.from, about: anchor, in: layer)), NSValue(caTransform3D: CATransform3DIdentity), f.show, bounce: f.bounce)
         layer.add(a, forKey: "present")
     }
 
     static func dismiss(_ w: NSWindow, _ layer: CALayer?, anchor: CGPoint, done: @escaping () -> Void) {
+        Fader.cancel(w)
         guard on else { done(); return }
         let f = feel
-        if let layer, f.from < 1 {
+        if moves, let layer, f.from < 1 {
             let a = CABasicAnimation(keyPath: "transform")
             a.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? CATransform3DIdentity)
             a.toValue = NSValue(caTransform3D: scale(1 - (1 - f.from) / 2, about: anchor, in: layer))
@@ -114,7 +117,7 @@ enum Motion {
         o.timingFunction = easeOut
         layer.removeAnimation(forKey: "fade")
         layer.add(o, forKey: "enter")
-        guard f.nav > 0 else { return }
+        guard moves, f.nav > 0 else { layer.removeAnimation(forKey: "slide"); return }
         let animation = CABasicAnimation(keyPath: "transform.translation.x")
         animation.fromValue = layer.animation(forKey: "slide") == nil ? f.nav * dir : layer.presentation()?.transform.m41 ?? 0
         animation.toValue = 0
@@ -135,7 +138,7 @@ final class Fader: NSObject {
     static func run(_ w: NSWindow, to: CGFloat, _ dur: Double, out: Bool, done: (() -> Void)? = nil) {
         let id = ObjectIdentifier(w)
         live[id]?.stop()
-        guard dur > 0, let v = w.contentView else { w.alphaValue = to; done?(); return }
+        guard dur > 0, w.alphaValue != to, let v = w.contentView else { w.alphaValue = to; done?(); return }
         let f = Fader()
         f.window = w; f.id = id; f.from = w.alphaValue; f.to = to; f.dur = dur; f.out = out; f.done = done
         f.start = CACurrentMediaTime()
@@ -151,6 +154,7 @@ final class Fader: NSObject {
         link?.invalidate()
         link = nil
         if let id, Fader.live[id] === self { Fader.live[id] = nil }
+        done = nil
     }
 
     @objc private func tick(_ l: CADisplayLink) {
@@ -159,8 +163,9 @@ final class Fader: NSObject {
         let e = out ? 1 - pow(1 - p, 3) : p * p
         w.alphaValue = from + (to - from) * CGFloat(e)
         guard p >= 1 else { return }
+        let completion = done
         stop()
-        done?()
+        completion?()
     }
 }
 
@@ -172,7 +177,6 @@ final class FrameTransition: NSObject {
     private var duration: CFTimeInterval = 0
     private(set) var target = NSRect.zero
     var onStep: (() -> Void)?
-    /// Runs once when the frame arrives; dropped by `stop()`.
     var onDone: (() -> Void)?
     var running: Bool { link != nil }
 
@@ -264,6 +268,8 @@ final class SelectionPill: NSView {
 
     func move(to r: NSRect?, animated: Bool) {
         guard let r else {
+            layer?.removeAnimation(forKey: "glide.p")
+            layer?.removeAnimation(forKey: "glide.s")
             alphaValue = 0
             return
         }
@@ -278,7 +284,7 @@ final class SelectionPill: NSView {
         frame = r
         if resized || wasHidden { updateLayer() }
         alphaValue = 1
-        if animated, !wasHidden, let l, let oldPos, let oldBounds, oldPos != l.position || oldBounds.size != l.bounds.size {
+        if animated, Motion.moves, !wasHidden, let l, let oldPos, let oldBounds, oldPos != l.position || oldBounds.size != l.bounds.size {
             let d = Motion.feel.glide
             l.add(Motion.spring("position", NSValue(point: oldPos), NSValue(point: l.position), d), forKey: "glide.p")
             if oldBounds.size != l.bounds.size {

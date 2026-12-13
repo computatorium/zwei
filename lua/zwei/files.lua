@@ -28,6 +28,14 @@ local KINDS <const> = {
     mk dockerfile makefile cmake gd v nim jl erl hrl proto tf hcl bzl star]],
   text = set "txt log csv tsv text rst org adoc srt vtt in out diff patch",
 }
+function M._extensions(kind)
+  if not KINDS[kind] then return end
+  local list = {}
+  for e in pairs(KINDS[kind]) do list[#list + 1] = e end
+  table.sort(list)
+  return table.concat(list, ",")
+end
+
 local BUNDLES <const> = set "app appex framework bundle plugin kext prefPane saver xcodeproj xcworkspace playground pages numbers key rtfd photoslibrary"
 
 local function ext(p)
@@ -63,6 +71,7 @@ function M.action(spec)
   spec.title = spec[1] or spec.title
   spec.types = spec.types or { "any" }
   spec.pkg = N.owner()
+  spec.run, spec.when, spec.items = task.bind(spec.run), task.bind(spec.when), task.bind(spec.items)
   registry[#registry + 1] = spec
   return spec
 end
@@ -192,24 +201,9 @@ end
 
 -- MARK: names
 
-local split, names <const> = zwei.path.split, zwei.fs.names
+local split <const> = zwei.path.split
 
-local function publish(source, target)
-  for name in names(target) do
-    local ok, err, occupied = N.fs_move_exclusive(source, name)
-    if ok then return name end
-    if not occupied then error(err, 0) end
-  end
-end
-
-local function staging(dir)
-  local r = N.proc_run_sync({ "/usr/bin/mktemp", "-d", ".zwei-archive.XXXXXXXX" }, { cwd = dir })
-  if not r.ok then error("Could not create an archive folder in " .. dir, 0) end
-  local name = r.stdout:gsub("\n$", "")
-  return setmetatable({ name = name, path = zwei.path.join(dir, name) }, {
-    __close = function(s) zwei.fs.rm(s.path) end,
-  })
-end
+local Stage <const> = require "zwei.builtin.files.stage"
 
 -- MARK: archives
 
@@ -262,7 +256,7 @@ function M.compress(paths, format)
   local stem = #paths == 1 and select(1, split(names[1])) or "Archive"
   local info = #paths == 1 and zwei.fs.stat(paths[1])
   if info and info.dir then stem = names[1] end
-  local stage <close> = staging(dir)
+  local stage <close> = Stage.new(dir)
   local archive = "archive." .. fmt.ext
   local out = stage.name .. "/" .. archive
   local total = count(paths)
@@ -296,7 +290,7 @@ function M.compress(paths, format)
   end
   local ok, err = M.run(argv, o)
   if not ok then error(err, 0) end
-  return publish(stage.path .. "/" .. archive, zwei.path.join(dir, stem .. "." .. fmt.ext))
+  return Stage.publish(stage.path .. "/" .. archive, zwei.path.join(dir, stem .. "." .. fmt.ext))
 end
 
 local SINGLE <const> = { gz = { "/usr/bin/gzip", "-dc" }, bz2 = { "/usr/bin/bzip2", "-dc" }, xz = { "xz", "-dc" },
@@ -365,19 +359,18 @@ function M.extract(p, o)
       assert(zwei.app.open("com.aone.keka", { files = { p } }), "Could not open Keka")
       return nil
     end
-    local stage <close> = staging(dir)
+    local stage <close> = Stage.new(dir)
     local ok, err = M.run(plan.argv(stage.path), { total = total, percent = plan.percent, title = "Extracting " .. zwei.path.base(p),
                                               detail = plan.tool })
     if ok then
-      zwei.fs.rm(stage.path .. "/__MACOSX")
       local kids, list_err = zwei.fs.list(stage.path, { hidden = true })
       if list_err then error(list_err, 0) end
-      local shown = {}
-      for _, k in ipairs(kids) do if k.name ~= ".DS_Store" then shown[#shown + 1] = k end end
-      if #shown == 1 then
-        return publish(shown[1].path, zwei.path.join(dir, shown[1].name)), plan.tool
+      if #kids == 1 then
+        return Stage.publish(kids[1].path, zwei.path.join(dir, kids[1].name)), plan.tool
       end
-      return publish(stage.path, zwei.path.join(dir, stem)), plan.tool
+      local result = Stage.publish(stage.path, zwei.path.join(dir, stem))
+      stage.path = nil
+      return result, plan.tool
     end
     if err == "Cancelled" then error("Cancelled", 0) end
     last = plan.tool .. ": " .. tostring(err)

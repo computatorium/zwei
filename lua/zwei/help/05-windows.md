@@ -1,6 +1,6 @@
 ---
 icon: macwindow
-summary: Snap windows to halves, thirds and corners, and move them between displays.
+summary: Snap windows, move them between displays, and save and restore named layouts.
 ---
 # Windows
 
@@ -43,6 +43,14 @@ zwei.opt.windows.hotkey.max = ""   -- no shortcut
 | --- | --- | --- |
 | `windows.gap` | 0 | Space in points left around a snapped window, from 0 to 40 |
 | `windows.layouts` | all | Which layouts appear as launcher commands. Shortcuts work either way |
+
+## Save and restore a layout
+
+Arrange the windows you want to keep, then run **Save Window Layout** and enter a name. **Window Layouts** lists your saved layouts. Press Return to restore one, or press → to review its windows. In the review, choose an open window for any ambiguous match, then select **Restore Layout**. Use the action menu to update, rename or delete a layout.
+
+Zwei stores the position and size of each window relative to the usable area of its display. Restore uses windows that are already open. It looks for the original window or a unique exact title in the same app. The **Saved Layouts** settings let you match by app when there is only one saved window and one open window for that app, or use the primary display when a saved display is unavailable.
+
+**Undo Window Move** reverses the most recent snap or restore. Zwei keeps up to ten moves during the current session. Set shortcuts for all three commands under **Layout Hotkeys**.
 
 ## Switch windows
 

@@ -3,7 +3,7 @@ local N <const> = _zwei_native
 local probes <const> = {}
 local cache = {}
 local apps, app_gen, rescan, shortcuts, shortcuts_at
-local UNCACHED <const> = { opt = true, shortcut = true }
+local UNCACHED <const> = { opt = true, shortcut = true, kit = true }
 
 local function clear_apps()
   apps = nil

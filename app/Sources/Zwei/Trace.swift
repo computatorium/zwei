@@ -25,7 +25,6 @@ enum Trace {
         return r
     }
     static var iter = 0.0
-    /// Timestamp of the input event being measured, and row draws since then.
     static var keyAt = 0.0, draws = 0, drawMs = 0.0
     static func key(_ t: Double) { if on, keyAt == 0 { keyAt = t; draws = 0; drawMs = 0 } }
     static func observe() {

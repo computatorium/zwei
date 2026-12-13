@@ -2,17 +2,14 @@
 //! an llms.txt summary of the API, and a search over the LuaLS annotations.
 use crate::paths::Paths;
 use std::collections::HashMap;
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::OnceLock;
 
 const MARK: &str = "<!-- zwei:generated ";
 
-/// The plugin-author guide for agents.
 pub fn guide() -> &'static str {
-    super::EDITORS
-        .iter()
-        .find(|(n, _)| *n == "claude/AGENTS.md")
-        .map(|(_, s)| *s)
-        .unwrap_or("")
+    super::lookup(super::EDITORS, "claude/AGENTS.md").unwrap_or_default()
 }
 
 fn fnv(s: &str) -> u64 {
@@ -42,33 +39,50 @@ pub fn pristine(text: &str) -> bool {
 /// Write `body` under a hash header. A missing file is created; a stamped
 /// file is replaced only while it is untouched. Returns whether it wrote.
 pub fn write_owned(path: &Path, body: &str) -> bool {
+    write_guide(path, body).unwrap_or(false)
+}
+
+fn write_guide(path: &Path, body: &str) -> io::Result<bool> {
     let new = stamp(body);
     match std::fs::read_to_string(path) {
         Ok(old) => {
-            old != new && pristine(&old) && crate::writer::atomic(path, new.as_bytes()).is_ok()
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            use std::io::Write;
-            if let Some(d) = path.parent() {
-                let _ = std::fs::create_dir_all(d);
+            if old == new || !pristine(&old) {
+                return Ok(false);
             }
-            std::fs::OpenOptions::new()
+            crate::writer::atomic(path, new.as_bytes())?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            match std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(path)
-                .and_then(|mut file| file.write_all(new.as_bytes()))
-                .is_ok()
+            {
+                Ok(mut f) => {
+                    f.write_all(new.as_bytes())?;
+                    Ok(true)
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(e),
+            }
         }
-        Err(_) => false,
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
-pub fn materialize(paths: &Paths) {
+pub fn materialize(paths: &Paths) -> io::Result<()> {
+    let mut result = Ok(());
     if !guide().is_empty() {
-        write_owned(&paths.config.join("AGENTS.md"), guide());
-        write_owned(&paths.config.join("CLAUDE.md"), "@AGENTS.md\n");
+        result = write_guide(&paths.config.join("AGENTS.md"), guide()).map(|_| ());
+        result = write_guide(&paths.config.join("CLAUDE.md"), "@AGENTS.md\n")
+            .map(|_| ())
+            .and(result);
     }
-    let _ = super::write_if_changed(&paths.types.join("llms.txt"), &llms());
+    super::write_if_changed(&paths.types.join("llms.txt"), llms_text()).and(result)
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +231,10 @@ fn function(
 
 /// Every documented function, class and alias in the given LuaLS files.
 pub fn entries(files: &[(String, String)]) -> Vec<Entry> {
+    parse(files.iter().map(|(n, s)| (n.as_str(), s.as_str())))
+}
+
+fn parse<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<Entry> {
     let mut out = Vec::new();
     for (file, src) in files {
         let mut locals = HashMap::new();
@@ -229,7 +247,7 @@ pub fn entries(files: &[(String, String)]) -> Vec<Entry> {
                 name,
                 sig,
                 doc: block.lines.iter().map(|s| s.to_string()).collect(),
-                file: file.clone(),
+                file: file.to_owned(),
                 line: block.start,
             })
         };
@@ -318,18 +336,27 @@ pub fn runtime_files() -> Vec<&'static str> {
 
 /// The embedded type files as (relative path, source).
 pub fn type_files() -> Vec<(String, String)> {
-    super::embedded::FILES
-        .iter()
-        .filter_map(|(n, s)| {
-            n.strip_prefix("types/")
-                .map(|r| (r.to_string(), s.to_string()))
-        })
+    super::type_sources()
+        .map(|(n, s)| (n.to_owned(), s.to_owned()))
         .collect()
+}
+
+pub fn type_entries() -> &'static [Entry] {
+    static ENTRIES: OnceLock<Vec<Entry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| parse(super::type_sources()))
 }
 
 /// A compact llms.txt-style summary of the Lua API.
 pub fn llms() -> String {
-    let files = type_files();
+    llms_text().to_owned()
+}
+
+fn llms_text() -> &'static str {
+    static LLMS: OnceLock<String> = OnceLock::new();
+    LLMS.get_or_init(render_llms)
+}
+
+fn render_llms() -> String {
     let mut out = String::from(
         "# Zwei Lua API\n\n\
          > Signatures generated from the LuaLS types. `T?` is optional. `async` functions yield:\n\
@@ -337,10 +364,10 @@ pub fn llms() -> String {
          > or wrap them in `zwei.go(function() ... end)`. The guide is AGENTS.md in the config dir;\n\
          > the full annotations sit next to this file.\n",
     );
-    let all = entries(&files);
-    for (file, _) in &files {
+    let mut entries = type_entries().iter().peekable();
+    for (file, _) in super::type_sources() {
         out.push_str(&format!("\n## {file}\n\n"));
-        for e in all.iter().filter(|e| &e.file == file) {
+        while let Some(e) = entries.next_if(|e| e.file == file) {
             out.push_str(&format!("- {}\n", e.sig));
         }
     }

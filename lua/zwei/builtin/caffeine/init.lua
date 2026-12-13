@@ -24,20 +24,88 @@ local function release()
   end
 end
 
--- `pmset disablesleep` outlives Zwei, so saved.lid remembers to undo it after a crash.
-local function lid_off(sync)
-  S.lid = false
-  local function off()
-    power.nosleep(false)
-    if power.nosleep() == false then saved.lid = nil end
+local lid_task, lid_guard
+
+local function cancel_enable()
+  if lid_guard then zwei.fs.rm(lid_guard) end
+  lid_guard = nil
+end
+
+local function lid_off()
+  if saved.lid then
+    local ok, err = power.nosleep(false)
+    if not ok then return nil, err end
+    saved.lid = nil
   end
-  if sync then off() else zwei.go(off) end
+  S.lid, S.lid_until = false, nil
+  return true
+end
+
+local function lid_allowed(o)
+  local b = zwei.sys.battery()
+  return not b or b.plugged or (o.lid.on_battery and not o.stop.on_battery
+    and (o.stop.battery == 0 or b.percent > o.stop.battery))
+end
+
+local function set_lid(on)
+  S.wants_lid = on
+  if not on then cancel_enable() end
+  if lid_task and not lid_task:done() then return end
+  if on == (S.lid == true) and (on or not saved.lid) then return end
+  lid_task = zwei.go(function()
+    while true do
+      if S.wants_lid then
+        if S.lid then break end
+        local cur, err = power.nosleep()
+        if cur == false then
+          local guard = zwei.fs.tmp()
+          local ready
+          ready, err = zwei.fs.write(guard, "caffeine")
+          if ready then
+            lid_guard = guard
+            saved.lid = true
+            zwei.store.flush()
+            cur, err = power.nosleep(true, nil, guard)
+            local cancelled = lid_guard ~= guard
+            cancel_enable()
+            if cancelled then cur, err = false, nil end
+          end
+        end
+        if not cur then
+          if err then
+            S.wants_lid = false
+            zwei.toast("Lid mode unavailable: " .. tostring(err))
+          end
+        else
+          S.lid = true
+          S.lid_until = os.time() + opt().lid.max
+          if not lid_allowed(opt()) then S.wants_lid = false end
+        end
+      else
+        local ok, err = lid_off()
+        if not ok then
+          zwei.toast("Could not restore lid sleep: " .. tostring(err), { kind = "error" })
+          break
+        end
+        if not S.wants_lid then break end
+      end
+    end
+    refresh()
+  end)
+end
+
+local function shutdown()
+  S.wants_lid = false
+  cancel_enable()
+  if lid_task and not lid_task:done() then lid_task:cancel() end
+  local ok, err = lid_off()
+  if not ok then zwei.log.warn("caffeine", err) end
 end
 
 local function stop(reason)
   if not active() then return end
   release()
-  if S.lid then lid_off() end
+  set_lid(false)
   S.ends, saved.ends = nil, nil
   if reason == "done" and opt().notify.done then zwei.notify { title = "Caffeine", body = "Your Mac can sleep again" } end
   if reason and reason ~= "done" and reason ~= "user" then zwei.toast("Caffeine off: " .. reason) end
@@ -52,15 +120,22 @@ local function watch()
   if b and not b.plugged then
     if o.stop.on_battery then return stop("unplugged") end
     if o.stop.battery > 0 and b.percent <= o.stop.battery then return stop("battery low") end
-    if S.lid and not o.lid.on_battery then lid_off() end
   end
-  if S.lid and S.lid_until and os.time() > S.lid_until then lid_off() end
+  if S.wants_lid and (not lid_allowed(o) or S.lid_until and os.time() >= S.lid_until) then set_lid(false) end
   refresh()
 end
 
 local function start(secs)
   release()
   local o = opt()
+  local b = zwei.sys.battery()
+  if b and not b.plugged and (o.stop.on_battery or o.stop.battery > 0 and b.percent <= o.stop.battery) then
+    set_lid(false)
+    S.ends, saved.ends = nil, nil
+    zwei.toast(o.stop.on_battery and "Plug in to use Caffeine" or "Battery is too low for Caffeine")
+    refresh()
+    return
+  end
   local holds = {}
   local function hold(kind)
     local h, err = power.hold(kind, "Zwei Caffeine")
@@ -80,20 +155,7 @@ local function start(secs)
   saved.ends = S.ends or 0
   if S.ends then S.timer = zwei.timer.at(S.ends, function() stop("done") end) end
   S.watch = zwei.timer.every(60, watch)
-  if S.lid and not o.lid.awake then lid_off() end
-  if o.lid.awake and not S.lid and zwei.has { "hw:lid" } then
-    zwei.go(function()
-      saved.lid = true
-      local ok, err = power.nosleep(true)
-      if ok then
-        S.lid = true
-        S.lid_until = os.time() + o.lid.max
-        refresh()
-      else
-        zwei.toast("Lid mode unavailable: " .. tostring(err))
-      end
-    end)
-  end
+  set_lid(o.lid.awake and lid_allowed(o) and zwei.has { "hw:lid" } == true)
   zwei.emit("caffeine.start", S.ends)
   refresh()
 end
@@ -163,7 +225,6 @@ local function menu()
   return out
 end
 
--- icon: a cup with steam that rises while awake
 
 local FRAMES <const> = 24
 
@@ -251,7 +312,7 @@ return {
   },
   setup = function()
     local o = opt()
-    if saved.lid then lid_off(true) end
+    if saved.lid then shutdown() end
     if o.restore and saved.ends == 0 then
       start(0)
     elseif o.restore and saved.ends and saved.ends > os.time() then
@@ -259,11 +320,11 @@ return {
     elseif o.start_on_launch then
       start()
     end
-    -- Teardown runs on reload only; on quit, never leave the Mac unable to sleep with the lid closed.
-    zwei.on("zwei.quit", function() if S.lid then lid_off(true) end end)
+    zwei.on("zwei.quit", shutdown)
+    zwei.on("sys.wake", function() if active() then watch() end end)
   end,
   teardown = function()
     release()
-    if S.lid then lid_off(true) end
+    shutdown()
   end,
 }

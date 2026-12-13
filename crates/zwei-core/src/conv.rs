@@ -68,10 +68,12 @@ fn table(t: &Table, w: &mut Walk) -> JV {
             LV::Number(n) => n.to_string(),
             _ => continue,
         };
-        if matches!(
-            v,
-            LV::Function(_) | LV::UserData(_) | LV::Thread(_) | LV::LightUserData(_)
-        ) {
+        if !v.is_null()
+            && matches!(
+                v,
+                LV::Function(_) | LV::UserData(_) | LV::Thread(_) | LV::LightUserData(_)
+            )
+        {
             continue;
         }
         map.insert(key, walk(&v, w));
@@ -80,7 +82,12 @@ fn table(t: &Table, w: &mut Walk) -> JV {
 }
 
 pub fn from_json(lua: &Lua, v: &JV) -> Result<LV> {
+    decode(lua, v, None)
+}
+
+pub fn decode(lua: &Lua, v: &JV, array: Option<&Table>) -> Result<LV> {
     Ok(match v {
+        JV::Null if array.is_some() => LV::NULL,
         JV::Null => LV::Nil,
         JV::Bool(b) => LV::Boolean(*b),
         JV::Number(n) => match n.as_i64() {
@@ -90,15 +97,18 @@ pub fn from_json(lua: &Lua, v: &JV) -> Result<LV> {
         JV::String(s) => LV::String(lua.create_string(s)?),
         JV::Array(a) => {
             let t = lua.create_table_with_capacity(a.len(), 0)?;
+            if let Some(mt) = array {
+                t.set_metatable(Some(mt.clone()))?;
+            }
             for (i, item) in a.iter().enumerate() {
-                t.raw_seti(i + 1, from_json(lua, item)?)?;
+                t.raw_seti(i + 1, decode(lua, item, array)?)?;
             }
             LV::Table(t)
         }
         JV::Object(o) => {
             let t = lua.create_table_with_capacity(0, o.len())?;
             for (k, item) in o {
-                t.raw_set(k.as_str(), from_json(lua, item)?)?;
+                t.raw_set(k.as_str(), decode(lua, item, array)?)?;
             }
             LV::Table(t)
         }

@@ -54,7 +54,6 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
         nc.addObserver(self, selector: #selector(windowResized), name: NSWindow.didResizeNotification, object: owner)
     }
 
-    /// Docked width range: the cap follows the window, so the canvas keeps its share.
     private static let minWidth: CGFloat = 200
     private var maxWidth: CGFloat { max(Self.minWidth, min(420, ((owner?.frame.width ?? 0) * 0.4).rounded())) }
     private var widthKey: String { name + ".width" }

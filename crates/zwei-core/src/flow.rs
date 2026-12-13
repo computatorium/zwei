@@ -3,6 +3,7 @@
 //! not nodes or wires are kept verbatim as code.
 use crate::options::{lua_key as key, lua_string, lua_value};
 use serde_json::{json, Map, Value as JV};
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Tk {
@@ -319,7 +320,6 @@ pub(crate) fn scalar(src: &str, toks: &[&Tok], hex: bool) -> Option<JV> {
     }
 }
 
-/// A literal value, or `None` if the expression is code.
 fn literal(src: &str, toks: &[Tok]) -> Option<JV> {
     let toks: Vec<&Tok> = toks.iter().filter(|t| t.kind != Tk::Comment).collect();
     match toks.as_slice() {
@@ -640,6 +640,7 @@ fn layout_comment<'a>(src: &str, toks: &'a [Tok]) -> Option<&'a Tok> {
 type Span = std::ops::Range<usize>;
 type Edge = (String, String, String);
 
+#[derive(PartialEq, Eq)]
 enum Part {
     Require,
     Ctor,
@@ -730,11 +731,16 @@ fn scan(src: &str) -> Doc {
         };
         let upto = |i: usize| at(i).map_or(body, |k| &body[..=k]);
         let last = sig.len().saturating_sub(1);
-        if w(0) == "local"
-            && w(2) == "="
-            && w(3) == "require"
-            && words.iter().any(|t| t.contains("zwei.flow"))
-        {
+        let require = match words.as_slice() {
+            ["local", name, "=", "require", path]
+            | ["local", name, "=", "require", "(", path, ")"]
+                if ident(name) =>
+            {
+                decode_string(path).as_deref() == Some("zwei.flow")
+            }
+            _ => false,
+        };
+        if require {
             module_var = w(1).to_string();
             stmt(Part::Require);
             continue;
@@ -751,7 +757,7 @@ fn scan(src: &str) -> Doc {
                     computed_meta |= f.key.is_none() || f.value.is_none();
                     if let (Some(k), Some(v), Some(sp)) = (f.key, f.value, f.span) {
                         d.meta.push((k.clone(), sp));
-                        m.insert(k, v);
+                        computed_meta |= m.insert(k, v).is_some();
                     }
                 }
                 d.meta_table = Some(span);
@@ -814,9 +820,11 @@ fn scan(src: &str) -> Doc {
             for part in inner.split(|t| text(src, t) == ",") {
                 let p: Vec<&str> = part.iter().map(|t| text(src, t)).collect();
                 match p.as_slice() {
-                    [id] => chain.push((id.to_string(), "out".into())),
-                    [id, ".", port] => chain.push((id.to_string(), port.to_string())),
-                    [id, "[", port, "]"] if part[2].kind == Tk::Str => {
+                    [id] if ident(id) => chain.push((id.to_string(), "out".into())),
+                    [id, ".", port] if ident(id) && ident(port) => {
+                        chain.push((id.to_string(), port.to_string()));
+                    }
+                    [id, "[", port, "]"] if ident(id) && part[2].kind == Tk::Str => {
                         if let Some(port) = decode_string(port) {
                             chain.push((id.to_string(), port))
                         } else {
@@ -1138,28 +1146,12 @@ fn edges(g: &JV) -> Vec<Edge> {
 
 /// `f:wire(…)` lines, folding single-path runs into one chain.
 fn chains(var: &str, edges: &[Edge]) -> Vec<String> {
-    let mut used = vec![false; edges.len()];
-    let fanout = |n: &str, p: &str| edges.iter().filter(|e| e.0 == n && e.1 == p).count();
-    let fanin = |n: &str| edges.iter().filter(|e| e.2 == n).count();
     let mut lines = Vec::new();
-    for i in 0..edges.len() {
-        if used[i] {
-            continue;
-        }
-        used[i] = true;
-        let mut chain = vec![port(&edges[i].0, &edges[i].1), edges[i].2.to_string()];
-        let mut tail = edges[i].2.as_str();
-        loop {
-            let next =
-                (0..edges.len()).find(|&j| !used[j] && edges[j].0 == tail && edges[j].1 == "out");
-            match next {
-                Some(j) if fanout(tail, "out") == 1 && fanin(&edges[j].2) == 1 => {
-                    used[j] = true;
-                    chain.push(edges[j].2.to_string());
-                    tail = &edges[j].2;
-                }
-                _ => break,
-            }
+    let mut edges = edges.iter().peekable();
+    while let Some((from, output, to)) = edges.next() {
+        let mut chain = vec![port(from, output), to.clone()];
+        while let Some(next) = edges.next_if(|e| e.1 == "out" && chain.last() == Some(&e.0)) {
+            chain.push(next.2.clone());
         }
         lines.push(format!("{var}:wire({})", chain.join(", ")));
     }
@@ -1299,7 +1291,70 @@ pub fn formatted(g: &JV) -> Result<String, String> {
 
 /// `formatted` for a file's source, refusing when the rewrite would lose one of its comments.
 pub fn format(src: &str) -> Result<String, String> {
-    let out = formatted(&parse(src))?;
+    let original = scan(src);
+    let graph = &original.graph;
+    if graph["computedMeta"] == true {
+        return Err(COMPUTED.into());
+    }
+    let equivalent = |source: &str| {
+        let parsed = scan(source);
+        let same_nodes = |a: &JV, b: &JV| {
+            let (a, b) = (a.as_array().unwrap(), b.as_array().unwrap());
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| ["id", "kind", "args"].iter().all(|k| a[*k] == b[*k]))
+        };
+        original
+            .stmts
+            .iter()
+            .map(|s| &s.part)
+            .eq(parsed.stmts.iter().map(|s| &s.part))
+            && ["var", "module", "meta", "code"]
+                .iter()
+                .all(|k| graph[*k] == parsed.graph[*k])
+            && same_nodes(&graph["nodes"], &parsed.graph["nodes"])
+    };
+    let table_call = |k: usize| !src[original.nodes[k].table.clone()].starts_with(['"', '\'', '[']);
+    let out = match formatted(graph) {
+        Ok(out)
+            if !src.starts_with(['\u{feff}', '#'])
+                && (0..original.nodes.len()).all(table_call)
+                && equivalent(&out) =>
+        {
+            out
+        }
+        _ => {
+            let var = graph["var"].as_str().unwrap_or("f");
+            let mut edits = Vec::new();
+            for stmt in &original.stmts {
+                if let Part::Node(k) = stmt.part {
+                    if table_call(k) {
+                        let line = node_line(var, &graph["nodes"][k])?;
+                        edits.push((stmt.lead..stmt.end, line));
+                    }
+                }
+            }
+            if let Some(span) = &original.layout {
+                edits.push((span.clone(), render_layout(graph)));
+            }
+            let out = patch(src, 0, edits);
+            if !equivalent(&out) {
+                return Err("Formatting would change the workflow's Lua. Edit it in Lua.".into());
+            }
+            out
+        }
+    };
+    let code = out.strip_prefix('\u{feff}').unwrap_or(&out);
+    let code = if code.starts_with("#!") {
+        code.find('\n').map_or("", |i| &code[i..])
+    } else {
+        code
+    };
+    mlua::Lua::new()
+        .load(code)
+        .into_function()
+        .map_err(|e| e.to_string())?;
     let lost = lex(src)
         .into_iter()
         .filter(|t| t.kind == Tk::Comment)
@@ -1451,10 +1506,7 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
     let d = scan(src);
     let old = &d.graph;
     let has = |f: fn(&Part) -> bool| d.stmts.iter().any(|s| f(&s.part));
-    if !has(|p| matches!(p, Part::Require))
-        || !has(|p| matches!(p, Part::Ctor))
-        || !has(|p| matches!(p, Part::Return))
-    {
+    if !has(|p| matches!(p, Part::Ctor)) || !has(|p| matches!(p, Part::Return)) {
         return None;
     }
     let var = old["var"].as_str().unwrap_or("f");
@@ -1514,16 +1566,102 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
             .unwrap_or(id)
             .to_string()
     };
-    let mut want: Vec<Option<Edge>> = edges(g).into_iter().map(Some).collect();
-    let take = |want: &mut Vec<Option<Edge>>, e: &Edge| -> bool {
-        match want.iter().position(|w| w.as_ref() == Some(e)) {
-            Some(i) => {
-                want[i] = None;
-                true
+    let mut old_wires = HashMap::<Edge, VecDeque<usize>>::new();
+    let mut old_sites = Vec::new();
+    let mut declared = HashMap::new();
+    let (mut node_anchor, mut wire_anchor, mut first_tail) = (None, None, None);
+    for (i, st) in d.stmts.iter().enumerate() {
+        match &st.part {
+            Part::Node(k) => {
+                if let Some(j) = to_new[*k] {
+                    declared.insert(nn[j]["id"].as_str().unwrap_or(""), i * 2 + 1);
+                    node_anchor = Some(i);
+                }
             }
-            None => false,
+            Part::Wire(edges) => {
+                first_tail.get_or_insert(i);
+                wire_anchor.get_or_insert(i * 2);
+                for (from, port, to) in edges {
+                    old_sites.push(i * 2);
+                    old_wires
+                        .entry((renamed(from), port.clone(), renamed(to)))
+                        .or_default()
+                        .push_back(i * 2);
+                }
+            }
+            Part::Return => {
+                first_tail.get_or_insert(i);
+            }
+            _ => {}
         }
-    };
+    }
+    let anchor = node_anchor.unwrap_or_else(|| {
+        (0..first_tail.unwrap_or(d.stmts.len()))
+            .rev()
+            .find(|&i| match d.stmts[i].part {
+                Part::Node(k) => to_new[k].is_some(),
+                Part::Code(k) => g["code"]
+                    .as_array()
+                    .is_some_and(|codes| codes.iter().any(|c| c["code"] == old["code"][k]["code"])),
+                _ => true,
+            })
+            .unwrap_or(0)
+    });
+    for (j, n) in nn.iter().enumerate() {
+        if !taken[j] {
+            declared.insert(n["id"].as_str().unwrap_or(""), anchor * 2 + 1);
+        }
+    }
+
+    let mut want: Vec<_> = edges(g)
+        .into_iter()
+        .map(|edge| {
+            let was = old_wires.get_mut(&edge).and_then(VecDeque::pop_front);
+            (edge, was, was)
+        })
+        .collect();
+    let mut next = None;
+    for (_, was, near) in want.iter_mut().rev() {
+        next = was.or(next);
+        *near = next;
+    }
+    let mut wires = vec![Vec::new(); d.stmts.len() * 2];
+    let mut last = 0;
+    for (ordinal, (edge, was, near)) in want.into_iter().enumerate() {
+        let floor = if was.is_some() {
+            0
+        } else {
+            declared
+                .get(edge.0.as_str())
+                .copied()
+                .unwrap_or(0)
+                .max(declared.get(edge.2.as_str()).copied().unwrap_or(0))
+        };
+        let old_slot = old_sites
+            .get(ordinal)
+            .copied()
+            .filter(|&slot| near.is_none_or(|n| slot <= n));
+        let site = was
+            .or(old_slot)
+            .or(near)
+            .or(wire_anchor)
+            .unwrap_or(anchor * 2 + 1)
+            .max(last)
+            .max(floor);
+        if let Some(was) = was.filter(|&was| was < site) {
+            if d.stmts[was / 2 + 1..=site / 2]
+                .iter()
+                .any(|st| matches!(st.part, Part::Code(_)))
+            {
+                return Some(Err(
+                    "Changing these connections would move a wire across Lua code. Edit it in Lua."
+                        .into(),
+                ));
+            }
+        }
+        wires[site].push(edge);
+        last = site;
+    }
     let mut codes: Vec<Option<&str>> = g["code"]
         .as_array()
         .unwrap_or(&empty)
@@ -1532,7 +1670,6 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
         .collect();
     let old_codes = old["code"].as_array().unwrap_or(&empty);
     let mut acts: Vec<Option<String>> = Vec::new();
-    let (mut node_anchor, mut wire_anchor, mut first_tail) = (None, None, None);
     for (i, st) in d.stmts.iter().enumerate() {
         let verbatim = || Some(src[st.lead..st.end].to_string());
         let act = match &st.part {
@@ -1566,36 +1703,18 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
             }
             Part::Node(k) => match to_new[*k] {
                 None => None,
-                Some(j) => {
-                    node_anchor = Some(i);
-                    match node_edit(src, st, &d.nodes[*k], &on[*k], &nn[j], var) {
-                        Ok(s) => Some(s),
-                        Err(e) => return Some(Err(e)),
-                    }
-                }
+                Some(j) => match node_edit(src, st, &d.nodes[*k], &on[*k], &nn[j], var) {
+                    Ok(s) => Some(s),
+                    Err(e) => return Some(Err(e)),
+                },
             },
             Part::Wire(old_es) => {
-                first_tail.get_or_insert(i);
-                let es: Vec<Edge> = old_es
-                    .iter()
-                    .map(|(a, p, b)| (renamed(a), p.clone(), renamed(b)))
-                    .collect();
-                let mut probe = want.clone();
-                if es.iter().all(|e| take(&mut probe, e)) {
-                    want = probe;
-                    wire_anchor = Some(i);
-                    if es == *old_es {
-                        verbatim()
-                    } else {
-                        Some(src[st.lead..st.start].to_string() + &chains(var, &es).join("\n"))
-                    }
+                let es = &wires[i * 2];
+                if es == old_es {
+                    verbatim()
                 } else {
-                    let keep: Vec<Edge> =
-                        es.iter().filter(|e| take(&mut want, e)).cloned().collect();
-                    (!keep.is_empty()).then(|| {
-                        wire_anchor = Some(i);
-                        src[st.lead..st.start].to_string() + &chains(var, &keep).join("\n")
-                    })
+                    (!es.is_empty())
+                        .then(|| src[st.lead..st.start].to_string() + &chains(var, es).join("\n"))
                 }
             }
             Part::Code(k) => {
@@ -1612,19 +1731,9 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
                 }
             }
         };
-        if matches!(st.part, Part::Return) {
-            first_tail.get_or_insert(i);
-        }
         acts.push(act);
     }
     let mut after = vec![String::new(); d.stmts.len()];
-    let anchor = node_anchor.unwrap_or_else(|| {
-        (0..first_tail.unwrap_or(d.stmts.len()))
-            .rev()
-            .find(|&i| acts[i].is_some())
-            .unwrap_or(0)
-    });
-    let sep = |a: Option<usize>| if a.is_some() { "\n" } else { "\n\n" };
     for c in codes.into_iter().flatten() {
         match rename_refs(c.trim_end(), &renames) {
             Ok(c) => after[anchor].push_str(&format!("\n\n{c}")),
@@ -1641,14 +1750,14 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
         }
     }
     if !fresh.is_empty() {
-        after[anchor].push_str(sep(node_anchor));
+        after[anchor].push_str(if node_anchor.is_some() { "\n" } else { "\n\n" });
         after[anchor].push_str(&fresh.join("\n"));
     }
-    let rest: Vec<Edge> = want.into_iter().flatten().collect();
-    if !rest.is_empty() {
-        let at = wire_anchor.unwrap_or(anchor);
-        after[at].push_str(sep(wire_anchor));
-        after[at].push_str(&chains(var, &rest).join("\n"));
+    for (i, es) in wires.iter().skip(1).step_by(2).enumerate() {
+        if !es.is_empty() {
+            after[i].push_str(if wire_anchor.is_some() { "\n" } else { "\n\n" });
+            after[i].push_str(&chains(var, es).join("\n"));
+        }
     }
     let gap = |i: usize| -> &str {
         let from = if i == 0 { 0 } else { d.stmts[i - 1].end };
@@ -1700,8 +1809,10 @@ pub fn render_edit(g: &JV, original: Option<&str>) -> Result<String, String> {
     if !g.is_object() {
         return Err("Supply a workflow graph.".into());
     }
-    if let Some(r) = original.and_then(|src| merge(g, src)) {
-        return r;
+    if let Some(src) = original.filter(|src| !src.trim().is_empty()) {
+        return merge(g, src).unwrap_or_else(|| {
+            Err("This workflow's Lua structure cannot be safely edited as a graph.".into())
+        });
     }
     let mut out = render_body(g)?;
     let layout = render_layout(g);
@@ -1711,4 +1822,87 @@ pub fn render_edit(g: &JV, original: Option<&str>) -> Result<String, String> {
         out.push('\n');
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PREFIX: &str = "local flow = require 'zwei.flow'\nlocal f = flow.new {}\n";
+
+    #[test]
+    fn formatter_keeps_executable_statements_in_order() {
+        let src = format!(
+            "{PREFIX}\
+            local a = f:lua {{}}\n\
+            local b = f:lua {{}}\n\
+            f:wire(a, b)\n\
+            if #rawget(a, 'edges') == 0 then f:wire(a, b) end\n\
+            local c = f:lua {{value=5}}\n\
+            return f\n"
+        );
+        let out = format(&src).unwrap();
+        assert!(out.contains("f:wire(a, b)\nif #rawget"));
+        assert!(out.contains("local c = f:lua { value = 5 }"));
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn formatter_preserves_connection_order_when_combining_wires() {
+        let src = format!(
+            "{PREFIX}\
+            local a = f:lua {{}}\n\
+            local b = f:lua {{}}\n\
+            local c = f:lua {{}}\n\
+            local d = f:lua {{}}\n\
+            f:wire(a, b)\n\
+            f:wire(a, c)\n\
+            f:wire(b, d)\n\
+            return f\n"
+        );
+        assert_eq!(parse(&format(&src).unwrap())["wires"], parse(&src)["wires"]);
+    }
+
+    #[test]
+    fn new_wire_waits_for_later_declarations() {
+        let src = format!(
+            "{PREFIX}\
+            local a = f:lua {{}}\n\
+            local b = f:lua {{}}\n\
+            f:wire(a, b)\n\
+            local c = f:lua {{}}\n\
+            return f\n"
+        );
+        let mut graph = parse(&src);
+        graph["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "d", "kind": "lua"}));
+        graph["wires"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"from": "c", "port": "out", "to": "d"}));
+        let out = render_edit(&graph, Some(&src)).unwrap();
+        assert!(out.contains("f:wire(a, b)\nlocal c"));
+        assert!(out.contains("local d = f:lua {}\nf:wire(c, d)\nreturn f"));
+        assert_eq!(parse(&out)["wires"], graph["wires"]);
+    }
+
+    #[test]
+    fn editing_one_wire_keeps_fanout_order() {
+        let src = format!(
+            "{PREFIX}\
+            local a = f:lua {{}}\n\
+            local b = f:lua {{}}\n\
+            local c = f:lua {{}}\n\
+            local d = f:lua {{}}\n\
+            f:wire(a, b)\n\
+            f:wire(a, c)\n\
+            return f\n"
+        );
+        let mut graph = parse(&src);
+        graph["wires"][0]["to"] = json!("d");
+        let out = render_edit(&graph, Some(&src)).unwrap();
+        assert_eq!(parse(&out)["wires"], graph["wires"]);
+    }
 }

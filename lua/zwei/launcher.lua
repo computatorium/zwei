@@ -1,23 +1,21 @@
 local N <const> = _zwei_native
 local task <const> = zwei._task
 
-local visible, presentation = false, 0
+local presentation = 0
 
 zwei.on("zwei.show", function()
-  visible = true
   zwei.has.reset("perm")
   zwei.has.reset("cli")
 end)
 zwei.on("zwei.hide", function()
-  visible = false
   presentation = presentation + 1
 end)
 
-function zwei.visible() return visible end
+function zwei.visible() return not zwei.headless and N.host("ui.visible", {}) == true end
 function zwei.show(query) N.host("ui.show", { query = query, keep = N.view_depth() > 0 }) end
 ---Inside a task, waits (up to 0.3 s) until the previous app is frontmost again.
 function zwei.hide()
-  local was = visible
+  local was = zwei.visible()
   N.host("ui.hide", {})
   if not was or zwei.headless or not task.current() then return end
   local me = zwei.app.self()
@@ -99,7 +97,8 @@ function zwei.pop(n)
 end
 
 local function prompt(push, done)
-  local opened = not visible and presentation
+  if zwei.headless then error("Open Zwei to answer this prompt", 0) end
+  local opened = not zwei.visible() and presentation
   local id
   local function dismiss()
     if N.view_remove(id) and opened == presentation and N.view_depth() == 0 then N.host("ui.hide", {}) end
@@ -187,7 +186,7 @@ function zwei.form(fields, opts, cb)
         local out = {}
         for _, f in ipairs(specs) do
           local k = f.key or f[1]
-          out[k] = f.type == "number" and tonumber(values[k]) or values[k]
+          if f.type == "number" then out[k] = tonumber(values[k]) else out[k] = values[k] end
         end
         return out
       end, done)
@@ -228,7 +227,7 @@ function zwei.pick(items, opts, cb)
 end
 
 local function secret_prompt(label, opts, done)
-  if zwei.headless then done(nil); return end
+  if zwei.headless then error("Open Zwei to enter a secret", 0) end
   local request
   local function cancel()
     if request then

@@ -86,7 +86,7 @@ Scroll or Option-drag to pan; pinch or ⌘-scroll to zoom. Drag any selected blo
 
 ## Run and debug
 
-**Run** saves the workflow and fires its triggers. While the editor is open, each block lights up as it runs: yellow while running, then the accent color when done, with a pulse along its wires. A block that fails turns red and its error appears in a banner. Hover a block to see the last value it produced.
+**Run** saves the workflow and runs its **Run Manually** blocks, or all triggers if there are no manual starts. While the editor is open, each block lights up as it runs: yellow while running, then the accent color when done, with a pulse along its wires. A block that fails turns red and its error appears in a banner. Hover a block to see the last value it produced.
 
 From Terminal:
 
@@ -94,6 +94,10 @@ From Terminal:
 zwei flow run ~/.config/zwei/flows/clean-downloads.lua --input "hello"
 zwei flow check ~/.config/zwei/flows/*.lua
 ```
+
+The CLI runs the file as saved on disk. It waits for that run and reports its result or error. Running a file outside your workflows folder does not register its hotkeys or timers. Open Zwei first for workflows that need dialogs or the current selection.
+
+After **Secret**, a secret **Ask** prompt or an app action marked secret, Zwei hides values in traces and withholds the final result from the CLI and MCP. **Copy** and **Paste** mark private clipboard contents as concealed and use the password clearing interval. Explicit output blocks such as **Log** and **Toast** still show what you send them.
 
 ## Triggers
 
@@ -132,7 +136,7 @@ Every block has an output called `out`. Some have more:
 - Try runs its body from `out` and continues on `err` if it fails.
 - Switch and If / Else If have one output per case, plus `no`.
 
-An output wired to several blocks runs them at the same time.
+An output wired to several blocks runs them at the same time. Blocks such as **Open App** and **Wait** continue even when a trigger sends no value. Cancelling an input prompt ends that path unless the block has a cancel output.
 
 ### Text and values
 
@@ -154,7 +158,7 @@ Test fields, such as an If block's, are Lua expressions. `input` is the value, `
 
 ## The file
 
-Workflows are Lua files in `~/.config/zwei/flows/`. The editor and the file always match: edit either one and the other updates.
+Workflows are Lua files in `~/.config/zwei/flows/`. After editing files outside Zwei, run **Reload Config** to refresh their triggers.
 
 ```lua
 local flow = require "zwei.flow"
@@ -180,7 +184,7 @@ return f
 
 `zwei flow fmt <file>` rewrites a file in the canonical form the editor writes; `zwei flow check <file>` executes the file's top-level Lua to check its blocks and connections. Check only files you trust. It exits with an error if it finds a problem.
 
-For custom blocks, see [Lua Guide](lua.md#workflows-in-lua).
+For custom blocks, see [Lua Guide](lua.md#status-items-previews-and-workflows).
 
 ## Workflows in the menu bar
 

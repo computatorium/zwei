@@ -4,7 +4,6 @@ local function history() return zwei.store("clipboard", { items = {}, pinned = {
 
 local function short(text) return str.oneline(text, 42) end
 
--- The files of a history entry, or nil when it holds text.
 local function files_of(e)
   if e.kind ~= "file" then return nil end
   if e.files and #e.files > 0 then return e.files end

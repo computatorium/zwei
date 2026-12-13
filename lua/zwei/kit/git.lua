@@ -10,6 +10,13 @@ local function git(dir, args, timeout)
   return u.sh(args, { cwd = dir, timeout = timeout or 30, env = ENV })
 end
 
+local function raw(dir, args)
+  table.insert(args, 1, "git")
+  local r = zwei.proc.run(args, { cwd = dir, timeout = 30, env = ENV })
+  if not r.ok then error(zwei.str.trim(r.stderr), 0) end
+  return r.stdout
+end
+
 -- stdout and stderr, for messages (push and fetch report on stderr)
 local function say(dir, args, timeout)
   table.insert(args, 1, "git")
@@ -25,14 +32,21 @@ local function web(url)
 end
 
 local function status(dir)
-  local out = git(dir, { "status", "--porcelain=v1", "--branch" })
-  local head = out:match("^## ([^\n]*)") or ""
+  local out = raw(dir, { "status", "--porcelain=v1", "-z", "--branch" })
+  local head, from = out:match("^## ([^%z]*)%z()")
+  head, from = head or "", from or 1
   local name = head:gsub(" %[[^%]]*%]$", ""):gsub("^No commits yet on ", "")
   name = name:match("^(.-)%.%.%.") or (name:find("^HEAD %(") and "HEAD") or name
   local res = { branch = name, ahead = tonumber(head:match("ahead (%d+)")) or 0,
                 behind = tonumber(head:match("behind (%d+)")) or 0, changes = {} }
-  for code, path in out:gmatch("\n(..) ([^\n]+)") do
-    res.changes[#res.changes + 1] = { status = code, path = path }
+  while from <= #out do
+    local code, path, next_record = out:match("^(..) ([^%z]+)%z()", from)
+    if not next_record then break end
+    local old
+    from = next_record
+    if code:find("[RC]") then old, from = out:match("^([^%z]+)%z()", from) end
+    res.changes[#res.changes + 1] = { status = code, path = path, old = old }
+    if not from then break end
   end
   res.clean = #res.changes == 0
   return res
@@ -47,13 +61,17 @@ return {
     { "branch", "Current Branch", params = { DIR }, returns = "branch name",
       run = function(p) return git(p.dir, { "rev-parse", "--abbrev-ref", "HEAD" }) end },
     { "root", "Repository Root", params = { { "path", "file" } }, returns = "top-level path",
-      run = function(p) return git(p.path, { "rev-parse", "--show-toplevel" }) end },
+      run = function(p)
+        local st = zwei.fs.stat(p.path)
+        if not st then error("Path does not exist: " .. p.path, 0) end
+        return git(st.dir and p.path or zwei.path.dir(p.path), { "rev-parse", "--show-toplevel" })
+      end },
     { "remote", "Remote URL", params = { DIR }, returns = "web URL of origin",
       run = function(p) return web(git(p.dir, { "remote", "get-url", "origin" })) end },
     { "fetch", "Fetch", params = { DIR }, returns = "git output", run = function(p) return say(p.dir, { "fetch", "--all", "--prune" }, 120) end },
     { "pull", "Pull", params = { DIR }, returns = "git output", run = function(p) return say(p.dir, { "pull", "--ff-only" }, 120) end },
     { "push", "Push", params = { DIR }, returns = "git output", run = function(p) return say(p.dir, { "push" }, 120) end },
-    { "commit", "Commit", params = { DIR, { "message", "string" }, { "all", "bool", "Stage All", default = true } },
+    { "commit", "Commit", params = { DIR, { "message", "string" }, { "all", "bool", "Stage All", default = false } },
       returns = "git output",
       run = function(p)
         if p.all then git(p.dir, { "add", "-A" }) end
@@ -93,21 +111,25 @@ return {
                  icon = "symbol:smallcircle.filled.circle", text = c.hash, run = function() zwei.clip.set(c.hash) end,
                  action = "Copy Hash" }
       end },
-    { "changes", "Changes", params = { DIR }, returns = "{status, path}", ttl = 5,
+    { "changes", "Changes", params = { DIR }, returns = "{status, path, old}", ttl = 5,
       run = function(p)
         local s = status(p.dir)
         for _, c in ipairs(s.changes) do c.full = zwei.path.join(p.dir, c.path) end
         return s.changes
       end,
-      item = function(c) return { title = c.path, badge = c.status, file = c.full, icon = "symbol:doc.badge.ellipsis" } end },
+      item = function(c)
+        return { title = c.path, subtitle = c.old and ("Renamed from " .. c.old) or nil, badge = c.status, file = c.full,
+                 icon = "symbol:doc.badge.ellipsis" }
+      end },
     { "repos", "Repositories", params = { { "root", "file", "Search In", dir = true, default = "~" }, { "depth", "number", default = 4 } },
       returns = "{path, name}", ttl = 600,
       run = function(p)
         local argv = { "find", p.root, "-maxdepth", tostring(math.floor(p.depth)), "(", "-name", "Library", "-o", "-name",
-                       "node_modules", "-o", "-name", ".Trash", ")", "-prune", "-o", "-type", "d", "-name", ".git", "-print" }
+                       "node_modules", "-o", "-name", ".Trash", ")", "-prune", "-o", "-name", ".git", "-print0", "-prune" }
         local r = zwei.proc.run(argv, { timeout = 20 })
+        if not r.ok and r.stdout == "" then error(zwei.str.trim(r.stderr), 0) end
         local out = {}
-        for _, l in ipairs(u.lines(r.stdout)) do
+        for l in r.stdout:gmatch("[^%z]+") do
           local dir = l:gsub("/%.git$", "")
           out[#out + 1] = { path = dir, name = zwei.path.base(dir) }
         end

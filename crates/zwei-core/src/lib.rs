@@ -56,6 +56,7 @@ impl Out {
 
 pub struct Core {
     lua: RefCell<Option<Lua>>,
+    remote_query: RefCell<Option<(u64, JV)>>,
     pub st: Rc<State>,
     rx: Receiver<Job>,
 }
@@ -87,6 +88,7 @@ impl Core {
         let st = State::new(paths, host, Spawner { tx, host });
         Rc::new(Core {
             lua: RefCell::new(None),
+            remote_query: RefCell::new(None),
             st,
             rx,
         })
@@ -173,35 +175,45 @@ impl Core {
     /// Run quit handlers and wait for pending writes, before a headless process exits.
     pub fn shutdown(&self) {
         let _ = self.lua_rpc("event", json!({ "name": "zwei.quit" }));
-        self.st.flush();
-        writer::sync();
+        self.teardown();
     }
 
-    fn reload_with_package(&self, enable: Option<(&str, &str)>) {
+    fn teardown(&self) {
         let st = &self.st;
+        if self.lua.borrow().is_some() {
+            engine::reset_views(&self.lua(), st);
+        }
         let _ = self.lua_rpc("teardown", JV::Null);
+        for p in st.procs.borrow().values() {
+            p.pid.signal(libc::SIGTERM);
+        }
         st.flush();
         writer::sync();
         st.epoch.set(st.epoch.get() + 1);
         st.timer_queue.epoch(st.epoch.get());
-        engine::reset_views(&self.lua(), st);
         for (_, raw) in st.holds.borrow_mut().drain() {
             power::release(raw);
         }
         for (_, p) in st.procs.borrow_mut().drain() {
-            p.pid.signal(libc::SIGTERM);
+            p.pid.signal(libc::SIGKILL);
         }
         for (_, w) in st.workers.borrow_mut().drain() {
             w.store(true, Ordering::Relaxed);
         }
+        self.remote_query.take();
         for (_, tx) in st.replies.borrow_mut().drain() {
             let _ = tx.send(json!({ "ok": false, "error": "Zwei reloaded" }));
         }
         st.sources.borrow_mut().clear();
         st.callbacks.borrow_mut().clear();
         st.timers.borrow_mut().clear();
-        st.errors.borrow_mut().clear();
         *st.tramp.borrow_mut() = None;
+    }
+
+    fn reload_with_package(&self, enable: Option<(&str, &str)>) {
+        self.teardown();
+        let st = &self.st;
+        st.errors.borrow_mut().clear();
         st.options.borrow_mut().reset();
         st.host_call("reset", &JV::Null);
         self.boot_with_package(enable);
@@ -235,6 +247,7 @@ impl Core {
                 break;
             }
         }
+        self.finish_query(false);
     }
 
     pub fn pump_for(&self, dur: Duration) {
@@ -297,6 +310,7 @@ impl Core {
         match timer {
             None => {}
             Some(Timer::Flush) => st.flush(),
+            Some(Timer::RemoteQuery) => self.finish_query(true),
             Some(Timer::Debounce {
                 source,
                 client,
@@ -397,7 +411,49 @@ impl Core {
             }
             return;
         }
-        let reply = match self.call(Client::Remote, method, args) {
+        if method == "query" {
+            self.finish_query(true);
+            let result = self.call(Client::Remote, method, args.clone());
+            if result.is_ok() && engine::query_activity(&self.st, Client::Remote).pending {
+                let id = self.st.after(Timer::RemoteQuery, 1.0);
+                slot.store(id, Ordering::Relaxed);
+                self.st.replies.borrow_mut().insert(id, tx);
+                self.remote_query.replace(Some((id, args)));
+            } else {
+                Self::reply(tx, result);
+            }
+            return;
+        }
+        Self::reply(tx, self.call(Client::Remote, method, args));
+    }
+
+    fn finish_query(&self, force: bool) {
+        if self.remote_query.borrow().is_none()
+            || (!force && engine::query_activity(&self.st, Client::Remote).pending)
+        {
+            return;
+        }
+        let Some((id, args)) = self.remote_query.take() else {
+            return;
+        };
+        let st = &self.st;
+        if st.replies.borrow().contains_key(&id) {
+            let result = self.call(Client::Remote, "query", args.clone());
+            if !force && result.is_ok() && engine::query_activity(st, Client::Remote).pending {
+                self.remote_query.replace(Some((id, args)));
+                return;
+            }
+            if let Some(tx) = st.replies.borrow_mut().remove(&id) {
+                Self::reply(tx, result);
+            }
+        }
+        if st.timers.borrow_mut().remove(&id).is_some() {
+            st.timer_queue.cancel(id);
+        }
+    }
+
+    fn reply(tx: Sender<JV>, result: Result<Out, String>) {
+        let reply = match result {
             Ok(v) => json!({ "ok": true, "result": v.into_json() }),
             Err(e) => json!({ "ok": false, "error": e }),
         };

@@ -233,7 +233,7 @@ local ALT <const> = [[km mi, m ft, cm in, mm in, mi km, ft m, in cm, yd m, nmi k
   bar psi, kPa psi, N·m lbf·ft, lbf·ft N·m, N lbf, lbf N, kg/m³ lb/ft³, lb/ft³ kg/m³]]
 
 -- Second meanings, tried when the first one leaves the dimensions unbalanced.
-M.SECOND = { m = "min", pt = "point", oz = "floz", g = "gee", pound = "GBP", pounds = "GBP", t = "tsp" }
+M.SECOND = { m = "min", f = "ft", pt = "point", oz = "floz", g = "gee", pound = "GBP", pounds = "GBP", t = "tsp" }
 
 local SI <const> = {
   { "Q", "quetta", 1e30 }, { "R", "ronna", 1e27 }, { "Y", "yotta", 1e24 }, { "Z", "zetta", 1e21 }, { "E", "exa", 1e18 },

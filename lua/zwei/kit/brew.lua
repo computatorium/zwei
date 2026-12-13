@@ -46,6 +46,7 @@ return {
     { "uninstall", "Uninstall", params = { { "name", "string" } }, returns = "brew output",
       run = function(p) return brew({ "uninstall", p.name }, 600) end },
     { "upgrade", "Upgrade", params = { { "name", "string", opt = true, hint = "blank for everything" } }, returns = "brew output",
+      confirm = function(p) if not p.name then return "Upgrade all installed Homebrew packages?" end end,
       run = function(p) return brew({ "upgrade", p.name }, 3600) end },
     { "update", "Update Homebrew", returns = "brew output",
       run = function() return u.exec({ "brew", "update" }, { timeout = 600, env = { HOMEBREW_NO_ENV_HINTS = "1" } }) end },

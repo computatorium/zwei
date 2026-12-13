@@ -6,7 +6,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
 
 #[derive(Clone, PartialEq)]
 pub struct App {
@@ -64,10 +63,11 @@ fn walk(dir: &Path, depth: u8, nested: bool, seen: &mut HashSet<String>, out: &m
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
         {
+            if !path.join("Contents/Info.plist").is_file() {
+                continue;
+            }
             let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if real.join("Contents/Info.plist").is_file()
-                && seen.insert(real.to_string_lossy().into_owned())
-            {
+            if seen.insert(real.to_string_lossy().into_owned()) {
                 out.push(App {
                     name: name[..name.len() - ".app".len()].to_string(),
                     path: path.to_string_lossy().into_owned(),
@@ -119,48 +119,21 @@ pub fn scan() -> Vec<App> {
 static CACHE_FILE: OnceLock<PathBuf> = OnceLock::new();
 const CACHE_VERSION: u64 = 1;
 
-/// Modification times of the roots and their folders: an install or removal changes one.
-fn stamp() -> Vec<(String, u64)> {
-    fn add(p: &Path, out: &mut Vec<(String, u64)>) {
-        if let Ok(t) = std::fs::metadata(p).and_then(|m| m.modified()) {
-            let ns = t
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos() as u64);
-            out.push((p.to_string_lossy().into_owned(), ns));
-        }
-    }
-    let mut out = Vec::new();
-    for (root, _) in ROOTS {
-        let root = crate::paths::expand(root);
-        add(&root, &mut out);
-        for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-            let name = e.file_name();
-            if e.file_type().is_ok_and(|t| t.is_dir())
-                && !crate::index::bundle(&name.to_string_lossy())
-            {
-                add(&e.path(), &mut out);
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-fn save(stamp: &[(String, u64)], list: &[App]) {
+fn save(list: &[App]) {
     let Some(path) = CACHE_FILE.get() else { return };
     let apps: Vec<_> = list.iter().map(|a| json!([a.name, a.path])).collect();
-    let doc = json!({ "version": CACHE_VERSION, "stamp": stamp, "apps": apps });
+    let doc = json!({ "version": CACHE_VERSION, "apps": apps });
     let _ = crate::writer::atomic(path, doc.to_string().as_bytes());
 }
 
-/// Start from the list saved at `path`, so boot never waits for a scan.
-/// Rescans in the background when an app folder changed since.
 pub fn load(path: PathBuf) {
     let cached = std::fs::read(&path)
         .ok()
         .and_then(|b| serde_json::from_slice::<JV>(&b).ok())
         .filter(|v| v["version"] == CACHE_VERSION);
-    let _ = CACHE_FILE.set(path);
+    if CACHE_FILE.set(path).is_err() {
+        return;
+    }
     let Some(v) = cached else { return };
     let list: Vec<App> = v["apps"]
         .as_array()
@@ -173,14 +146,11 @@ pub fn load(path: PathBuf) {
             })
         })
         .collect();
-    let fresh = serde_json::to_value(stamp()).is_ok_and(|s| s == v["stamp"]);
     let mut c = CACHE.lock().unwrap();
     if c.list.is_none() {
         c.list = Some(Arc::new(list));
         c.gen += 1;
-        if !fresh {
-            start(&mut c);
-        }
+        start(&mut c);
     }
 }
 
@@ -204,29 +174,30 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache {
 
 fn start(c: &mut Cache) {
     if c.scanning {
-        c.again = true;
         return;
     }
     c.scanning = true;
     let spawned = std::thread::Builder::new()
         .name("zwei-apps".into())
         .spawn(|| loop {
-            let before = stamp();
-            // A failed scan keeps the last good list rather than saving an empty one.
             let list = std::panic::catch_unwind(scan).ok();
-            if let Some(list) = &list {
-                save(&before, list);
-            }
             let mut c = CACHE.lock().unwrap();
-            if let Some(list) = list.filter(|l| c.list.as_deref() != Some(l)) {
-                c.list = Some(Arc::new(list));
+            let updated = list.filter(|l| c.list.as_deref() != Some(l)).map(Arc::new);
+            if let Some(list) = &updated {
+                c.list = Some(list.clone());
                 c.gen += 1;
             }
+            drop(c);
+            if let Some(list) = updated {
+                save(&list);
+            }
+            let mut c = CACHE.lock().unwrap();
             if std::mem::take(&mut c.again) {
                 continue;
             }
+            let hooks = std::mem::take(&mut c.hooks);
+            let gen = c.gen;
             c.scanning = false;
-            let (hooks, gen) = (std::mem::take(&mut c.hooks), c.gen);
             drop(c);
             for h in hooks {
                 h(gen);
@@ -241,7 +212,7 @@ fn start(c: &mut Cache) {
 /// Run `then` once a list is available, scanning first if there is none.
 pub fn ready(then: Hook) {
     let mut c = CACHE.lock().unwrap();
-    if c.list.is_some() {
+    if c.list.is_some() && !c.scanning {
         let gen = c.gen;
         drop(c);
         then(gen);
@@ -255,7 +226,11 @@ pub fn ready(then: Hook) {
 pub fn rescan(then: Hook) {
     let mut c = CACHE.lock().unwrap();
     c.hooks.push(then);
-    start(&mut c);
+    if c.scanning {
+        c.again = true;
+    } else {
+        start(&mut c);
+    }
 }
 
 pub fn gen() -> u64 {

@@ -1,7 +1,6 @@
 import AppKit
 import NaturalLanguage
 
-/// Apple NaturalLanguage and Foundation parsing for `zwei.nl`. Embedding work runs on `queue`.
 enum NLKit {
     static let queue = DispatchQueue(label: "zwei.nl", qos: .utility)
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
@@ -81,7 +80,7 @@ enum NLKit {
         loaded = true
         sentence = NLEmbedding.sentenceEmbedding(for: .english)
         word = NLEmbedding.wordEmbedding(for: .english)
-        if let p = cachePath { read(p) }
+
     }
 
     /// A sentence vector; only indexed corpus texts are kept and persisted, not queries or ad-hoc candidates.
@@ -103,7 +102,7 @@ enum NLKit {
 
     /// Call on `queue`.
     static func index(_ name: String, _ items: [[String: Any]], cache: String?) -> Int {
-        if cachePath == nil { cachePath = cache }
+        if cachePath == nil, let cache { cachePath = cache; read(cache) }
         load()
         corpora[name] = items.map { it in
             let text = it["text"] as? String ?? ""
@@ -111,6 +110,11 @@ enum NLKit {
             return Doc(id: it["id"] as? String ?? text, text: text, words: Array(Set(content(text + " " + keys))))
         }
         for d in corpora[name] ?? [] { _ = vec(d.text) }
+        let indexed = Set(corpora.values.flatMap { docs in docs.map { $0.text.lowercased() } })
+        if vectors.keys.contains(where: { !indexed.contains($0) }) {
+            vectors = vectors.filter { indexed.contains($0.key) }
+            dirty = true
+        }
         save()
         return corpora[name]?.count ?? 0
     }
@@ -124,25 +128,31 @@ enum NLKit {
     private static func clamp(_ v: Float) -> Float { max(0, min(1, v)) }
 
     static func wordScore(_ q: [String], _ doc: [String]) -> Float {
-        guard let w = word, !doc.isEmpty else { return 0 }
+        guard !doc.isEmpty else { return 0 }
         var total: Float = 0, n: Float = 0
         for a in q {
+            if doc.contains(a) { total += 1; n += 1; continue }
+            guard let w = word, w.contains(a) else { continue }
             var best: Float = 0
-            for b in doc {
-                if a == b { best = 1; break }
-                if w.contains(a) && w.contains(b) { best = max(best, clamp(Float(1.2 - w.distance(between: a, and: b)) / 0.4)) }
+            for b in doc where w.contains(b) {
+                best = max(best, clamp(Float(1.2 - w.distance(between: a, and: b)) / 0.4))
             }
-            if w.contains(a) || best > 0 { total += best; n += 1 }
+            total += best
+            n += 1
         }
         return n > 0 ? total / n : 0
     }
 
     /// Call on `queue`. Scores in 0...1, best first.
-    static func similar(_ text: String, name: String?, candidates: [String]?, k: Int) -> [[String: Any]] {
+    static func similar(_ text: String, name: String?, candidates: [[String: Any]]?, k: Int) -> [[String: Any]] {
+        guard k > 0 else { return [] }
         load()
         let docs: [Doc]
         if let name, let c = corpora[name] { docs = c } else {
-            docs = (candidates ?? []).enumerated().map { Doc(id: String($0.offset + 1), text: $0.element, words: Array(Set(content($0.element)))) }
+            docs = (candidates ?? []).compactMap { item in
+                guard let id = item["id"] as? String, let text = item["text"] as? String else { return nil }
+                return Doc(id: id, text: text, words: Array(Set(content(text))))
+            }
         }
         let q = content(text)
         let qv = vec(text, keep: false)
@@ -153,7 +163,7 @@ enum NLKit {
             let w = q.isEmpty ? 0 : wordScore(q, d.words)
             out.append((d.id, 0.45 * s + 0.55 * w + 0.25 * min(s, w), s, w))
         }
-        out.sort { $0.1 > $1.1 }
+        out.sort { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
         return out.prefix(k).map { ["id": $0.0, "score": Double(min(1, $0.1)), "s": Double($0.2), "w": Double($0.3)] }
     }
 

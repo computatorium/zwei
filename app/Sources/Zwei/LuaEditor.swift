@@ -1,10 +1,8 @@
 import AppKit
 
-/// Lua 5.4 colouring from one pass over UTF-16: long brackets, escapes, attribs, labels, `---@` tags.
 enum LuaHighlight {
     static let keywords: Set<String> = LuaLexer.keywords.subtracting(["true", "false", "nil"])
 
-    /// What carries over a line break between tokens: the last word and symbol.
     struct State: Equatable { var word = "", sym: UInt16 = 0 }
 
     /// Lexes from line start `from` in `state`. Returns the line starts after `from`, each with its state when it falls
@@ -161,8 +159,6 @@ struct LuaCompletion {
     let doc: String
 }
 
-/// The shared Lua editor: highlighting, line numbers with diagnostics, completion with docs, hover help,
-/// and the usual code-editing keys. Use `install(in:)` to put it in a scroll view.
 final class CodeView: LuaSemanticTextView {
     var onSave: (() -> Void)?
     var unit = "  "
@@ -172,6 +168,7 @@ final class CodeView: LuaSemanticTextView {
     private var src: [UInt16] = []
     private var states: [LuaHighlight.State?] = [LuaHighlight.State()]
     private var issueLines: [Int: String] = [:]
+    private var paintedRange: NSRange?
     private var matched: [NSRange] = []
     private var hoverTimer: Timer?
     private var hoverAt = -1
@@ -231,7 +228,6 @@ final class CodeView: LuaSemanticTextView {
         updateLuaAnalysis()
     }
 
-    /// Recolour after a programmatic change; edits made by typing recolour on their own.
     func highlight() {
         guard let ts = textStorage else { return }
         let n = ts.length
@@ -241,11 +237,10 @@ final class CodeView: LuaSemanticTextView {
             ts.endEditing()
         }
         relex(full: true)
-        paint()
+        paint(force: true)
         gutter?.refresh()
     }
 
-    /// Select line `n` (1-based) and scroll it to the middle.
     func reveal(line n: Int) {
         let source = string as NSString
         let i = max(0, min(n - 1, lines.count - 1))
@@ -280,7 +275,7 @@ final class CodeView: LuaSemanticTextView {
         let count = lines.count
         relex(full: false)
         if lines.count != count { gutter?.refresh() }
-        paint()
+        paint(force: true)
         if popup.isVisible { refilter() }
     }
 
@@ -298,9 +293,11 @@ final class CodeView: LuaSemanticTextView {
         src = u
         let m = min(old.count, u.count)
         var p = 0, q = 0
-        while p < m, old[p] == u[p] { p += 1 }
-        if !full, p == m, old.count == u.count { return }
-        while q < m - p, old[old.count - 1 - q] == u[u.count - 1 - q] { q += 1 }
+        if !full {
+            while p < m, old[p] == u[p] { p += 1 }
+            if p == m, old.count == u.count { return }
+            while q < m - p, old[old.count - 1 - q] == u[u.count - 1 - q] { q += 1 }
+        }
         var l = full ? 0 : line(of: p)
         while l > 0, states[l] == nil { l -= 1 }
         let start = lines[l], delta = u.count - old.count, changed = u.count - q
@@ -332,14 +329,16 @@ final class CodeView: LuaSemanticTextView {
         tip.close()
     }
 
-    private func paint() {
+    private func paint(force: Bool = false) {
         guard let lm = layoutManager, let tc = textContainer else { return }
         let n = (string as NSString).length
-        guard n > 0 else { return }
+        guard n > 0 else { paintedRange = nil; return }
         let glyphs = lm.glyphRange(forBoundingRectWithoutAdditionalLayout: visibleRect, in: tc)
         let visible = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let lo = max(0, visible.location - 4000), hi = min(n, NSMaxRange(visible) + 4000)
         let r = NSRange(location: lo, length: hi - lo)
+        guard force || paintedRange != r else { return }
+        paintedRange = r
         lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: r)
         var a = 0, b = spans.count
         while a < b { let m = (a + b) / 2; if Int(spans[m].b) <= lo { a = m + 1 } else { b = m } }
@@ -483,7 +482,6 @@ final class CodeView: LuaSemanticTextView {
         }
     }
 
-    /// Outdent a line that now starts with `end`, `else`, `elseif`, `until` or a closing bracket.
     private func electric() {
         let r = selectedRange()
         let lr = lineRange(r.location)
@@ -823,7 +821,6 @@ final class CodeView: LuaSemanticTextView {
         tip.show(text, at: window.convertToScreen(convert(r, to: nil)), font: font ?? Syntax.font(12.5))
     }
 
-    /// The full option key named by the table field under `at` in a settings table.
     private func settingsKey(at: Int) -> [String]? {
         let source = string as NSString
         guard LuaLexer.name(char(at)) else { return nil }
@@ -837,7 +834,6 @@ final class CodeView: LuaSemanticTextView {
     }
 }
 
-/// Line numbers, with a red number and a tooltip for lines that have a diagnostic.
 final class LuaGutter: NSRulerView {
     private weak var code: CodeView?
 
@@ -922,7 +918,6 @@ final class LuaGutter: NSRulerView {
     }
 }
 
-/// A small help window that follows the text, like a tooltip that can hold signatures and docs.
 final class TipWindow {
     private var panel: NSPanel?
 
@@ -963,7 +958,6 @@ final class TipWindow {
     }
 }
 
-/// The completion list: name and type per row, with the selected item's documentation underneath.
 final class CompletionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     var pick: ((LuaCompletion) -> Void)?
     private var items: [LuaCompletion] = []

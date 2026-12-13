@@ -36,11 +36,12 @@ Pinned entries stay at the top of the history in their own **Pinned** section an
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `clipboard.limit` | 200 | Entries kept, from 10 to 5000 |
-| `clipboard.keep` | 7 days | How long entries are kept |
+| `clipboard.keep` | 7 days | How long recent entries are kept |
+| `clipboard.max_size` | 16 MiB | Combined text size of recent entries |
 | `clipboard.ignore_apps` | 1Password, Bitwarden, Keychain Access, Passwords | Apps whose copies are never saved (by name or bundle identifier) |
 | `clipboard.files` | on | Save copied files |
 | `clipboard.concealed` | off | Save items that apps mark as concealed, such as passwords |
-| `clipboard.max_length` | 200,000 | Longest text saved, in characters |
+| `clipboard.max_length` | 200,000 | Longest text saved, in bytes |
 | `clipboard.paste` | on | Return pastes; when off, Return only copies |
 | `clipboard.plain` | off | Always paste as plain text |
 
@@ -48,7 +49,7 @@ Copying the same thing again moves it to the top instead of adding a duplicate.
 
 ## Use snippets
 
-Type `snip` or search for **Snippets**, pick one, and press Return. Zwei fills in its placeholders and pastes it.
+Type `snip` or search for **Snippets**, pick one, and press Return to paste it as plain text. ⌘C copies the expanded snippet. **Copy Template** copies the original text with its placeholders.
 
 To add snippets, open Settings › Clipboard and add rows to **Snippets**: a name, and the text to paste. Or set them in `init.lua`:
 

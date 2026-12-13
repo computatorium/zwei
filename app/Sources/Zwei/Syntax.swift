@@ -187,7 +187,8 @@ enum Syntax {
             l.builtins = LuaLexer.builtins
             l.types = LuaLexer.modules
             l.declKw = set("function local"); l.keep = set("function")
-            l.comments(["--"], [("--[[", "]]")], doc: ["---"])
+            l.comments(["--"], doc: ["---"])
+            l.strs = [Str("\""), Str("'")]
         }
         func sh(_ l: Lang) {
             l.kw = set("if then else elif fi for while until do done case esac in function select time coproc return break continue local export readonly declare typeset unset shift exit trap source alias eval exec set setopt autoload zmodload")
@@ -441,7 +442,6 @@ enum Syntax {
         .warn: dyn("#A65E00", "#FFB340"), .info: dyn("#0F68A0", "#41A1C0"), .debug: .secondaryLabelColor,
         .punct: dyn("#000000", "#FFFFFF", 0.62), .mark: dyn("#4A5560", "#92A1B1"),
     ]
-    /// Behind code in previews: the theme's background nudged toward its text, or a translucent panel over glass.
     static func codeBg(_ t: Theme) -> NSColor {
         if let bg = t.background, t.material == "solid", let c = bg.blended(withFraction: 0.05, of: t.text) { return c }
         return NSColor(name: nil) { $0.isDark ? NSColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 0.78) : NSColor(white: 1, alpha: 0.74) }
@@ -449,12 +449,7 @@ enum Syntax {
     static let addBg = dyn("#1A7F37", "#3FB950", 0.12), delBg = dyn("#CF222E", "#F85149", 0.14)
     static let bold: Set<Tok> = [.keyword, .docTag, .typeDecl, .heading, .strong, .meta, .error, .warn, .mark]
 
-    private static let fontLock = NSLock()
-    private static var storedFontName = ""
-    static var fontName: String {
-        get { fontLock.withLock { storedFontName } }
-        set { fontLock.withLock { storedFontName = newValue } }
-    }
+    static var fontName: String { Preview.context?.font ?? "" }
 
     static func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         let name = fontName
@@ -474,10 +469,12 @@ enum Syntax {
         para.lineSpacing = 2
         para.lineBreakMode = .byClipping
         let out = NSMutableAttributedString(string: code, attributes: [.font: regular, .foregroundColor: ink, .paragraphStyle: para])
+        guard !Preview.cancelled, Preview.context?.highlight != false else { return out }
         let spans = tokens(code, lang: name)
         out.beginEditing()
         let n = out.length
-        for s in spans {
+        for (index, s) in spans.enumerated() {
+            if index % 256 == 0 && Preview.cancelled { break }
             let a = Int(s.a), b = min(Int(s.b), n)
             guard b > a else { continue }
             let r = NSRange(location: a, length: b - a)
@@ -670,7 +667,10 @@ final class Lexer {
             }
             if c == 92 && r.esc && !raw {
                 put(seg, i, tok)
-                let j = escape(i, e)
+                var j = escape(i, e)
+                if l?.name == "lua", at(i + 1) == 122 {
+                    while j < e && (Lexer.space(u[j]) || (10...12).contains(u[j])) { j += 1 }
+                }
                 put(i, j, .escape)
                 i = j
                 seg = i
@@ -747,21 +747,23 @@ final class Lexer {
         }
     }
 
+    func luaLong(_ i: Int, _ e: Int) -> Int? {
+        guard at(i) == 91 else { return nil }
+        var k = i + 1
+        while k < e && u[k] == 61 { k += 1 }
+        guard k < e, u[k] == 91 else { return nil }
+        let close = [UInt16(93)] + Array(u[(i + 1)..<k]) + [93]
+        var j = k + 1
+        while j < e && !starts(close, j) { j += 1 }
+        return min(e, j + close.count)
+    }
+
     func comment(_ l: Lang, _ i: Int, _ e: Int) -> Int? {
+        if l.name == "lua", at(i) == 45, at(i + 1) == 45, let j = luaLong(i + 2, e) {
+            commentBody(i, j, .comment)
+            return j
+        }
         for (open, close) in l.block where starts(open, i) {
-            if l.name == "lua" {
-                var k = i + 2, eq = 0
-                if at(k) != 91 { break }
-                k += 1
-                while at(k) == 61 { eq += 1; k += 1 }
-                guard at(k) == 91 else { break }
-                let cl: [UInt16] = [93] + Array(repeating: 61, count: eq) + [93]
-                var j = k + 1
-                while j < e && !starts(cl, j) { j += 1 }
-                j = min(e, j + cl.count)
-                commentBody(i, j, .comment)
-                return j
-            }
             if l.name == "ruby", i > 0, u[i - 1] != 10 { break }
             let doc = l.docBlock.contains { starts($0, i) } && !(at(i + open.count + 1) == close.last && starts(close, i + open.count))
                 && at(i + open.count) != open.last
@@ -1129,16 +1131,7 @@ final class Lexer {
                 return string(nil, Str(String(UnicodeScalar(at(i + 1))!)), i, e, skip: 1, raw: true)
             }
         case "lua":
-            if c == 91, at(i + 1) == 91 || at(i + 1) == 61 {
-                var k = i + 1, eq = 0
-                while at(k) == 61 { eq += 1; k += 1 }
-                guard at(k) == 91 else { return nil }
-                let cl: [UInt16] = [93] + Array(repeating: 61, count: eq) + [93]
-                var j = k + 1
-                while j < e && !starts(cl, j) { j += 1 }
-                put(i, min(e, j + cl.count), .string)
-                return min(e, j + cl.count)
-            }
+            if let j = luaLong(i, e) { put(i, j, .string); return j }
         case "shell", "fish":
             if c == 60 && at(i + 1) == 60 && at(i + 2) != 60 {
                 var k = i + 2
@@ -1648,7 +1641,7 @@ final class Lexer {
     // MARK: css
 
     func css(_ s: Int, _ e: Int) {
-        var i = s, depth = 0, inValue = false
+        var i = s, depth = 0, inValue = false, boundary = s
         while i < e {
             let c = u[i]
             if Lexer.space(c) || c == 10 { i += 1; continue }
@@ -1678,12 +1671,11 @@ final class Lexer {
                 continue
             }
             if c == 33 && starts("!important", i) { put(i, i + 10, .keyword); i += 10; continue }
-            let ahead: UInt16 = {
-                var k = i
-                while k < e && u[k] != 123 && u[k] != 59 && u[k] != 125 { k += 1 }
-                return at(k)
-            }()
-            let selector = !inValue && (depth == 0 || ahead == 123)
+            if !inValue && depth > 0 && boundary <= i {
+                boundary = i
+                while boundary < e && u[boundary] != 123 && u[boundary] != 59 && u[boundary] != 125 { boundary += 1 }
+            }
+            let selector = !inValue && (depth == 0 || at(boundary) == 123)
             if selector {
                 if c == 46 || c == 35 {
                     let j = ident(i + 1, e, [45])

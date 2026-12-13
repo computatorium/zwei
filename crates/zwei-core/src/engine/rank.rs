@@ -54,6 +54,7 @@ pub struct Pattern {
     words: Vec<String>,
     keywords: f32,
     strictness: f32,
+    typos: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,13 +93,21 @@ impl Pattern {
             })
             .collect();
         let lower = super::alias_key(text);
+        let typos = !t.substring
+            && t.strictness <= TYPO
+            && match case {
+                CaseMatching::Respect => false,
+                CaseMatching::Smart => !text.chars().any(char::is_uppercase),
+                _ => true,
+            };
         (!atoms.is_empty()).then_some(Pattern {
             atoms,
             ideal,
-            words: words(&lower),
+            words: words(&lower).map(String::from).collect(),
             lower,
             keywords: t.keywords,
             strictness: t.strictness,
+            typos,
         })
     }
 
@@ -171,29 +180,45 @@ impl Pattern {
     pub fn strong(&self, item: &Item) -> bool {
         !item.disabled
             && (self.alias_match(item) == AliasMatch::Exact
-                || word_match(&self.words, &words(&title(item)), true))
+                || word_match(&self.words, &title(item), true))
     }
 
     /// One word typed with an initial per title word, such as "fm" for Find My.
-    fn initials(&self, t: &[String]) -> bool {
+    fn initials(&self, title: &str) -> bool {
         let [w] = self.words.as_slice() else {
             return false;
         };
-        w.len() >= 2 && w.len() <= t.len() && t.iter().zip(w.chars()).all(|(t, c)| t.starts_with(c))
+        let mut chars = w.chars();
+        let mut words = words(title);
+        w.chars().nth(1).is_some()
+            && chars.all(|c| {
+                words
+                    .next()
+                    .is_some_and(|w| lower_chars(w).next() == Some(c))
+            })
     }
 
     /// A single word of four or more letters one edit away from a title word or its start, first letter kept.
     fn typo(&self, item: &Item) -> bool {
+        if !self.typos {
+            return false;
+        }
         let [w] = self.words.as_slice() else {
             return false;
         };
         let w = w.as_bytes();
         w.len() >= 4
             && w.is_ascii()
-            && words(&title(item)).iter().any(|t| {
-                let t = t.as_bytes();
-                t.first() == w.first()
-                    && (w.len() - 1..=w.len() + 1).any(|n| t.len() >= n && near(w, &t[..n]))
+            && words(&title(item)).any(|t| {
+                let matches = |t: &[u8]| {
+                    t.first().is_some_and(|c| c.eq_ignore_ascii_case(&w[0]))
+                        && (w.len() - 1..=w.len() + 1).any(|n| t.len() >= n && near(w, &t[..n]))
+                };
+                if t.is_ascii() {
+                    matches(t.as_bytes())
+                } else {
+                    matches(lower_chars(t).collect::<String>().as_bytes())
+                }
             })
     }
 
@@ -218,35 +243,43 @@ fn title(item: &Item) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Lowercase words, split at anything not a letter or digit and where a capital follows a lowercase letter,
-/// so "FindMy" is "find my".
-fn words(s: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut prev: Option<char> = None;
-    for c in s.chars() {
-        if !c.is_alphanumeric() {
-            prev = None;
-            continue;
+fn lower_chars(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars().flat_map(char::to_lowercase)
+}
+
+/// Split at punctuation and at a capital following a lowercase letter.
+fn words(mut s: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let mut chars = s.char_indices();
+        let (_, mut prev) = chars.next()?;
+        for (i, c) in chars {
+            if !c.is_alphanumeric() || (prev.is_lowercase() && c.is_uppercase()) {
+                let (word, rest) = s.split_at(i);
+                s = rest;
+                return Some(word);
+            }
+            prev = c;
         }
-        if prev.is_none_or(|p| p.is_lowercase() && c.is_uppercase()) {
-            out.push(String::new());
-        }
-        if let Some(w) = out.last_mut() {
-            w.extend(c.to_lowercase());
-        }
-        prev = Some(c);
-    }
-    out
+        Some(std::mem::take(&mut s))
+    })
 }
 
 /// Each query word starts a later title word; `anchored` pins the first to the title's first word.
-fn word_match(q: &[String], t: &[String], anchored: bool) -> bool {
-    let mut i = 0;
+fn word_match(q: &[String], title: &str, anchored: bool) -> bool {
+    let mut words = words(title);
     for (n, w) in q.iter().enumerate() {
         loop {
-            let Some(tw) = t.get(i) else { return false };
-            i += 1;
-            if tw.starts_with(w.as_str()) {
+            let Some(tw) = words.next() else { return false };
+            let matches = if tw.is_ascii() {
+                tw.as_bytes()
+                    .get(..w.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(w.as_bytes()))
+            } else {
+                let mut lower = lower_chars(tw);
+                w.chars().all(|c| lower.next() == Some(c))
+            };
+            if matches {
                 break;
             }
             if anchored && n == 0 {
@@ -297,7 +330,7 @@ pub struct Hit {
     pub idx: u32,
     pub dynamic: bool,
     pub section: Section,
-    order: u32,
+    pub(super) order: u32,
     disabled: bool,
 }
 
@@ -323,10 +356,8 @@ pub struct EmptyKey {
     pub suggestions: usize,
     pub browse: bool,
     pub frecency: (u64, u64),
-    /// Per active source: uid, when its items loaded, and its dynamic revision.
-    pub sources: Vec<(u64, Option<std::time::Instant>, u64)>,
-    pub priorities: Vec<usize>,
-    pub weights: Vec<Option<f32>>,
+    /// Per active source: vector position, uid, static load time and dynamic revision.
+    pub sources: Vec<(usize, u64, Option<std::time::Instant>, u64)>,
 }
 
 pub type Cached = (EmptyKey, Vec<Hit>, usize);
@@ -369,11 +400,12 @@ pub fn rank(
                     let alias = p.alias_match(it);
                     let (q, typo) = match p.quality(it, m, alias) {
                         Some(q) => (q, false),
-                        None if TYPO >= t.strictness && p.typo(it) => (TYPO, true),
+                        None if p.typo(it) => (TYPO, true),
                         None => continue,
                     };
-                    let tw = words(&title(it));
-                    let shape = if typo || word_match(&p.words, &tw, false) || p.initials(&tw) {
+                    let title = title(it);
+                    let shape = if typo || word_match(&p.words, &title, false) || p.initials(&title)
+                    {
                         t.prefix
                     } else {
                         0.0
@@ -528,7 +560,10 @@ pub fn rank(
     }
     hits.retain(|hit| hit.src != u32::MAX);
     let total = hits.len();
-    if scope.rooted && empty {
+    if scope.rooted && empty && !scope.browse {
+        hits.retain(|h| h.section == Section::Suggested);
+        top(&mut hits, scope.limit.min(scope.suggestions), &by_score);
+    } else if scope.rooted && empty {
         hits.sort_unstable_by(by_score);
         let mut suggested = 0;
         let mut per_source: HashMap<u32, usize> = HashMap::new();
@@ -541,9 +576,6 @@ pub fn rank(
                 }
                 h.section = Section::Source;
                 h.score = 0.0;
-            }
-            if !scope.browse {
-                return false;
             }
             let n = per_source.entry(h.src).or_default();
             *n += 1;
@@ -592,4 +624,51 @@ pub fn rank(
         hits.truncate(scope.limit);
     }
     (hits, total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typo_fallback_respects_matching_options() {
+        let item = Item {
+            title: Utf32String::from("Safari"),
+            ..Default::default()
+        };
+        let mut config = Tuning::default();
+        let matches = |q, t: &Tuning| {
+            let p = Pattern::tuned(q, t).unwrap();
+            p.quality(&item, &mut crate::state::new_matcher(), AliasMatch::None)
+                .is_some()
+                || p.typo(&item)
+        };
+        assert!(matches("safrai", &config));
+        config.substring = true;
+        assert!(!matches("safrai", &config));
+        assert!(matches("safa", &config));
+
+        config.substring = false;
+        config.case = "respect".into();
+        assert!(!matches("safari", &config));
+        assert!(matches("Safari", &config));
+
+        config.case = "smart".into();
+        assert!(!matches("SAfari", &config));
+        assert!(matches("safrai", &config));
+    }
+
+    #[test]
+    fn word_shapes_keep_camel_case_and_unicode_boundaries() {
+        let config = Tuning::default();
+        let p = Pattern::tuned("find my", &config).unwrap();
+        assert!(word_match(&p.words, "FindMy", true));
+        assert!(word_match(&p.words, "My Find My", false));
+        assert!(!word_match(&p.words, "My Find My", true));
+
+        let p = Pattern::tuned("ém", &config).unwrap();
+        assert!(p.initials("Écran Miroir"));
+        assert!(!p.initials("Écran"));
+        assert!(word_match(&p.words, "Émission", true));
+    }
 }

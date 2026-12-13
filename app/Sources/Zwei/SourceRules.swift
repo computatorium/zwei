@@ -12,6 +12,7 @@ struct SourceRuleField: View {
             let summary = values.isEmpty ? (key == "search.order" ? "Relevance" : "None") : "\(values.count) selected"
             Button(summary) { editing = true }
                 .accessibilityLabel("Edit \(title)")
+                .accessibilityValue(summary)
                 .sheet(isPresented: $editing) {
                     SourceRuleEditor(key: key, title: title, values: values, commit: commit)
                 }
@@ -26,9 +27,17 @@ private struct SourceRuleEditor: View {
     let commit: ([String]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Int?
-    @State private var names: [(id: String, title: String)] = []
-    @State private var custom = ""
+    @State private var names: [SourceChoice] = []
+    @State private var search = ""
+    @FocusState private var searching: Bool
     private var ordered: Bool { key == "search.order" }
+    private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var matches: [SourceChoice] {
+        names.filter {
+            !contains($0.id) && (term.isEmpty || $0.id.localizedCaseInsensitiveContains(term)
+                || $0.title.localizedCaseInsensitiveContains(term))
+        }
+    }
     private var details: String {
         switch key {
         case "search.order": "Move sources into priority order. Other results use relevance."
@@ -39,35 +48,76 @@ private struct SourceRuleEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.headline)
+            Text(title).font(.title3.weight(.semibold))
             Text(details).foregroundStyle(.secondary)
-            List(selection: $selected) {
-                ForEach(Array(values.enumerated()), id: \.offset) { i, value in
-                    let source = names.first { $0.id == value }
-                    HStack {
-                        Text(source?.title ?? value)
-                        Spacer()
-                        if let source, source.title != value {
-                            Text(value).foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 16) {
+                selectedSources
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Available Sources").font(.headline).accessibilityAddTraits(.isHeader)
+                    TextField("Find or enter a source", text: $search)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($searching)
+                        .onSubmit { if let first = matches.first { add(first.id) } else { add(term) } }
+                    List(matches, id: \.id) { source in
+                        Button { add(source.id) } label: {
+                            HStack {
+                                sourceLabel(source.title, id: source.id)
+                                Spacer()
+                                Image(systemName: "plus").accessibilityHidden(true)
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add \(source.title)")
+                    }
+                    .overlay {
+                        if matches.isEmpty {
+                            Text(term.isEmpty ? "No Available Sources" : "No Matching Sources")
+                                .foregroundStyle(.secondary).allowsHitTesting(false)
                         }
                     }
-                    .tag(i)
+                    Button("Add Custom Source") { add(term) }
+                        .disabled(term.isEmpty || contains(term) || names.contains {
+                            $0.id.caseInsensitiveCompare(term) == .orderedSame
+                        })
                 }
             }
-            .frame(height: 150)
-            .overlay {
-                if values.isEmpty { Text(ordered ? "Results use relevance" : "No sources selected").foregroundStyle(.secondary) }
-            }
-            .onDeleteCommand { remove() }
+            .frame(height: 280)
             HStack {
-                Menu("Add Source") {
-                    ForEach(names.filter { !contains($0.id) }, id: \.id) { s in
-                        Button(s.title == s.id ? s.title : "\(s.title) · \(s.id)") { add(s.id) }
-                    }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done") { commit(values); dismiss() }.keyboardShortcut(.return, modifiers: .command)
+            }
+        }
+        .padding(20)
+        .frame(width: 600)
+        .onAppear {
+            names = SourceChoice.load { d in
+                key == "search.disabled" || (d.bool("root") && (!ordered || !d.bool("fallback")))
+            }
+            searching = true
+        }
+    }
+
+    private var selectedSources: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(ordered ? "Priority Order" : "Selected Sources").font(.headline).accessibilityAddTraits(.isHeader)
+            List(selection: $selected) {
+                ForEach(Array(values.enumerated()), id: \.offset) { i, value in
+                    sourceLabel(names.first { $0.id == value }?.title ?? value, id: value)
+                        .tag(i)
                 }
-                .fixedSize()
+            }
+            .onDeleteCommand(perform: remove)
+            .overlay {
+                if values.isEmpty {
+                    Text(ordered ? "Results Use Relevance" : "No Sources Selected")
+                        .foregroundStyle(.secondary).allowsHitTesting(false)
+                }
+            }
+            HStack {
                 Button { remove() } label: { Image(systemName: "minus") }
-                    .disabled(selected == nil).accessibilityLabel("Remove Source")
+                    .disabled(selected == nil).help("Remove Source").accessibilityLabel("Remove Source")
                 Spacer()
                 if ordered {
                     Button { move(-1) } label: { Image(systemName: "chevron.up") }
@@ -78,24 +128,16 @@ private struct SourceRuleEditor: View {
                         .disabled((selected ?? values.count) >= values.count - 1).accessibilityLabel("Move Source Down")
                 }
             }
-            HStack {
-                TextField("Custom source name or title", text: $custom)
-                    .onSubmit { add(custom) }
-                Button("Add") { add(custom) }.disabled(custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || contains(custom))
-            }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Done") { commit(values); dismiss() }.keyboardShortcut(.defaultAction)
-            }
         }
-        .padding(20)
-        .frame(width: 440)
-        .onAppear {
-            names = SourceChoice.load { d in
-                key == "search.disabled" || (d.bool("root") && (!ordered || !d.bool("fallback")))
-            }.map { ($0.id, $0.title) }
+    }
+
+    private func sourceLabel(_ title: String, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            if id != title { Text(id).font(.caption).foregroundStyle(.secondary) }
         }
+        .lineLimit(1)
+        .help(id)
     }
 
     private func contains(_ name: String) -> Bool {
@@ -107,7 +149,7 @@ private struct SourceRuleEditor: View {
         guard !value.isEmpty, !contains(value) else { return }
         values.append(value)
         selected = values.count - 1
-        custom = ""
+        search = ""
     }
 
     private func remove() {

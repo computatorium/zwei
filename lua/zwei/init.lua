@@ -5,6 +5,15 @@ local zwei = { version = N.version, paths = N.paths, headless = N.headless(), _r
 _G.zwei = zwei
 package.loaded.zwei = zwei
 
+setmetatable(zwei._rpc, {
+  __index = function(t, method)
+    if type(method) == "string" and method:sub(1, 5) == "flow." then
+      require "zwei.flow"
+      return rawget(t, method)
+    end
+  end,
+})
+
 local modules <const> = {}
 for name in ([[anim app audio auto bar calc clip designer dev drag files flow fs game gfx help http json key kit love media menu mouse nl notify
   path pkg power preview proc screen spans sql store str sys tbl time timer ui url win]]):gmatch("%a+") do
@@ -87,7 +96,7 @@ function zwei.on(name, fn)
     listeners[name] = list
     N.host("observe", { name = name })
   end
-  local entry = { fn }
+  local entry = { task.bind(fn) }
   list[#list + 1] = entry
   return function()
     for i, e in ipairs(list) do
@@ -172,7 +181,7 @@ zwei.option = setmetatable({
   schema = N.opt_schema,
   watch = function(key, fn)
     assert(type(fn) == "function", "zwei.option.watch expects a function")
-    local w = { key, fn }
+    local w = { key, task.bind(fn) }
     watchers[#watchers + 1] = w
     return function()
       for i, x in ipairs(watchers) do

@@ -130,7 +130,13 @@ function M.range(a, b, step)
   step = step or (a <= b and 1 or -1)
   local out = {}
   if step == 0 then return out end
-  for i = a, b, step do out[#out + 1] = i end
+  local limit <const> = 1000000
+  local function too_many() error("Use a range of at most 1,000,000 values", 0) end
+  if (b * 1.0 - a) / step >= limit then too_many() end
+  for i = a, b, step do
+    if #out >= limit then too_many() end
+    out[#out + 1] = i
+  end
   return out
 end
 

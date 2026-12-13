@@ -49,7 +49,6 @@ enum Menus {
         item.keyEquivalentModifierMask = Keys.modifiers(mods)
     }
 
-    /// Title, state, enabled, subtitle, badge and icon from an item descriptor; shared with menu bar items.
     static func apply(_ item: NSMenuItem, _ a: [String: Any], fallback: String = "") {
         if item.title != a.str("name") { item.title = a.str("name") }
         item.state = a.bool("checked") ? .on : a.bool("mixed") ? .mixed : .off

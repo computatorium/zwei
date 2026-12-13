@@ -294,7 +294,6 @@ struct DisplayList {
     }
 
     nonisolated(unsafe) private static var symbols: [String: NSImage] = [:]
-    /// Set when the last render drew an image still loading.
     nonisolated(unsafe) private(set) static var missed = false
 
     static func symbol(_ name: String, _ size: CGFloat, _ w: UInt8, _ color: NSColor) -> NSImage? {
@@ -328,7 +327,6 @@ struct DisplayList {
 
 final class GlassPlates: NSView {
     private var panes: [NSGlassEffectView] = []
-    /// Opaque stand-ins for glass under a solid theme or Reduce Transparency.
     private var plates: [NSView] = []
     private let container = NSGlassEffectContainerView()
 

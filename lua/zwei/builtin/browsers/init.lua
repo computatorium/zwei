@@ -6,16 +6,12 @@ local ICON <const> = "symbol:safari"
 local CAPS <const> = { history = "history", bookmarks = "bookmarks", profiles = "profiles",
                        private = "private windows", url = "tab scripting" }
 
--- Every kit in the Browsers group, with the actions it offers in `can`.
 local providers, app_ids = {}, {}
 for _, name in ipairs(K.members("Browsers")) do
-  local m = K.meta(name)
-  if m then
-    local can = {}
-    for _, a in ipairs(m.actions) do can[a.name] = true end
-    can.private = can.private or can.window
-    providers[#providers + 1] = { name = m.name, title = m.title, icon = m.icon, apps = m.apps, can = can }
-    for _, id in ipairs(m.apps) do app_ids[id] = true end
+  local p = K._provider(name)
+  if p then
+    providers[#providers + 1] = p
+    for _, id in ipairs(p.apps) do app_ids[id] = true end
   end
 end
 
@@ -37,7 +33,6 @@ end)
 
 zwei._rpc["browsers.scripting"] = B.scripting
 
--- Enabled providers that are running, most recently used first.
 local function running(cap)
   local out, seen, list = {}, {}, with(cap)
   for _, id in ipairs(B.recent()) do
@@ -48,7 +43,6 @@ local function running(cap)
   return out
 end
 
--- The browser to act on: the most recently used running one, else the first enabled.
 local function current(cap) return running(cap)[1] or with(cap)[1] end
 
 local function invalidate()
@@ -84,12 +78,14 @@ end
 
 -- Items from one source of several browsers, run side by side; a browser that fails gives one row.
 local function gather(list, src, params)
-  local rows = zwei.all(zwei.tbl.map(list, function(p) return function() return K.items(p.name, src, params) end end))
+  local rows, errors = zwei.all(zwei.tbl.map(list, function(p) return function() return K.items(p.name, src, params) end end))
   local out = {}
-  for i, items in ipairs(rows) do
+  for i, p in ipairs(list) do
+    local items = rows[i]
+    if not items and errors and errors[i] then items = { zwei._task.error_row(errors[i], p.name) } end
     for _, it in ipairs(items or {}) do
-      it.badge = it.badge or (#list > 1 and list[i].title or nil)
-      it.section = list[i].title .. ((it.tab and it.tab.window_title ~= "") and (" › " .. it.tab.window_title) or "")
+      it.badge = it.badge or (#list > 1 and p.title or nil)
+      it.section = p.title .. ((it.tab and it.tab.window_title ~= "") and (" › " .. it.tab.window_title) or "")
       out[#out + 1] = B.fixable(it)
     end
   end
@@ -98,12 +94,23 @@ end
 
 local function working(items) return zwei.tbl.filter(items, function(it) return not it.disabled end) end
 
+local snapshot
+
 local function tabs()
   if not tabs_enabled() then return {} end
-  local at <const> = epoch
-  local out = zwei.store.cache("browsers.tabs:" .. at .. ":" .. B.closed, 4,
-                              function() return gather(running("tabs"), "tabs") end, { mem = true })
-  return at == epoch and out or {}
+  local s = snapshot
+  if not s or s.epoch ~= epoch or s.closed ~= B.closed
+     or (s.task:done() and (not s.at or zwei.time.now() - s.at >= 4)) then
+    s = { epoch = epoch, closed = B.closed }
+    snapshot = s
+    s.task = zwei.go(function()
+      local out = gather(running("tabs"), "tabs")
+      s.at = zwei.time.now()
+      return out
+    end)
+  end
+  local out = s.task:join()
+  return s.epoch == epoch and s.closed == B.closed and out or {}
 end
 
 local function bookmarks()
@@ -124,7 +131,8 @@ local function history(text)
     end)
   else
     out = gather(with("history"), "history", { query = text ~= "" and text or nil, profile = profile() })
-    last = { key = key, text = low, rows = out, at = os.time(), complete = text ~= "" and #out < 200 }
+    last = { key = key, text = low, rows = out, at = os.time(),
+             complete = text ~= "" and #out < 200 and not zwei.tbl.find(out, function(it) return it.disabled end) }
   end
   table.sort(out, function(a, b) return (a.time or 0) > (b.time or 0) end)
   local seen = {}
@@ -138,8 +146,8 @@ end
 local function copy(fmt)
   return function()
     local p = current("url")
-    local t = p and { url = K.run(p.name, "url"), title = K.run(p.name, "title") }
-    if not (t and t.url) then return zwei.toast("No browser tab is open", { kind = "warn", icon = ICON }) end
+    local t = p and K.run(p.name, "front")
+    if not (t and t.url and t.url ~= "") then return zwei.toast("No browser tab is open", { kind = "warn", icon = ICON }) end
     zwei.clip.copy(fmt(t), { icon = ICON })
   end
 end
@@ -147,7 +155,7 @@ end
 local function elsewhere()
   local p = current("url")
   local url = p and K.run(p.name, "url")
-  if not url then return zwei.toast("No browser tab is open", { kind = "warn", icon = ICON }) end
+  if not url or url == "" then return zwei.toast("No browser tab is open", { kind = "warn", icon = ICON }) end
   local items = {}
   for _, q in ipairs(with("any")) do
     if q ~= p then

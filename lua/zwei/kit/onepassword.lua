@@ -9,18 +9,23 @@ local account
 
 local function op(args)
   table.insert(args, 1, "op")
-  return u.sh(args, { timeout = 30 })
+  local r = zwei.proc.run(args, { timeout = 30 })
+  if not r.ok then error(zwei.str.trim(r.stderr), 0) end
+  return (r.stdout:gsub("\n$", ""))
 end
 
 -- Secrets go to the clipboard only: transient and concealed so clipboard history skips them, cleared after a while.
 local function secret(get, what, paste)
+  if zwei.headless then error("Use the Zwei app to copy a secret", 0) end
   zwei.go(function()
     local ok, v = pcall(get)
     if not ok or not v or v == "" then
       return zwei.toast(ok and ("This item has no " .. what) or tostring(v), { kind = "error", icon = "symbol:key" })
     end
-    zwei.clip.copy(v, { concealed = true, clear = tonumber(zwei.option.get("passwords.clear_after", 30)), paste = paste,
-                        toast = what, icon = "symbol:key" })
+    if not zwei.clip.copy(v, { concealed = true, clear = tonumber(zwei.option.get("passwords.clear_after", 30)), paste = paste,
+                             toast = what, icon = "symbol:key" }) then
+      zwei.toast("Could not " .. (paste and "paste " or "copy ") .. what, { kind = "error", icon = "symbol:key" })
+    end
   end)
 end
 
@@ -56,12 +61,12 @@ return {
   summary = "Items, passwords and codes through the op CLI",
   actions = {
     { "open", "Open 1Password", run = function() u.open(ID) end },
-    { "get", "Get Field", needs = "cli:op", returns = "field value",
+    { "get", "Get Field", needs = "cli:op", secret = true, returns = "field value",
       params = { { "item", "string", hint = "name or id" }, { "field", "string", default = "password" } },
       run = function(p) return op { "item", "get", p.item, "--fields", "label=" .. p.field, "--reveal" } end },
-    { "otp", "One-Time Code", needs = "cli:op", params = { { "item", "string" } }, returns = "current code",
+    { "otp", "One-Time Code", needs = "cli:op", secret = true, params = { { "item", "string" } }, returns = "current code",
       run = function(p) return op { "item", "get", p.item, "--otp" } end },
-    { "read", "Read Reference", needs = "cli:op", params = { { "ref", "string", "Reference", hint = "op://vault/item/field" } },
+    { "read", "Read Reference", needs = "cli:op", secret = true, params = { { "ref", "string", "Reference", hint = "op://vault/item/field" } },
       returns = "secret value", run = function(p) return op { "read", p.ref } end },
   },
   sources = {
@@ -80,25 +85,30 @@ return {
       item = function(it)
         local user, url = it.additional_information, website(it)
         local login = it.category == "LOGIN" or it.category == "PASSWORD"
+      local function show() open_item(it) end
         local actions = {
-          { "Paste Password", key = "cmd+enter", icon = "symbol:doc.on.clipboard",
-            run = function() secret(field(it.id, "password"), "password", true) end },
-          { "Copy Username", key = "cmd+u", icon = "symbol:person", run = function()
+        { "Open in 1Password", key = "cmd+shift+o", icon = "symbol:lock.open", run = show },
+      }
+      if login then
+        actions[#actions + 1] = { "Paste Password", key = "cmd+enter", icon = "symbol:doc.on.clipboard",
+                                  run = function() secret(field(it.id, "password"), "password", true) end }
+      end
+      if it.category == "LOGIN" then
+        actions[#actions + 1] = { "Copy Username", key = "cmd+u", icon = "symbol:person", run = function()
             if user and user ~= "" then return secret(function() return user end, "username") end
             secret(field(it.id, "username"), "username")
-          end },
-          { "Copy One-Time Code", key = "cmd+o", icon = "symbol:clock",
-            run = function() secret(function() return op { "item", "get", it.id, "--otp" } end, "one-time code") end },
-          { "Open in 1Password", key = "cmd+shift+o", icon = "symbol:lock.open", run = function() open_item(it) end },
-        }
+        end }
+        actions[#actions + 1] = { "Copy One-Time Code", key = "cmd+o", icon = "symbol:clock",
+          run = function() secret(function() return op { "item", "get", it.id, "--otp" } end, "one-time code") end }
+      end
         if url then
           actions[#actions + 1] = { "Open Website", key = "cmd+l", icon = "symbol:safari", run = function() zwei.open(url) end }
         end
         return {
           title = it.title, subtitle = join(login and user, (it.vault or {}).name),
           icon = ICONS[it.category] or "symbol:key", id = "1password." .. it.id,
-          keywords = { url or "", user or "" }, action = "Copy Password",
-          run = function() secret(field(it.id, "password"), "password") end,
+          keywords = { url or "", login and user or "" }, action = login and "Copy Password" or "Open in 1Password",
+          run = login and function() secret(field(it.id, "password"), "password") end or show,
           actions = actions,
         }
       end },

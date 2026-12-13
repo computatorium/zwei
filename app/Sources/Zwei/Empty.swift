@@ -1,6 +1,5 @@
 import AppKit
 
-/// A ContentUnavailableView-style placeholder for AppKit: symbol, title, one line and an optional button.
 final class EmptyState: NSView {
     private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")

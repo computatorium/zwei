@@ -37,16 +37,17 @@ end
 local function dir() return zwei.paths.data .. "/pads" end
 local function file(name) return dir() .. "/" .. name .. ".txt" end
 local function current() return zwei.store("calc").pad or "Scratch" end
-local function read(name) return zwei.fs.read(file(name)) or "" end
 local function write(name, text)
   local ok, err = zwei.fs.write(file(name), text, { atomic = true })
   if not ok then zwei.toast("Can't save the pad: " .. tostring(err), { kind = "error" }) end
+  return ok
 end
 
-local unsaved
+local unsaved <const> = {}
 local function flush()
-  if unsaved then write(unsaved.name, unsaved.text) end
-  unsaved = nil
+  for name, text in pairs(unsaved) do
+    if write(name, text) then unsaved[name] = nil end
+  end
 end
 local save_soon <const> = zwei.timer.debounce(1, flush)
 local function clean(name) return name and name:gsub("[/:]", "-"):gsub("^[%s.]+", ""):gsub("%s+$", "") or "" end
@@ -54,11 +55,15 @@ local function clean(name) return name and name:gsub("[/:]", "-"):gsub("^[%s.]+"
 local function open_pad(name, line)
   flush()
   name = name or current()
+  local p = file(name)
+  local text, err = unsaved[name], nil
+  if text == nil and zwei.fs.exists(p) then text, err = zwei.fs.read(p) end
+  if err then return zwei.toast("Can't open the pad: " .. tostring(err), { kind = "error" }) end
   zwei.store("calc").pad = name
-  local state = { text = read(name) }
+  local state = { text = text or "" }
   if line then
     state.text = state.text .. ((state.text == "" or state.text:sub(-1) == "\n") and "" or "\n") .. line
-    write(name, state.text)
+    if write(name, state.text) then unsaved[name] = nil else unsaved[name] = state.text end
   end
   local function eval() state.r = calc.pad(state.text) end
   eval()
@@ -68,7 +73,7 @@ local function open_pad(name, line)
       return zwei.ui.pad { value = state.text, answers = state.r.lines, spans = state.r.spans, focus = true, grow = true,
                            on = function(text)
                              state.text = text
-                             unsaved = { name = name, text = text }
+                             unsaved[name] = text
                              save_soon()
                              eval()
                            end }
@@ -83,7 +88,8 @@ local function pads()
   for _, e in ipairs(zwei.fs.list(dir()) or {}) do
     local name = e.name:match("^(.+)%.txt$")
     if name and not e.dir then
-      local first = (read(name):match("[^\n]*%S[^\n]*") or ""):match("^%s*(.-)%s*$")
+      local sample = unsaved[name] or zwei.fs.read(e.path, { max = 4096 }) or ""
+      local first = zwei.str.oneline(sample:match("[^\n]*%S[^\n]*") or "", 100)
       items[#items + 1] = {
         title = name, subtitle = first ~= "" and first or "Empty", icon = PAD_ICON, action = "Open",
         badge = name == current() and "Last Used" or nil, run = function() open_pad(name) end,
@@ -94,6 +100,7 @@ local function pads()
               if to == "" or to == name then return end
               local moved, err = zwei.fs.move(file(name), file(to), { exclusive = true })
               if not moved then return zwei.toast(err and ("Can't rename: " .. err) or ("A pad named " .. to .. " exists"), { kind = "error" }) end
+              unsaved[to], unsaved[name] = unsaved[name], nil
               if current() == name then zwei.store("calc").pad = to end
               zwei.refresh()
             end)
@@ -101,7 +108,10 @@ local function pads()
           { "Delete", icon = "symbol:trash", run = function()
             zwei.confirm("Delete " .. name .. "?", { ok = "Delete", danger = true }, function(yes)
               if yes then
-                zwei.fs.rm(file(name))
+                local ok, err = zwei.fs.trash(file(name))
+                if not ok then return zwei.toast(err or "Can't move the pad to Trash", { kind = "error" }) end
+                unsaved[name] = nil
+                if current() == name then zwei.store("calc").pad = nil end
                 zwei.refresh()
               end
             end)

@@ -122,10 +122,14 @@ final class StageView: NSView {
         let width = w > 0 ? CGFloat(w) : max(fit.width, 320)
         let height = h > 0 ? CGFloat(h) : (v as? ScrollNode)?.contentHeight(width: width) ?? fit.height
         size = NSSize(width: width, height: height)
+        if let focused = focusCanvas, !focused.isDescendant(of: v) {
+            focusCanvas = nil
+        }
         if focusCanvas == nil, let c = firstCanvas(v) {
             focusCanvas = c
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.window?.firstResponder === self || self.window?.firstResponder === self.window
+                guard let self, self.focusCanvas === c, c.window === self.window,
+                      self.window?.firstResponder === self || self.window?.firstResponder === self.window
                 else { return }
                 self.window?.makeFirstResponder(c)
             }
@@ -185,6 +189,8 @@ final class StageView: NSView {
 
     // MARK: tree
 
+    private func canvasTarget(_ n: [String: Any]) -> String { "node:\(app):\(n.int("id"))" }
+
     private func make(_ kind: String, _ n: [String: Any]) -> NSView & Node {
         switch kind {
         case "vstack", "hstack": return StackNode(kind)
@@ -204,7 +210,7 @@ final class StageView: NSView {
         case "spacer": return SpacerNode()
         case "card": return CardNode()
         case "scroll": return ScrollNode()
-        case "canvas": return CanvasNode(target: "node:\(app):\(n.int("id"))")
+        case "canvas": return CanvasNode(target: canvasTarget(n))
         case "key": return KeyNode()
         case "color": return ColorNode()
         case "stepper": return StepperNode(duration: false)
@@ -216,7 +222,12 @@ final class StageView: NSView {
     func build(_ n: [String: Any], reuse: NSView?) -> NSView {
         let kind = n.str("t")
         let view: NSView & Node
-        if let r = reuse as? (NSView & Node), r.kind == kind { view = r } else { view = make(kind, n) }
+        if let r = reuse as? (NSView & Node), r.kind == kind,
+           (r as? CanvasNode).map({ $0.canvas.target == canvasTarget(n) }) != false {
+            view = r
+        } else {
+            view = make(kind, n)
+        }
         view.box.id = n.int("id")
         view.apply(n, self)
         if let button = view as? ButtonNode, n.str("style") == "primary", primaryButton == nil { primaryButton = button }
@@ -367,7 +378,6 @@ func wrappedFrames(_ sizes: [CGSize], width: CGFloat, gap: CGFloat, equal: Bool,
     }
 }
 
-/// A horizontal row whose children keep their fitting widths and continue on another line.
 final class WrapNode: NSView, Node, Container {
     let kind = "wrap"
     private var gap: CGFloat = 8
@@ -695,7 +705,6 @@ final class ProgressNode: NSProgressIndicator, Node {
     }
 }
 
-/// A rule in the theme's hairline colour, as the launcher draws its dividers.
 final class DividerNode: NSBox, Node {
     let kind = "divider"
     func apply(_ n: [String: Any], _ stage: StageView) {
@@ -793,7 +802,6 @@ final class CardNode: NSView, Node, Container, FillColumn {
         inner.edgeInsets = insets(n["pad"] ?? NSNumber(value: 12))
     }
 
-    /// Resolves the dynamic colours for this view's appearance in one place.
     private func paint() {
         guard let l = surface?.layer, !(surface is NSGlassEffectView) else { return }
         let t = Theme.of(window)

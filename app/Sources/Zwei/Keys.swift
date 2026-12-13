@@ -19,7 +19,6 @@ enum Keys {
         "f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4, "f5": kVK_F5, "f6": kVK_F6, "f7": kVK_F7,
         "f8": kVK_F8, "f9": kVK_F9, "f10": kVK_F10, "f11": kVK_F11, "f12": kVK_F12,
     ]
-    /// Keypad keys read as the keys they type.
     private static let keypad: [Int: String] = [
         kVK_ANSI_KeypadEnter: "enter", kVK_ANSI_Keypad0: "0", kVK_ANSI_Keypad1: "1", kVK_ANSI_Keypad2: "2", kVK_ANSI_Keypad3: "3",
         kVK_ANSI_Keypad4: "4", kVK_ANSI_Keypad5: "5", kVK_ANSI_Keypad6: "6", kVK_ANSI_Keypad7: "7", kVK_ANSI_Keypad8: "8",
@@ -81,7 +80,6 @@ enum Keys {
         return typed[code] ?? physical
     }
 
-    /// The key code that types `key` on the current layout.
     static func code(_ key: String) -> Int? {
         guard key.count == 1, !positional.contains(key) else { return codes[key] }
         if !layoutLoaded { loadLayout() }
@@ -244,7 +242,6 @@ enum Hotkeys {
         }
     }
 
-    /// Binds again the chords whose key moved with a keyboard layout switch.
     static func rebind() {
         for entry in refs.values where combination(entry.chord).map({ $0.code != entry.code }) ?? false {
             _ = bind(entry.id, entry.chord, exclusive: entry.exclusive)

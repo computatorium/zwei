@@ -10,18 +10,20 @@ use nucleo_matcher::{Matcher, Utf32String};
 use serde_json::{json, Value as JV};
 use std::cell::{OnceCell, RefCell};
 use std::cmp::{Ordering as CmpOrdering, Reverse};
-use std::collections::BinaryHeap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::{BinaryHeap, VecDeque};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Longest line passed on from a child's output.
-const MAX_LINE: u64 = 1 << 20;
+const MAX_LINE: usize = 1 << 20;
+const MAX_OUTPUT: usize = 16 << 20;
 
 fn rt<E: std::fmt::Display>(e: E) -> mlua::Error {
     mlua::Error::runtime(e.to_string())
@@ -87,58 +89,149 @@ fn terminal() -> bool {
     *TTY.get_or_init(|| std::fs::File::open("/dev/tty").is_ok())
 }
 
-/// A pipe read on its own thread, so a grandchild that keeps it open can't hold up the caller.
-struct Drain {
-    buf: Arc<Mutex<Vec<u8>>>,
-    done: mpsc::Receiver<std::io::Result<()>>,
-}
-
-fn drain(pipe: Option<impl Read + Send + 'static>) -> Drain {
-    let (buf, (tx, done)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel());
-    let Some(mut r) = pipe else {
-        let _ = tx.send(Ok(()));
-        return Drain { buf, done };
+/// A descendant can inherit the pipe. Stop on idle after the child exits.
+fn read_pipe(
+    mut pipe: impl Read + AsRawFd,
+    pid: &ChildPid,
+    mut consume: impl FnMut(&[u8]) -> bool,
+) -> io::Result<()> {
+    let mut fd = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
     };
-    let out = buf.clone();
-    std::thread::spawn(move || {
-        let mut chunk = [0u8; 16 << 10];
-        let res = loop {
-            match r.read(&mut chunk) {
-                Ok(0) => break Ok(()),
-                Ok(n) => lock(&out).extend_from_slice(&chunk[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => break Err(e),
+    let mut chunk = [0; 16 << 10];
+    let mut remaining = Duration::from_secs(2);
+    loop {
+        let exited = pid.exited().then(Instant::now);
+        // SAFETY: pipe owns fd throughout the poll.
+        match unsafe { libc::poll(&mut fd, 1, 200) } {
+            -1 => {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+                continue;
             }
-        };
-        let _ = tx.send(res);
-    });
-    Drain { buf, done }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-impl Drain {
-    /// After the child exits: wait for EOF while output still flows, at most two seconds.
-    fn take(self) -> std::io::Result<Vec<u8>> {
-        let end = Instant::now() + Duration::from_secs(2);
-        let mut seen = usize::MAX;
-        loop {
-            match self.done.recv_timeout(Duration::from_millis(100)) {
-                Ok(Err(e)) => return Err(e),
-                Ok(Ok(())) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let len = lock(&self.buf).len();
-                    if len == seen || Instant::now() >= end {
-                        break;
-                    }
-                    seen = len;
+            0 if exited.is_some() => break,
+            0 => continue,
+            _ => {}
+        }
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Some(start) = exited {
+                    remaining = remaining.saturating_sub(start.elapsed());
+                }
+                if !consume(&chunk[..n]) || remaining.is_zero() {
+                    break;
                 }
             }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
-        Ok(std::mem::take(&mut *lock(&self.buf)))
     }
+    Ok(())
+}
+
+fn drain(
+    pipe: Option<impl Read + AsRawFd + Send + 'static>,
+    pid: ChildPid,
+    mut records: Option<usize>,
+) -> std::thread::JoinHandle<io::Result<(Vec<u8>, bool)>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let Some(pipe) = pipe else {
+            return Ok((buf, false));
+        };
+        let mut valid = 0;
+        let mut overflow = false;
+        read_pipe(pipe, &pid, |chunk| {
+            let n = chunk.len().min(MAX_OUTPUT - buf.len());
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(left) = &mut records {
+                for (i, &b) in chunk[..n].iter().enumerate() {
+                    if b == 0 {
+                        valid = buf.len() - n + i + 1;
+                        *left -= 1;
+                        if *left == 0 {
+                            pid.signal(libc::SIGKILL);
+                            return false;
+                        }
+                    }
+                }
+            }
+            overflow = n < chunk.len();
+            if overflow {
+                pid.signal(libc::SIGKILL);
+            }
+            !overflow
+        })?;
+        if overflow {
+            return Err(io::Error::other("Command output exceeded 16 MiB"));
+        }
+        if records.is_some() {
+            buf.truncate(valid);
+        }
+        Ok((buf, records == Some(0)))
+    })
+}
+
+fn stream(
+    pipe: impl Read + AsRawFd + Send + 'static,
+    pid: ChildPid,
+    sp: crate::state::Spawner,
+    id: u64,
+    epoch: u64,
+    kind: &'static str,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut pending = VecDeque::<mpsc::Receiver<()>>::new();
+        let mut batch = Vec::new();
+        let mut line = Vec::new();
+        let mut post = |lines: Vec<String>| {
+            if pending.len() == 8 && pending.pop_front().unwrap().recv().is_err() {
+                return false;
+            }
+            let (tx, rx) = mpsc::channel();
+            pending.push_back(rx);
+            sp.post(Box::new(move |core| {
+                for line in lines {
+                    core.finish(id, epoch, vec![JV::from(kind), JV::String(line)], false);
+                }
+                let _ = tx.send(());
+            }));
+            true
+        };
+        let _ = read_pipe(pipe, &pid, |mut chunk| {
+            while !chunk.is_empty() {
+                let part = &chunk[..chunk.len().min(MAX_LINE - line.len())];
+                let n = part
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .map_or(part.len(), |i| i + 1);
+                line.extend_from_slice(&part[..n]);
+                chunk = &chunk[n..];
+                if line.len() == MAX_LINE || line.ends_with(b"\n") {
+                    batch.push(
+                        String::from_utf8_lossy(&line)
+                            .trim_end_matches(['\n', '\r'])
+                            .to_string(),
+                    );
+                    line.clear();
+                    if batch.len() == 32 && !post(std::mem::take(&mut batch)) {
+                        return false;
+                    }
+                }
+            }
+            batch.is_empty() || post(std::mem::take(&mut batch))
+        });
+        if !line.is_empty() {
+            post(vec![String::from_utf8_lossy(&line)
+                .trim_end_matches('\r')
+                .to_string()]);
+        }
+    })
 }
 
 /// Drain both pipes while the child is running, then retire its PID and reap it.
@@ -162,42 +255,22 @@ fn collect(
                 && pid.signal(libc::SIGKILL)
         })
     });
-    let stderr = drain(child.stderr.take());
-    let mut capped = false;
-    let (stdout, rest) = match (records, child.stdout.take()) {
-        (Some(limit), Some(pipe)) => {
-            let mut reader = BufReader::new(pipe);
-            let mut bytes = Vec::new();
-            let mut valid = 0;
-            for i in 0..limit {
-                match reader.read_until(0, &mut bytes) {
-                    Ok(n) if n > 0 && bytes.last() == Some(&0) => valid = bytes.len(),
-                    _ => break,
-                }
-                if i + 1 == limit {
-                    capped = true;
-                    pid.signal(libc::SIGKILL);
-                }
-            }
-            bytes.truncate(valid);
-            (Some(Ok(bytes)), None)
-        }
-        (_, pipe) => (None, Some(drain(pipe))),
-    };
+    let stderr = drain(child.stderr.take(), pid.clone(), None);
+    let stdout = drain(child.stdout.take(), pid.clone(), records);
     let status = pid.wait(&mut child);
     drop(done);
     let timed_out = deadline.is_some_and(|t| t.join().unwrap_or(false));
-    let stdout = stdout.unwrap_or_else(|| rest.map_or(Ok(Vec::new()), Drain::take));
-    let stderr = stderr.take();
+    let stdout = stdout.join().unwrap();
+    let stderr = stderr.join().unwrap();
     match (status, stdout, stderr) {
-        (Ok(status), Ok(stdout), Ok(stderr)) => {
+        (Ok(status), Ok((stdout, capped)), Ok((stderr, _))) => {
             let stderr = if timed_out {
                 format!("timed out after {timeout}s")
             } else {
                 String::from_utf8_lossy(&stderr).into_owned()
             };
             json!({
-                "ok": capped || status.success(), "code": status.code().unwrap_or(-1),
+                "ok": !timed_out && (capped || status.success()), "code": status.code().unwrap_or(-1),
                 "stdout": String::from_utf8_lossy(&stdout), "stderr": stderr,
             })
         }
@@ -571,18 +644,29 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
         } else {
-            piped(&mut c, true);
+            let output = |key| {
+                if opts
+                    .as_ref()
+                    .is_some_and(|o| matches!(o.raw_get::<LV>(key), Ok(LV::Function(_))))
+                {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                }
+            };
+            c.stdin(Stdio::piped())
+                .stdout(output("on_out"))
+                .stderr(output("on_err"));
         }
+        let callback = lua.create_registry_value(cb)?;
         let mut child = c.spawn().map_err(rt)?;
         let (id, raw_pid) = (st.next_id(), child.id());
         let pid = ChildPid::new(&child);
-        st.callbacks
-            .borrow_mut()
-            .insert(id, lua.create_registry_value(cb)?);
+        st.callbacks.borrow_mut().insert(id, callback);
         if !detach {
             // Writes go through a thread so a child that stops reading can't block the caller.
             let stdin = child.stdin.take().map(|mut pipe| {
-                let (tx, rx) = mpsc::channel::<Vec<u8>>();
+                let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
                 std::thread::spawn(move || {
                     for bytes in rx {
                         if pipe.write_all(&bytes).is_err() {
@@ -601,56 +685,22 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             );
         }
         let (sp, epoch) = (st.spawner.clone(), st.epoch.get());
-        let pipe = |r: Option<Box<dyn Read + Send>>, kind: &'static str| {
-            let sp = sp.clone();
-            r.map(|r| {
-                std::thread::spawn(move || {
-                    let mut reader = BufReader::new(r);
-                    let mut buf = Vec::new();
-                    loop {
-                        buf.clear();
-                        match reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                let line = String::from_utf8_lossy(&buf)
-                                    .trim_end_matches(['\n', '\r'])
-                                    .to_string();
-                                sp.post(Box::new(move |core| {
-                                    core.finish(id, epoch, vec![json!(kind), json!(line)], false)
-                                }));
-                            }
-                        }
-                    }
-                })
-            })
-        };
-        let out = pipe(
-            child
-                .stdout
-                .take()
-                .map(|s| Box::new(s) as Box<dyn Read + Send>),
-            "out",
-        );
-        let err = pipe(
-            child
-                .stderr
-                .take()
-                .map(|s| Box::new(s) as Box<dyn Read + Send>),
-            "err",
-        );
-        let sp = sp.clone();
+        let out = child
+            .stdout
+            .take()
+            .map(|r| stream(r, pid.clone(), sp.clone(), id, epoch, "out"));
+        let err = child
+            .stderr
+            .take()
+            .map(|r| stream(r, pid.clone(), sp.clone(), id, epoch, "err"));
         std::thread::spawn(move || {
             let code = pid
                 .wait(&mut child)
                 .ok()
                 .and_then(|s| s.code())
                 .unwrap_or(-1);
-            // A grandchild may keep the pipes open; don't wait for it.
-            let end = Instant::now() + Duration::from_secs(2);
-            while [&out, &err].into_iter().flatten().any(|t| !t.is_finished())
-                && Instant::now() < end
-            {
-                std::thread::sleep(Duration::from_millis(20));
+            for reader in [out, err].into_iter().flatten() {
+                let _ = reader.join();
             }
             sp.post(Box::new(move |core| {
                 core.st.procs.borrow_mut().remove(&id);
@@ -670,9 +720,10 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             if bytes.is_empty() {
                 return Ok(p.stdin.take().is_some());
             }
-            Ok(p.stdin
-                .as_ref()
-                .is_some_and(|tx| tx.send(bytes.to_vec()).is_ok()))
+            Ok(bytes.len() <= MAX_LINE
+                && p.stdin
+                    .as_ref()
+                    .is_some_and(|tx| tx.try_send(bytes.to_vec()).is_ok()))
         }
     );
     native!("proc_kill", |_l, st, (id, sig): (u64, Option<i32>)| {
@@ -970,23 +1021,25 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         }));
         Ok(())
     });
+    native!("store_sync", |_l, _st, (): ()| {
+        crate::writer::sync();
+        Ok(())
+    });
     native!("store_write", |_l,
                             st,
-                            (path, value, origin): (
+                            (path, text, origin): (
         String,
-        LV,
+        String,
         String
     )| {
-        let (data, sp) = (to_json(&value), st.spawner.clone());
+        let sp = st.spawner.clone();
         crate::writer::submit(Box::new(move || {
-            let res = serde_json::to_vec(&data)
-                .map_err(|e| e.to_string())
-                .and_then(|b| {
-                    crate::writer::atomic(&crate::paths::expand(&path), &b)
-                        .map_err(|e| e.to_string())
-                });
-            if let Err(e) = res {
-                sp.post(Box::new(move |core| core.st.report(&origin, &e)));
+            if let Err(err) =
+                crate::writer::atomic_mode(&crate::paths::expand(&path), text.as_bytes(), 0o600)
+            {
+                sp.post(Box::new(move |core| {
+                    core.st.report(&origin, &err.to_string())
+                }));
             }
         }));
         Ok(())
@@ -1027,12 +1080,12 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         .create_sequence_from(runtime::list(&prefix)));
     native!("types_entries", |lua, _st, _a: ()| {
         let out = lua.create_table()?;
-        for e in runtime::entries(&runtime::type_files()) {
+        for e in runtime::type_entries() {
             let t = lua.create_table()?;
-            t.raw_set("name", e.name)?;
-            t.raw_set("sig", e.sig)?;
+            t.raw_set("name", e.name.as_str())?;
+            t.raw_set("sig", e.sig.as_str())?;
             t.raw_set("doc", e.doc.join("\n"))?;
-            t.raw_set("file", e.file)?;
+            t.raw_set("file", e.file.as_str())?;
             t.raw_set("line", e.line)?;
             out.raw_push(t)?;
         }
@@ -1408,6 +1461,21 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
             Err(e) => fail(lua, e),
         }
     });
+    pure!("fs_temp", |lua, (dir, folder): (String, Option<bool>)| {
+        let dir = crate::paths::expand(&dir);
+        let result = if folder.unwrap_or(false) {
+            crate::writer::temp_dir(&dir)
+        } else {
+            crate::writer::temp(&dir, 0o600).map(|(path, _)| path)
+        };
+        match result {
+            Ok(p) => Ok((
+                LV::String(lua.create_string(p.as_os_str().as_encoded_bytes())?),
+                LV::Nil,
+            )),
+            Err(e) => fail(lua, e),
+        }
+    });
     pure!("fs_write", |lua,
                        (p, data, mode): (
         String,
@@ -1509,6 +1577,7 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
         let t = lua.create_table()?;
         t.raw_set("size", m.len())?;
         t.raw_set("dir", m.is_dir())?;
+        t.raw_set("file", m.is_file())?;
         t.raw_set(
             "link",
             std::fs::symlink_metadata(&path).is_ok_and(|l| l.file_type().is_symlink()),
@@ -1566,12 +1635,70 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
         };
         out.map_err(rt)
     });
-    pure!(
-        "json_decode",
-        |lua, s: mlua::LuaString| match serde_json::from_slice::<JV>(&s.as_bytes()) {
-            Ok(v) => Ok((from_json(lua, &v)?, LV::Nil)),
-            Err(e) => fail(lua, e),
-        }
-    );
+    n.raw_set("json_null", LV::NULL)?;
+    pure!("json_decode", |lua,
+                          (s, array): (
+        mlua::LuaString,
+        Option<Table>
+    )| match serde_json::from_slice::<JV>(&s.as_bytes()) {
+        Ok(v) => Ok((crate::conv::decode(lua, &v, array.as_ref())?, LV::Nil)),
+        Err(e) => fail(lua, e),
+    });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_round_trip() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let native = lua.create_table()?;
+        install_pure(&lua, &native, None)?;
+        lua.globals().set("_zwei_native", native)?;
+        let json: Table = lua
+            .load(include_str!("../../../lua/zwei/json.lua"))
+            .eval()?;
+        lua.globals().set("json", json)?;
+        lua.load(
+            r#"
+            local s = '{"a":[null,{},[],null],"b":null}'
+            local v = json.decode(s)
+            assert(v.b == json.null and v.a[4] == json.null and #v.a == 4)
+            assert(json.encode(v.a) == '[null,{},[],null]')
+            assert(json.decode(json.encode(v)).b == json.null)
+            assert(json.decode('null') == json.null)
+            assert(json.encode({}) == '{}')
+            assert(_zwei_native.json_decode('null') == nil)
+        "#,
+        )
+        .exec()?;
+        assert!(from_json(&lua, &JV::Null)?.is_nil());
+        Ok(())
+    }
+
+    fn run(script: &str, records: Option<usize>) -> JV {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script]).process_group(0);
+        piped(&mut c, false);
+        let child = c.spawn().unwrap();
+        let pid = ChildPid::new(&child);
+        collect(child, pid, None, 5.0, records)
+    }
+
+    #[test]
+    fn bounded_output() {
+        for (script, records) in [
+            ("exec /usr/bin/yes", Some(1)),
+            ("exec /usr/bin/yes >&2", None),
+        ] {
+            let result = run(script, records);
+            assert_eq!(result["ok"], false);
+            assert_eq!(result["stderr"], "Command output exceeded 16 MiB");
+        }
+        let result = run(r"printf 'a\000b\000c'", Some(2));
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["stdout"], "a\0b\0");
+    }
 }

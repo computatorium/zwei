@@ -494,6 +494,7 @@ function zwei.timer.throttle(secs, fn) end
 
 ---@class zwei.proc
 zwei.proc = {}
+---Buffered output is limited to 16 MiB per stream. Use spawn for longer output.
 ---@async
 ---@overload fun(cmd: zwei.ProcessCommand, cb: fun(result: zwei.ProcessResult)): zwei.Cancel
 ---@overload fun(cmd: zwei.ProcessCommand, opts: zwei.ProcessOptions?, cb: fun(result: zwei.ProcessResult)): zwei.Cancel
@@ -516,7 +517,7 @@ function zwei.proc.sh(cmd, opts) end
 function zwei.sh(cmd, opts) end
 ---`detach` drops the pipes and keeps the command running through reloads and after Zwei quits; `kill` doesn't reach it.
 ---@param opts {cwd: string?, env: table?, on_out: fun(line: string)?, on_err: fun(line: string)?, on_exit: fun(code: integer)?, detach: boolean?}?
----@return {pid: integer, write: fun(self, s: string), kill: fun(self, sig: integer?)}
+---@return {pid: integer, write: fun(self, s: string): boolean, kill: fun(self, sig: integer?)}
 function zwei.proc.spawn(cmd, opts) end
 ---@return string?
 function zwei.proc.which(name) end
@@ -547,7 +548,7 @@ function zwei.fs.read(path, opts) end
 function zwei.fs.write(path, data, opts) end
 ---@return boolean
 function zwei.fs.exists(path) end
----@return {size: integer, dir: boolean, link: boolean, mtime: integer}?
+---@return {size: integer, file: boolean, dir: boolean, link: boolean, mtime: integer}?
 function zwei.fs.stat(path) end
 ---A path in the temp folder: `name`, or a fresh unique name.
 ---@param name string?
@@ -606,6 +607,7 @@ function zwei.path.short(p) end
 function zwei.path.split(name) end
 
 ---@class zwei.json
+---@field null lightuserdata JSON null, distinct from a missing value
 zwei.json = {}
 ---@return string
 function zwei.json.encode(v, pretty) end
@@ -625,7 +627,8 @@ function zwei.http.post(url, body, opts, cb) end
 ---@async
 function zwei.http.request(req, cb) end
 ---@async
-function zwei.http.download(url, path, cb) end
+---@param exclusive boolean? Fail if the destination exists.
+function zwei.http.download(url, path, cb, exclusive) end
 
 ---@class zwei.url
 zwei.url = {}
@@ -683,7 +686,7 @@ function zwei.store.secret(key, value, opts) end
 zwei.sql = {}
 ---@class zwei.SqlDb
 local SqlDb = {}
----Rows as tables keyed by column name, or nil and the error. `params` binds `?`/`?N` (a list) or `:name` (keys).
+---Rows keyed by column name. Bind with a list in SQLite slot order or a table keyed by parameter name.
 ---@async
 ---@param params table?
 ---@return table[]? rows, string? err
@@ -803,6 +806,7 @@ function zwei.tbl.get(t, path) end
 ---@return table
 function zwei.tbl.set(t, path, value) end
 ---@return integer[]
+---Up to one million values.
 function zwei.tbl.range(from, to, step) end
 function zwei.tbl.reverse(t) end
 ---@param deep boolean?
@@ -977,6 +981,7 @@ function zwei.calc.eval(expr, opts) end
 ---@class zwei.CalcLine
 ---@field kind "blank"|"heading"|"comment"|"prose"|"result"|"error"|"def"
 ---@field text string? the answer as shown
+---@field short string? compact answer with unit
 ---@field plain string? the answer to copy
 ---@field err string? why the line has no answer
 
@@ -994,6 +999,7 @@ zwei.clip = {}
 function zwei.clip.get(kind) end
 ---`transient` and `concealed` tell clipboard managers, Zwei's history included, to skip the copy.
 ---`clear` empties the clipboard after that many seconds unless something else was copied since.
+---Protected and timed copies need the app and return false when running headless.
 ---@param value string|{text: string?, image: string?, files: string[]?}
 ---@param opts {transient: boolean?, concealed: boolean?, clear: number?}?
 function zwei.clip.set(value, opts) end
@@ -1074,6 +1080,9 @@ function zwei.app.open(target, opts, cb) end
 
 ---@class zwei.Win
 ---@field id integer
+---@field minimized boolean
+---@field onscreen boolean? visible in the current Space
+---@field fullscreen boolean? available for visible windows with layout enabled
 ---@field title string
 ---@field app string
 ---@field pid integer
@@ -1092,6 +1101,7 @@ zwei.win = {}
 ---Position names for `Win:move`, in menu order.
 ---@type string[]
 zwei.win.positions = {}
+---@param opts {pid: integer?, layout: boolean?}?
 ---@return zwei.Win[]
 function zwei.win.list(opts) end
 ---@return zwei.Win?
@@ -1167,6 +1177,7 @@ function zwei.win.switcher.snapshot(path) end
 
 ---@class zwei.screen
 zwei.screen = {}
+---@return {id: string?, name: string, builtin: boolean?, scale: number, frame: table, visible: table}[]
 function zwei.screen.list() end
 function zwei.screen.main() end
 function zwei.screen.at(x, y) end

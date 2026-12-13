@@ -206,11 +206,14 @@ local function open(tree, bindings, done)
   local finished = false
   local hidden = not zwei.visible()
   local title = tree.props.title or "Designed Form"
+  local view_id
+  local function dismiss()
+    if N.view_remove(view_id) and hidden and N.view_depth() == 0 then zwei.hide() end
+  end
   local function finish(event)
     if finished or event == "none" then return end
     finished = true
-    zwei.pop()
-    if hidden then zwei.hide() end
+    dismiss()
     if event == "cancel" then done(nil) else done(values) end
   end
 
@@ -270,7 +273,7 @@ local function open(tree, bindings, done)
     return component
   end
 
-  local view = zwei.push {
+  local view, id = require("zwei.view").push {
     title = title, icon = "symbol:list.bullet.rectangle",
     size = { tree.props.width or 480, tree.props.height },
     ui = function() return build(tree) end,
@@ -278,9 +281,14 @@ local function open(tree, bindings, done)
       if not finished then finished = true done(nil) end
     end,
   }
+  view_id = id
   zwei.show()
   return view._id, { title = title, depth = N.view_depth(), text = "", placeholder = "",
-                     data = { kind = "app", app = view._id, icon = "symbol:list.bullet.rectangle", input = false } }
+                     data = { kind = "app", app = view._id, icon = "symbol:list.bullet.rectangle", input = false } }, function()
+    if finished then return end
+    finished = true
+    dismiss()
+  end
 end
 
 local preview
@@ -310,7 +318,10 @@ function M._run(path)
   if not s then error(err, 0) end
   local tree, problem, bindings = M.read(s)
   if not tree then error(problem or "This workflow has no managed form. Use the Designed Form template.", 0) end
-  return task.suspend(function(done) open(tree, bindings, done) end)
+  return task.suspend(function(done)
+    local _, _, cancel = open(tree, bindings, done)
+    return cancel
+  end)
 end
 
 local null <const> = 0 / 0

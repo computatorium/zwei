@@ -79,7 +79,8 @@ final class HelpModel: ObservableObject {
         if expanded.remove(id) != nil { return }
         if outlines[id] == nil {
             let rows = Self.call("help.outline", ["id": id]) as? [[String: Any]] ?? []
-            outlines[id] = headings(rows)
+            let outline = headings(rows)
+            if !outline.isEmpty { outlines[id] = outline }
         }
         if outlines[id]?.isEmpty == false { expanded.insert(id) }
     }
@@ -158,7 +159,6 @@ final class HelpModel: ObservableObject {
         go(hit.page, hit.anchor.isEmpty ? nil : hit.anchor)
     }
 
-    /// Debounced so typing doesn't run a full index scan per keystroke.
     private func search() {
         pendingSearch?.cancel()
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -206,6 +206,28 @@ final class HelpModel: ObservableObject {
         }
         while out.hasSuffix("-") { out.removeLast() }
         return out
+    }
+
+    private static func tableCells(_ line: String) -> [String] {
+        var cells: [String] = [], cell = ""
+        var escaped = false
+        for c in line.dropFirst() {
+            if escaped {
+                if c != "|" { cell.append("\\") }
+                cell.append(c)
+                escaped = false
+            } else if c == "\\" {
+                escaped = true
+            } else if c == "|" {
+                cells.append(cell.trimmingCharacters(in: .whitespaces))
+                cell = ""
+            } else {
+                cell.append(c)
+            }
+        }
+        if escaped { cell.append("\\") }
+        if !cell.isEmpty || !line.hasSuffix("|") { cells.append(cell.trimmingCharacters(in: .whitespaces)) }
+        return cells
     }
 
     static func parse(_ text: String, anchors: [Int: String] = [:]) -> [HelpBlock] {
@@ -256,9 +278,8 @@ final class HelpModel: ObservableObject {
                 flush()
                 var rows: [[String]] = []
                 while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
-                    let cells = lines[i].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "|"))
-                        .components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-                    if !cells.allSatisfy({ !$0.isEmpty && Set($0).isSubset(of: Set("-: ")) }) { rows.append(cells) }
+                    let cells = tableCells(lines[i].trimmingCharacters(in: .whitespaces))
+                    if !cells.isEmpty && !cells.allSatisfy({ !$0.isEmpty && Set($0).isSubset(of: Set("-: ")) }) { rows.append(cells) }
                     i += 1
                 }
                 out.append(.table(rows))
@@ -613,7 +634,6 @@ enum Help {
         if let window { Windows.present(window) }
     }
 
-    /// Items for the main menu's Help menu.
     static func menu() -> NSMenu {
         let m = NSMenu(title: "Help")
         let i = NSMenuItem(title: "Zwei Help", action: #selector(HelpTarget.openHelp(_:)), keyEquivalent: "?")

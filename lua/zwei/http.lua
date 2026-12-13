@@ -63,20 +63,21 @@ function M.post(url, body, opts, cb)
   return M.request(req, cb)
 end
 
-function M.download(url, path, cb)
+function M.download(url, path, cb, exclusive)
   return task.call(function(done)
     local dest = N.expand(path)
-    local dir = zwei.path.dir(dest)
-    if dir == "" then dir = "/" elseif dir:sub(1, 1) ~= "/" then dir = "./" .. dir end
-    local temp = N.proc_run_sync({ "/usr/bin/mktemp", zwei.path.join(dir, ".zwei-download.XXXXXXXX") }, {})
-    if not temp.ok then done(nil, "Could not create a download in the destination folder"); return end
-    local staging = temp.stdout:gsub("\n$", "")
+    local staging, why = N.fs_temp(zwei.path.dir(dest))
+    if not staging then done(nil, why); return end
     local cancelled = false
     local id = N.proc_run({ "curl", "-q", "-fsSL", "--globoff", "--proto", "=https,http", "--proto-redir", "=https,http",
                             "-o", staging, "--", url }, {}, function(r)
       if cancelled then os.remove(staging); return end
       local ok, err
-      if r.ok then ok, err = os.rename(staging, dest) else err = r.stderr:gsub("%s+$", "") end
+      if r.ok then
+        ok, err = (exclusive and N.fs_move_exclusive or os.rename)(staging, dest)
+      else
+        err = r.stderr:gsub("%s+$", "")
+      end
       if ok then done(path) else os.remove(staging); done(nil, err) end
     end)
     return function() cancelled = true; N.proc_kill(id); os.remove(staging) end

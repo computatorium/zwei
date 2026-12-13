@@ -22,7 +22,9 @@ Type a calculation in the launcher and the answer is the first result. Press Ret
 | `5 squared`, `2 to the power of 10` | 25, 1,024 |
 | `half of 80`, `½ of 80`, `twice 21` | 40, 40, 42 |
 | `1_000 x 3`, `6 × 7`, `√16`, `π` | 3,000, 42, 4, 3.1415926536 |
-| `what is 2+2`, `=2+2`, `2+2=` | 4 |
+| `what is 2+2`, `2+2=` | 4 |
+
+A leading `=` opens the Lua console. Put `=` at the end to stay in calculator search.
 
 Answers can be shown another way: `255 in hex`, `255 to binary`, `255 in oct`, `0.75 to fraction`, `0.25 to %`, `1/3 to 3 decimals`, `pi to 4 dp`, `1234567 in sci`.
 
@@ -43,7 +45,7 @@ Both `1,234.5` and `1.234,5` are read as numbers. **Decimal Separator** picks th
 Write a quantity with a unit; add `to` or `in` and a unit to convert it. A quantity on its own shows its common counterpart, so `10 km` answers in miles.
 
 - `1.8 m to ft`, `5 ft 10 in to cm`, `180 cm in ft and in`
-- `-40 °C to F`, `98.6 fahrenheit in celsius`, `37c`
+- `-40 °C to F`, `98.6 fahrenheit in celsius`, `37c`. Lowercase `f` means feet when converting to a length, as in `10f in m`.
 - `60 mph in m/s`, `8 L/100km to mpg`, `1 Gbps to MB/s`, `3 GB in MiB`
 - `1 acre in m²`, `1 cup + 2 tbsp in ml`, `10 kg in lb and oz`, `1 bar to psi`
 - `90 minutes in hours and minutes`, `100000 s in d h min s`
@@ -86,7 +88,7 @@ line2 * 12
 - Variables and functions defined in the pad work on the lines below them.
 - Lines that aren't math stay as plain text.
 
-Pads are plain text files in Zwei's data folder (`pads/`), saved a second after you stop typing. Press → on **Calculator** to choose, rename or start another pad. **Open in Calculator** on a launcher answer adds that calculation to the pad.
+Pads are plain text files in Zwei's data folder (`pads/`), saved a second after you stop typing. Press → on **Calculator** to choose, rename or start another pad. Deleting a pad moves it to the Trash. **Open in Calculator** on a launcher answer adds that calculation to the pad.
 
 ## Options
 

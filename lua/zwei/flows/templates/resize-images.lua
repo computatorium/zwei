@@ -1,18 +1,21 @@
 local flow = require "zwei.flow"
-local f = flow.new { name = "Resize Selected Images", icon = "photo.stack", summary = "Scales the images selected in Finder to 1600 px" }
+local f = flow.new { name = "Resize Selected Images", icon = "photo.stack", summary = "Makes 1600 px copies of the images selected in Finder" }
 
 local trigger = f:command { "Resize Selected Images", icon = "photo.stack" }
 local files = f:selection {}
-local resize = f:shell { "sips -Z 1600 {input|sh}", each = true }
-local done = f:toast { "Resized {count} images" }
+local images = f:each {}
+local resize = f:action { zwei.kit.preview.resize, size = 1600 }
+local done = f:toast { "Created {count} resized copies" }
 
-f:wire(trigger, files, resize, done)
+f:wire(trigger, files, images, resize)
+f:wire(images.done, done)
 
 return f
 
 --[[ zwei:layout
 trigger 80 140
 files 360 140
-resize 640 140
-done 920 140
+images 640 140
+resize 920 80
+done 920 240
 ]]

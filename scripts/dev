@@ -8,7 +8,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: scripts/dev <task>
   build                      cargo and swift release builds
-  check                      clippy, lint and the Swift build
+  check                      lint, clippy, Rust tests, engine checks and the Swift build
   lint                       luac -p on lua/**, sh -n on shell scripts
   bundle [--install [--dir DIR] [--no-launch]]
                              build dist/Zwei.app (and install it)
@@ -93,11 +93,29 @@ build() {
   swift_build
 }
 
+smoke() (
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  unset ZWEI_RUNTIME CODEX_HOME CLAUDE_CONFIG_DIR
+  export HOME="$scratch" ZWEI_CONFIG_DIR="$scratch/config" ZWEI_DATA_DIR="$scratch/data"
+  cli="$ZWEI_LIB_DIR/zwei"
+  "$cli" reload
+  "$cli" eval '
+    local lines = zwei.calc.pad("21 + 5\n\n10f in m\n\n10 miles to cm").lines
+    assert(lines[1].plain == "26" and lines[3].plain == "3.048" and lines[5].plain == "1609344")
+    assert(zwei.kit.types() == zwei.fs.read("lua/types/kit.lua"), "Regenerate lua/types/kit.lua")
+    assert(zwei.flow.types() == zwei.fs.read("lua/types/zwei/flow.lua"), "Regenerate lua/types/zwei/flow.lua")
+  '
+  for file in lua/zwei/flows/templates/*.lua; do "$cli" flow check "$file" >/dev/null; done
+)
+
 check() {
   load_flags
-  cargo clippy --workspace --locked --release --quiet -- -D warnings
-  cargo build --locked --release --quiet -p zwei-core
   lint
+  cargo clippy --workspace --locked --release --quiet -- -D warnings
+  cargo test --workspace --lib --locked --release --quiet
+  cargo build --locked --release --quiet
+  smoke
   swift_build --quiet
   echo ok
 }

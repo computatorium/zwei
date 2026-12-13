@@ -47,9 +47,17 @@ Keep code that waits (shell commands, HTTP, AppleScript) inside actions, sources
 
 ## Status items, previews and workflows
 
-- Status items: `zwei.bar.add{…}` or a package's `bar` field. See [Menu Bar](menubar.md).
-- Previews: `zwei.preview.register{ext, run}`, or a `preview` on each item.
-- Workflows: files in `~/.config/zwei/flows/` built with `require "zwei.flow"`. Add your own block kinds with `flow.kind`. See [Workflows](workflows.md) and the [Block Reference](blocks.md).
+### Status items
+
+Use `zwei.bar.add{…}` or a package's `bar` field. See [Menu Bar](menubar.md).
+
+### Previews
+
+Use `zwei.preview.register{ext, run}` or set a `preview` on each item.
+
+### Workflows in Lua
+
+Write workflows in `~/.config/zwei/flows/` with `require "zwei.flow"`. Add your own block kinds with `flow.kind`. See [Workflows](workflows.md) and the [Block Reference](blocks.md).
 
 ## Where the API is
 

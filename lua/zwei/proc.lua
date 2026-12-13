@@ -18,8 +18,8 @@ function M.sh(cmd, opts, cb)
   if type(opts) == "function" then cb, opts = opts, nil end
   local check = opts and opts.check
   local function finish(r)
-    if r.ok then return (r.stdout:gsub("%s+$", "")) end
-    local err = r.stderr:gsub("%s+$", "")
+    if r.ok then return r.stdout:match("^.*%S") or "" end
+    local err = r.stderr:match("^.*%S") or ""
     err = err ~= "" and err or ("exit " .. r.code)
     if check then error(err, 0) end
     return nil, err
@@ -36,12 +36,15 @@ function M.json(cmd, opts)
   local v
   if out and opts.lines then
     v = {}
-    for line in out:gmatch("[^\n]+") do v[#v + 1] = zwei.json.decode(line) end
+    for line in out:gmatch("[^\r\n]+") do
+      v[#v + 1], err = zwei.json.decode(line)
+      if err then break end
+    end
   elseif out then
     if out == "" then return nil end
     v, err = zwei.json.decode(out)
-    if err then err = "unreadable output from " .. (type(cmd) == "table" and cmd[1] or cmd) .. ": " .. err end
   end
+  if out and err then err = "unreadable output from " .. (type(cmd) == "table" and cmd[1] or cmd) .. ": " .. err end
   if err and opts.check then error(err, 0) end
   if err then return nil, err end
   return v

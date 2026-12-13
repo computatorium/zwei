@@ -14,7 +14,9 @@ Zwei checks for a new version and tells you when one is out. Builtin packages sh
 
 The update downloads the release for your Mac, checks its SHA-256 checksum, then quits Zwei, installs the new version and opens it again. If an update fails, a notification gives the reason; `~/Library/Logs/Zwei/install.log` has the details. Updates need the `zwei` command, which the installer adds.
 
-When a release has no ready-made app for your Mac, Zwei builds it from source. That takes a few minutes and needs the macOS 26 SDK, Swift 6.2 or later and Rust.
+Source installations can build a release when there is no ready-made app for your Mac. That takes a few minutes and needs the macOS 26 SDK, Swift 6.2 or later and Rust. A Developer ID installation needs a signed update. For Homebrew installations, run `brew upgrade --cask zwei`.
+
+Zwei reuses the latest verified download and keeps source and build caches under `~/Library/Caches/Zwei`. To refresh the source and build caches, run the site installer with `--clean`.
 
 ## Settings
 

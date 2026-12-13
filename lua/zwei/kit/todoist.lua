@@ -60,7 +60,7 @@ return {
       run = function(p) zwei.open("todoist://search?query=" .. zwei.url.encode(p.query)) end },
     { "complete", "Complete Task", needs = "secret:todoist", params = { { "id", "string", "Task ID" } },
       run = function(p) api("POST", "tasks/" .. p.id .. "/close") end },
-    { "token", "Save API Token", params = { { "token", "string" } }, summary = "Stored in the Keychain",
+    { "token", "Save API Token", params = { { "token", "string", secret = true } }, summary = "Stored in the Keychain",
       run = function(p)
         if not u.secret("todoist", p.token) then error("Could not save the Todoist token to the Keychain", 0) end
       end },

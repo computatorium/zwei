@@ -4,11 +4,11 @@ use crate::state::State;
 use mlua::{AnyUserData, Function, Lua, Table, UserData, Value as LV};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[allow(non_camel_case_types)]
 type sqlite3 = c_void;
@@ -53,6 +53,14 @@ extern "C" {
     fn sqlite3_column_bytes(st: *mut stmt, i: c_int) -> c_int;
     fn sqlite3_changes(db: *mut sqlite3) -> c_int;
     fn sqlite3_last_insert_rowid(db: *mut sqlite3) -> i64;
+    fn sqlite3_backup_init(
+        dst: *mut sqlite3,
+        dst_name: *const c_char,
+        src: *mut sqlite3,
+        src_name: *const c_char,
+    ) -> *mut c_void;
+    fn sqlite3_backup_step(backup: *mut c_void, pages: c_int) -> c_int;
+    fn sqlite3_backup_finish(backup: *mut c_void) -> c_int;
 }
 
 const ROW: c_int = 100;
@@ -86,6 +94,7 @@ struct Conn {
     db: *mut sqlite3,
     err: Option<String>,
     cache: HashMap<String, *mut stmt>,
+    _snapshot: Option<Arc<Snapshot>>,
 }
 
 impl Drop for Conn {
@@ -158,85 +167,211 @@ fn copies() -> &'static Path {
     })
 }
 
-type Sigs = HashMap<PathBuf, Vec<(u64, u128)>>;
-
-/// Copies another app's database (with its WAL) to a temp folder, reusing the
-/// copy while the source files are unchanged.
-fn snapshot(src: &Path) -> Result<PathBuf, String> {
-    static SIGS: Mutex<Option<Sigs>> = Mutex::new(None);
-    let sig = |p: &Path| {
-        std::fs::metadata(p).ok().map(|m| {
-            let t = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-            (m.len(), t.map_or(0, |d| d.as_nanos()))
-        })
-    };
-    let sidecar = |p: &Path, ext: &str| PathBuf::from(format!("{}{ext}", p.display()));
-    let main = sig(src).ok_or_else(|| format!("no database at {}", src.display()))?;
-    let now: Vec<(u64, u128)> = [main, sig(&sidecar(src, "-wal")).unwrap_or((0, 0))].into();
-    let dir = copies();
-    let mut h: u64 = 1469598103934665603;
-    for b in src.to_string_lossy().bytes() {
-        h = (h ^ b as u64).wrapping_mul(1099511628211);
-    }
-    let name = src
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let dst = dir.join(format!("{h:016x}-{name}"));
-    let mut sigs = SIGS.lock().unwrap();
-    let map = sigs.get_or_insert_with(HashMap::new);
-    if map.get(src) == Some(&now) && dst.exists() {
-        return Ok(dst);
-    }
-    for ext in ["", "-wal", "-shm"] {
-        let (from, to) = (sidecar(src, ext), sidecar(&dst, ext));
-        let _ = std::fs::remove_file(&to);
-        if from.exists() {
-            std::fs::copy(&from, &to).map_err(|e| format!("can't copy {}: {e}", from.display()))?;
-        }
-    }
-    map.insert(src.to_path_buf(), now);
-    Ok(dst)
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
 }
 
-fn open(path: &str, readonly: bool, copy: bool) -> Conn {
+struct Snapshot(PathBuf);
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(sidecar(&self.0, suffix));
+        }
+    }
+}
+
+type FileSig = (u64, u64, u64, i64, i64, i64, i64);
+type Signature = (FileSig, Option<FileSig>, Option<FileSig>);
+
+fn signature(path: &Path) -> std::io::Result<Signature> {
+    let stat = |p: &Path| {
+        std::fs::metadata(p).map(|m| {
+            (
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        })
+    };
+    let optional = |suffix| match stat(&sidecar(path, suffix)) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    Ok((stat(path)?, optional("-wal")?, optional("-journal")?))
+}
+
+fn backup(src: &Path, dst: &Path, flags: c_int) -> Result<(), String> {
+    let from = open_file(src, flags);
+    if let Some(e) = &from.err {
+        return Err(e.clone());
+    }
+    let mut to = open_file(dst, RW);
+    if let Some(e) = &to.err {
+        return Err(e.clone());
+    }
+    // SAFETY: both connections outlive the backup, which is finished exactly once.
+    unsafe {
+        sqlite3_busy_timeout(from.db, 100);
+        sqlite3_busy_timeout(to.db, 100);
+        let b = sqlite3_backup_init(to.db, c"main".as_ptr(), from.db, c"main".as_ptr());
+        if b.is_null() {
+            return Err(errmsg(to.db));
+        }
+        let step = sqlite3_backup_step(b, -1);
+        let finish = sqlite3_backup_finish(b);
+        if step != DONE || finish != 0 {
+            return Err(errmsg(to.db));
+        }
+    }
+    run(
+        &mut to,
+        "pragma journal_mode=delete",
+        &Params {
+            list: vec![],
+            named: HashMap::new(),
+        },
+        Mode::Exec,
+    )?;
+    Ok(())
+}
+
+fn copy_snapshot(src: &Path, dst: &Path) -> Result<Signature, String> {
+    // Some apps hold SQLite's exclusive lock. Copy their files only if the source stays put.
+    use std::fs::{File, OpenOptions};
+    use std::os::unix::fs::OpenOptionsExt;
+    let copy = |from: &Path, to: &Path| {
+        let mut from = File::open(from)?;
+        let mut to = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(to)?;
+        std::io::copy(&mut from, &mut to)
+    };
+    for _ in 0..3 {
+        let before = signature(src).map_err(|e| e.to_string())?;
+        copy(src, dst).map_err(|e| e.to_string())?;
+        let mut retry = false;
+        for (suffix, present) in [
+            ("-wal", before.1.is_some()),
+            ("-journal", before.2.is_some()),
+        ] {
+            let to = sidecar(dst, suffix);
+            let _ = std::fs::remove_file(&to);
+            if present {
+                match copy(&sidecar(src, suffix), &to) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => retry = true,
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        }
+        if !retry && signature(src).is_ok_and(|after| after == before) {
+            return Ok(before);
+        }
+    }
+    Err("The database changed while creating a snapshot. Try again.".into())
+}
+
+fn snapshot(src: &Path) -> Result<Arc<Snapshot>, String> {
+    type Cached = Arc<Mutex<Option<(Signature, Arc<Snapshot>)>>>;
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
+    let slot = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(src.to_path_buf())
+        .or_default()
+        .clone();
+    let mut cached = slot.lock().unwrap();
+    let before = signature(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if let Some((sig, snapshot)) = &*cached {
+        if *sig == before && snapshot.0.is_file() {
+            return Ok(snapshot.clone());
+        }
+    }
+    let new_snapshot = || {
+        let (path, _) = crate::writer::temp(copies(), 0o600).map_err(|e| e.to_string())?;
+        Ok::<_, String>(Arc::new(Snapshot(path)))
+    };
+    let mut next = new_snapshot()?;
+    let sig = if backup(src, &next.0, RO).is_ok() {
+        signature(src).ok().filter(|&after| after == before)
+    } else {
+        let staging = new_snapshot()?;
+        let sig = copy_snapshot(src, &staging.0).map_err(|e| format!("{}: {e}", src.display()))?;
+        next = new_snapshot()?;
+        backup(&staging.0, &next.0, RW).map_err(|e| format!("{}: {e}", src.display()))?;
+        Some(sig)
+    };
+    *cached = sig.map(|sig| (sig, next.clone()));
+    Ok(next)
+}
+
+fn open_file(file: &Path, flags: c_int) -> Conn {
     let mut c = Conn {
         db: std::ptr::null_mut(),
         err: None,
         cache: HashMap::new(),
+        _snapshot: None,
     };
-    let mut file = PathBuf::from(path);
-    if copy {
-        match snapshot(&file) {
-            Ok(p) => file = p,
-            Err(e) => {
-                c.err = Some(e);
-                return c;
-            }
-        }
-    } else if path != ":memory:" && !readonly {
-        if let Some(d) = file.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-    }
-    let flags = if readonly && !copy { RO } else { RW | CREATE } | FULLMUTEX;
     let Ok(cname) = CString::new(file.as_os_str().as_bytes()) else {
         c.err = Some("bad path".into());
         return c;
     };
     // SAFETY: plain FFI open; the handle is owned by `c`.
-    let rc = unsafe { sqlite3_open_v2(cname.as_ptr(), &mut c.db, flags, std::ptr::null()) };
+    let rc = unsafe {
+        sqlite3_open_v2(
+            cname.as_ptr(),
+            &mut c.db,
+            flags | FULLMUTEX,
+            std::ptr::null(),
+        )
+    };
     if rc != 0 {
-        c.err = Some(format!("can't open {path}: {}", errmsg(c.db)));
+        c.err = Some(format!("can't open {}: {}", file.display(), errmsg(c.db)));
         return c;
     }
     // SAFETY: live handle.
     unsafe { sqlite3_busy_timeout(c.db, 3000) };
+    c
+}
+
+fn open(path: &str, readonly: bool, copy: bool) -> Conn {
+    let file = Path::new(path);
+    let mut c = if copy {
+        match snapshot(file) {
+            Ok(snapshot) => {
+                let mut c = open_file(&snapshot.0, RO);
+                c._snapshot = Some(snapshot);
+                c
+            }
+            Err(error) => Conn {
+                db: std::ptr::null_mut(),
+                err: Some(error),
+                cache: HashMap::new(),
+                _snapshot: None,
+            },
+        }
+    } else {
+        if path != ":memory:" && !readonly {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+        }
+        open_file(file, if readonly { RO } else { RW | CREATE })
+    };
     if copy || readonly {
-        let _ = run(
+        if let Err(e) = run(
             &mut c,
             "pragma query_only = 1",
             &Params {
@@ -244,7 +379,9 @@ fn open(path: &str, readonly: bool, copy: bool) -> Conn {
                 named: HashMap::new(),
             },
             Mode::Exec,
-        );
+        ) {
+            c.err = Some(e);
+        }
     }
     c
 }
@@ -260,22 +397,10 @@ fn bind(s: *mut stmt, p: &Params) -> Result<(), String> {
     // SAFETY: `s` is a prepared statement; values are copied (TRANSIENT).
     unsafe {
         let n = sqlite3_bind_parameter_count(s);
-        let mut pos = 0;
         for i in 1..=n {
             let name = sqlite3_bind_parameter_name(s, i);
             let v = if name.is_null() || *name == b'?' as c_char {
-                let digits = if name.is_null() {
-                    ""
-                } else {
-                    CStr::from_ptr(name.add(1)).to_str().unwrap_or("")
-                };
-                match digits.parse::<usize>() {
-                    Ok(d) => d.checked_sub(1).and_then(|i| p.list.get(i)),
-                    Err(_) => {
-                        pos += 1;
-                        p.list.get(pos - 1)
-                    }
-                }
+                p.list.get(i as usize - 1)
             } else {
                 let key = CStr::from_ptr(name.add(1)).to_string_lossy();
                 p.named.get(key.as_ref())
@@ -607,4 +732,86 @@ pub fn install_async(lua: &Lua, n: &Table, st: &Rc<State>) -> mlua::Result<()> {
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_db() -> Snapshot {
+        let (path, _) = crate::writer::temp(copies(), 0o600).unwrap();
+        Snapshot(path)
+    }
+
+    fn no_params() -> Params {
+        Params {
+            list: vec![],
+            named: HashMap::new(),
+        }
+    }
+
+    fn numbers(db: &mut Conn, sql: &str, p: &Params) -> Vec<i64> {
+        let Out::Rows(_, rows) = run(db, sql, p, Mode::One).unwrap() else {
+            panic!("expected rows");
+        };
+        rows.into_iter()
+            .flatten()
+            .map(|val| match val {
+                Val::Int(n) => n,
+                _ => panic!("expected integer"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn binds_positional_values_by_sqlite_slot() {
+        let mut db = open(":memory:", false, false);
+        let p = Params {
+            list: vec![Val::Int(10), Val::Int(20), Val::Int(30), Val::Int(40)],
+            named: HashMap::from([("name".into(), Val::Int(7))]),
+        };
+        assert_eq!(numbers(&mut db, "select ?1, ?, ?1", &p), [10, 20, 10]);
+        assert_eq!(numbers(&mut db, "select ?3, ?", &p), [30, 40]);
+        assert_eq!(numbers(&mut db, "select :name, ?, ?3", &p), [7, 20, 30]);
+    }
+
+    #[test]
+    fn snapshots_include_wal_and_keep_active_generations_isolated() {
+        let source = scratch_db();
+        let mut writer = open_file(&source.0, RW);
+        let p = no_params();
+        run(&mut writer,
+            "pragma journal_mode=wal; pragma wal_autocheckpoint=0; create table t(v); insert into t values (1)",
+            &p, Mode::Exec).unwrap();
+
+        let open_copy = || open(source.0.to_str().unwrap(), true, true);
+        let mut old = open_copy();
+        let same = open_copy();
+        assert!(Arc::ptr_eq(
+            old._snapshot.as_ref().unwrap(),
+            same._snapshot.as_ref().unwrap()
+        ));
+        assert_eq!(numbers(&mut old, "select sum(v) from t", &p), [1]);
+        run(&mut writer, "insert into t values (2)", &p, Mode::Exec).unwrap();
+        let mut new = open_copy();
+        assert_eq!(numbers(&mut new, "select sum(v) from t", &p), [3]);
+        assert_eq!(numbers(&mut old, "select sum(v) from t", &p), [1]);
+        run(&mut new, "pragma query_only=off", &p, Mode::Exec).unwrap();
+        assert!(run(&mut new, "delete from t", &p, Mode::Exec).is_err());
+    }
+
+    #[test]
+    fn snapshots_read_wal_while_the_source_is_exclusively_locked() {
+        let source = scratch_db();
+        let mut writer = open_file(&source.0, RW);
+        let p = no_params();
+        run(&mut writer,
+            "pragma locking_mode=exclusive; pragma journal_mode=wal; create table t(v); insert into t values (7)",
+            &p, Mode::Exec).unwrap();
+        let mut reader = open_file(&source.0, RO);
+        unsafe { sqlite3_busy_timeout(reader.db, 50) };
+        assert!(run(&mut reader, "select v from t", &p, Mode::One).is_err());
+        let mut snapshot = open(source.0.to_str().unwrap(), true, true);
+        assert_eq!(numbers(&mut snapshot, "select v from t", &p), [7]);
+    }
 }

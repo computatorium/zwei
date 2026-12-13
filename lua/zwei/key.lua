@@ -9,7 +9,7 @@ local seq = 0
 
 function M.bind(chord, fn, o)
   seq = seq + 1
-  local h = setmetatable({ id = "k" .. seq, chord = chord, fn = fn, when = o and o.when }, Hotkey)
+  local h = setmetatable({ id = "k" .. seq, chord = chord, fn = task.bind(fn), when = task.bind(o and o.when) }, Hotkey)
   h.ok = N.host("key.bind", { id = h.id, chord = chord }) == true
   if not h.ok and not zwei.headless then zwei.log.warn("could not bind", chord) end
   bound[h.id] = h

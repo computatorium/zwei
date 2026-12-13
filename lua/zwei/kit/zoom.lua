@@ -16,7 +16,7 @@ return {
   actions = {
     { "open", "Open Zoom", run = function() u.open(ID) end },
     { "join", "Join Meeting", params = { { "meeting", "string", hint = "meeting id or zoom.us link" },
-                                         { "password", "string", opt = true } },
+                                         { "password", "string", opt = true, secret = true } },
       run = function(p)
         local host, id, pwd = parse(p.meeting)
         if not id then error("not a Zoom meeting: " .. p.meeting, 0) end

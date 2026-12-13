@@ -3,6 +3,7 @@ local U <const> = require "zwei.builtin.calc.units"
 local X <const> = require "zwei.builtin.calc.qty"
 
 local M = {}
+local LIMIT <const> = { dim = true, title = "Calculation is too complex" }
 
 local Q, dim, si, to, fail, FUNCS = X.Q, X.dim, X.si, X.to, X.fail, X.FUNCS
 local merge, mul, add, pow, fact, int, mismatch = X.merge, X.mul, X.add, X.pow, X.fact, X.int, X.mismatch
@@ -489,6 +490,12 @@ local function prefix(p, bare)
 end
 
 function expr(p, min, bare)
+  local work = p.o.work
+  if work then
+    work.left = work.left - 1
+    if work.pad then work.pad.left = work.pad.left - 1 end
+    if work.left < 0 or work.pad and work.pad.left < 0 then error(LIMIT, 0) end
+  end
   local left = prefix(p, bare)
   while true do
     local o, used = binary(p)
@@ -600,6 +607,7 @@ local function attempt(t, o)
         return res
       end)
       if ok then return r end
+      if r == LIMIT then error(r, 0) end
       if type(r) == "table" and not err then err = r end
       if type(r) == "string" then error(r, 0) end
     end
@@ -615,7 +623,7 @@ local function evaluate(text, o)
   if not t or #t == 0 then fail() end
   local ok, r = pcall(attempt, t, o)
   if ok then return r end
-  if type(r) == "table" and r.dim then
+  if type(r) == "table" and r.dim and r ~= LIMIT then
     local tried = {}
     for _, tok in ipairs(t) do
       if tok.k == "id" and U.SECOND[tok.v] and not tried[tok.v] then
@@ -623,14 +631,13 @@ local function evaluate(text, o)
         local second = { [tok.v] = true }
         local ok2, r2 = pcall(attempt, t, setmetatable({ second = second }, { __index = o }))
         if ok2 then return r2 end
-        if type(r2) == "table" and r2.rates then error(r2, 0) end
+        if r2 == LIMIT or type(r2) == "table" and r2.rates then error(r2, 0) end
       end
     end
   end
   error(r, 0)
 end
 
--- Phrases around the expression.
 local LEAD <const> = { "what is ", "what's ", "whats ", "how much is ", "calculate ", "calc ", "compute ", "convert ",
                        "evaluate ", "solve " }
 
@@ -711,10 +718,11 @@ local function define(text, o)
     end
     local sig = name .. "(" .. table.concat(list, ", ") .. ")"
     local def = { params = list, sig = sig, body = body }
+    local previous = env.funcs[name]
     env.funcs[name] = def
     def.t = lex(body, o.dec or ".", env)
     if not def.t or #def.t == 0 then
-      env.funcs[name] = nil
+      env.funcs[name] = previous
       return nil
     end
     return { def = sig }
@@ -743,6 +751,9 @@ end
 ---`o.env = { vars, funcs }` adds variables, `name = expr` and `f(x) = expr`; `ans` is the last result.
 function M.run(text, o)
   o = o or {}
+  text = text:match("^%s*(.-)%s*$")
+  if #text > 300 then return nil end
+  if not o.work then o = setmetatable({ work = { left = 4096 } }, { __index = o }) end
   if o.env and text:find("=", 1, true) and not text:find("^%s*=") and not text:find("=[%s?]*$") then
     local r, err = define(text, o)
     if r or err then return r, err end

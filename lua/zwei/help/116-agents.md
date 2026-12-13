@@ -11,10 +11,17 @@ The Agents package starts coding agents in your terminal and connects them to Zw
 Zwei knows Claude Code, Codex, pi, omp, Hermes, OpenCode, Cursor Agent and Gemini. A harness is available when its command is on your PATH. **Preferred Harness** (`agents.harness`, default Claude Code) is listed first.
 
 - **Ask an Agent…** asks what to do, which harness, and which folder (your config, a package, a recent project or any folder), then starts the agent there with your request.
-- **Agent Harnesses** lists them. **Launch** opens one in a folder; **Set Up Zwei (Skill and MCP)** installs Zwei's skill and registers `zwei mcp` with it, the same as `zwei editor install <harness>`. omp and Hermes have no setup.
+- **Agent Harnesses** lists them. **Launch** opens one in a folder. **Set Up Zwei** runs the corresponding `zwei editor install <target>` command, with `cursor` as the target for Cursor Agent.
 - The **Open in** menu on folders (see [Develop](develop.md)) lists the harnesses too.
 
-Before starting an agent, Zwei writes `AGENTS.md` and `CLAUDE.md` into the folder when they don't exist yet; existing files are never changed. The terminal is the one in Settings › Advanced (`launcher.terminal`). With **Set Up the Zwei MCP Server Before Launching** (`agents.mcp`) on, a harness that isn't set up is set up first. Hermes and OpenCode can't take a first prompt, so Zwei copies it for you to paste.
+| Harness | Setup |
+| --- | --- |
+| Claude Code, Codex | Skill and MCP server |
+| pi | Skill |
+| Gemini, OpenCode, Cursor Agent | MCP server |
+| omp, Hermes | Launch only |
+
+Launch and resume use the project's existing agent instructions. The terminal is the one in Settings › Advanced (`launcher.terminal`). **Set Up the Zwei MCP Server Before Launching** (`agents.mcp`) runs setup for supported MCP harnesses that need it. Hermes and OpenCode ask you to paste the first prompt from the clipboard.
 
 ## Sessions, usage and runs
 

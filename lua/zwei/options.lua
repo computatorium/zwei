@@ -129,13 +129,15 @@ page("appearance", "Appearance", "paintbrush", 3)
 section("appearance", "Theme", "Theme")
 opt("appearance.theme", "glass", { choices = {} })
 opt("appearance.scheme", "auto", { choices = { "auto", "light", "dark" }, title = "Color Scheme" })
+opt("appearance.palette", "system", { choices = { "system", "fjord", "grove", "iris", "clay", "slate", "orchard" },
+                                     title = "Adaptive Palette" })
 opt("appearance.material", "glass", { choices = { "glass", "clear", "blur", "solid" } })
 opt("appearance.opacity", 0, { type = "number", min = 0, max = 1, step = 0.05, title = "Background Opacity" })
 section("appearance", "Theme", "Colors")
 opt("appearance.accent", "", { type = "color", title = "Accent Color" })
 opt("appearance.tint", "", { type = "color", title = "Tint Color" })
 opt("appearance.background", "", { type = "color", title = "Background Color" })
-opt("appearance.selection", "subtle", { choices = { "subtle", "accent", "outline" }, title = "Selection Style" })
+opt("appearance.selection", "subtle", { choices = { "subtle", "tinted", "accent", "outline" }, title = "Selection Style" })
 opt("appearance.selection_color", "", { type = "color", title = "Selection Color" })
 opt("appearance.selection_text", "", { type = "color", title = "Selected Text Color" })
 opt("appearance.text", "", { type = "color", title = "Text Color" })
@@ -161,6 +163,7 @@ opt("appearance.selection_radius", 12, { min = 0, max = 36, unit = "pt", title =
 opt("appearance.icons", true, { title = "Show Icons" })
 opt("appearance.icon_style", "plain", { choices = { "plain", "tile" }, title = "Custom Command Symbols" })
 opt("appearance.subtitles", true, { title = "Show Subtitles" })
+opt("appearance.subtitle_position", "inline", { choices = { "inline", "stacked" }, title = "Subtitle Position" })
 opt("appearance.badges", true, { title = "Show Badges" })
 opt("appearance.sections", true, { title = "Section Headers" })
 opt("appearance.scrollbar", "overlay", { choices = { "overlay", "always", "hidden" }, title = "Scroll Bar" })
@@ -172,6 +175,7 @@ for _, d in ipairs { { "comfortable", 46, 34 }, { "compact", 38, 28 }, { "dense"
 end
 section("appearance", "Results", "Footer")
 opt("appearance.footer", true, { title = "Show Footer" })
+opt("appearance.result_count", true, { title = "Show Result Count" })
 opt("appearance.footer_hints", true, { title = "Shortcut Hints" })
 section("appearance", "Results", "Preview")
 opt("launcher.preview", "auto", { choices = { "auto", "always", "never" }, title = "Preview" })
@@ -181,6 +185,7 @@ section("appearance", "Text", "Font")
 opt("appearance.font", "", { type = "font" })
 opt("appearance.mono", false, { title = "Monospaced" })
 opt("appearance.highlight_matches", true)
+opt("appearance.match_style", "bold", { choices = { "bold", "color", "underline" }, title = "Match Style" })
 section("appearance", "Text", "Size")
 opt("appearance.query_font_size", 21, { type = "number", min = 12, max = 40, step = 1, unit = "pt", title = "Search Field" })
 opt("appearance.font_size", 15, { type = "number", min = 10, max = 24, step = 1, unit = "pt", title = "Titles" })
@@ -318,8 +323,33 @@ local function theme(name, t)
 end
 
 -- Glass and other materials over the desktop.
-theme("glass", { title = "Liquid Glass", opacity = 0.15,
+theme("glass", { title = "Liquid Glass", opacity = 0.15, selection = "tinted",
   tokens = "chip #3b82f6 #10a37f #8b5cf6 #e07b20 #d9467a #0ea5b7" })
+theme("fjord", {
+  palette = "fjord", material = "glass", opacity = 0.32, selection = "tinted", match_style = "color",
+  density = "comfortable", subtitle_position = "stacked", width = 680, padding = 20,
+})
+theme("grove", {
+  palette = "grove", material = "solid", selection = "tinted", match_style = "underline",
+  corner_radius = 18, selection_radius = 8, motion_style = "snappy",
+})
+theme("iris", {
+  palette = "iris", material = "blur", opacity = 0.78, selection = "accent", density = "comfortable",
+  icon_style = "tile", padding = 20, corner_radius = 30, selection_radius = 14,
+})
+theme("clay", {
+  palette = "clay", material = "solid", selection = "outline", search_icon = "magnifying_glass", token_style = "underline",
+  font = "Georgia", query_font_size = 25, font_size = 16, padding = 20, corner_radius = 12, selection_radius = 6,
+})
+theme("slate", {
+  palette = "slate", material = "solid", selection = "accent", density = "dense", mono = true,
+  font_size = 13, subtitle_font_size = 11, query_font_size = 18, max_rows = 12, corner_radius = 10, selection_radius = 4,
+  motion_style = "snappy", token_style = "underline", search_icon = "none",
+})
+theme("orchard", {
+  palette = "orchard", material = "solid", selection = "tinted", match_style = "color", width = 700,
+  density = "comfortable", subtitle_position = "stacked", icon_style = "tile", motion_style = "subtle",
+})
 theme("clear", { title = "Clear Glass", material = "clear", scheme = "dark", background = "#0c0c0e", opacity = 0.62,
   tokens = "chip #64a8ff #5ed3a3 #b69cff #ffb35c #ff7aa8 #5fd4e8" })
 theme("tinted", { title = "Tinted Glass", tint = "#2f5f9e40", accent = "#3a72c4", opacity = 0.2,

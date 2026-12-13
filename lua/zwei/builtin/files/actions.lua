@@ -2,6 +2,7 @@ local N <const> = _zwei_native
 local F <const> = zwei.files
 local fs, path = zwei.fs, zwei.path
 
+local Stage <const> = require "zwei.builtin.files.stage"
 local M = {}
 local seq = 0
 
@@ -57,11 +58,10 @@ local function rename(p)
   local name = zwei.ask("Rename", { title = "Rename " .. path.base(p), default = path.base(p), ok = "Rename", icon = "symbol:pencil" })
   name = name and zwei.str.trim(name)
   if not name or name == "" or name == path.base(p) then return end
-  if name:find("/") then error("Names can't contain “/”", 0) end
+  if name == "." or name == ".." or name:find("[/%z]") then error("Enter a single file name", 0) end
   local dest = path.join(path.dir(p), name)
-  if fs.exists(dest) and dest:lower() ~= p:lower() then error("“" .. name .. "” already exists", 0) end
-  local ok, err = fs.move(p, dest)
-  if not ok then error(err, 0) end
+  local ok, err, occupied = fs.move(p, dest, { exclusive = true })
+  if not ok then error(occupied and ("“" .. name .. "” already exists") or err, 0) end
   zwei.toast("Renamed to " .. name, { icon = "file:" .. dest })
 end
 
@@ -77,9 +77,7 @@ end
 local function duplicate(p)
   local stem, e = zwei.path.split(path.base(p))
   local dest = zwei.fs.free(path.join(path.dir(p), stem .. " copy" .. (e and ("." .. e) or "")))
-  local ok, err = fs.copy(p, dest, { clone = true })
-  if not ok then error(err, 0) end
-  done(dest)
+  done(Stage.create(dest, function(tmp) assert(fs.copy(p, tmp, { clone = true })) end))
 end
 
 local function trash(p)
@@ -207,18 +205,14 @@ end
 
 local function ffmpeg(p, args, out, title)
   local total = duration(p)
-  local argv = { zwei.proc.which("ffmpeg"), "-hide_banner", "-nostats", "-progress", "pipe:1", "-y", "-i", p }
+  local argv = { zwei.proc.which("ffmpeg"), "-hide_banner", "-nostats", "-progress", "pipe:1", "-n", "-i", p }
   for _, a in ipairs(args) do argv[#argv + 1] = a end
   argv[#argv + 1] = out
   local ok, err = F.run(argv, { title = title, detail = "ffmpeg", parse = function(line)
     local us = line:match("^out_time_us=(%d+)") or line:match("^out_time_ms=(%d+)")
     if us and total and total > 0 then return tonumber(us) / 1e6 / total end
   end })
-  if not ok then
-    fs.rm(out)
-    error(err, 0)
-  end
-  return out
+  if not ok then error(err, 0) end
 end
 
 local function export(p, preset, kind, out, title)
@@ -238,21 +232,21 @@ local function convert(spec)
   return function(p)
     local out = sibling(p, spec.suffix or "", spec.ext)
     local title = "Converting " .. path.base(p)
-    if zwei.proc.which("ffmpeg") and spec.ff then
-      done(ffmpeg(p, spec.ff, out, title))
-    elseif spec.af then
-      local argv = { "/usr/bin/afconvert" }
-      for _, a in ipairs(spec.af) do argv[#argv + 1] = a end
-      argv[#argv + 1] = p
-      argv[#argv + 1] = out
-      local ok, err = F.run(argv, { title = title, detail = "afconvert" })
-      if not ok then error(err, 0) end
-      done(out)
-    elseif spec.preset then
-      done(export(p, spec.preset, spec.ext, out, title))
-    else
-      error("Needs ffmpeg (brew install ffmpeg)", 0)
-    end
+    done(Stage.create(out, function(tmp)
+      if zwei.proc.which("ffmpeg") and spec.ff then
+        ffmpeg(p, spec.ff, tmp, title)
+      elseif spec.af then
+        local argv = { "/usr/bin/afconvert" }
+        for _, a in ipairs(spec.af) do argv[#argv + 1] = a end
+        argv[#argv + 1], argv[#argv + 2] = p, tmp
+        local ok, err = F.run(argv, { title = title, detail = "afconvert" })
+        if not ok then error(err, 0) end
+      elseif spec.preset then
+        export(p, spec.preset, spec.ext, tmp, title)
+      else
+        error("Needs ffmpeg (brew install ffmpeg)", 0)
+      end
+    end))
   end
 end
 
@@ -302,12 +296,16 @@ local function minify(s)
 end
 
 local function rewrite(p, pretty)
-  local s = read(p, 64 * 1024 * 1024)
+  local max = 64 * 1024 * 1024
+  local s = read(p, max + 1)
+  if s and #s > max then error("Choose a JSON file under 64 MB", 0) end
   if not s then error("Can't read " .. path.base(p), 0) end
   local r = zwei.json.format(s)
   if not r then error(path.base(p) .. " isn't valid JSON", 0) end
   r = pretty and r .. "\n" or minify(s)
   if r == s then return zwei.toast("Already " .. (pretty and "formatted" or "minified")) end
+  if not zwei.confirm("Replace " .. path.base(p) .. "?", { ok = pretty and "Format" or "Minify" }) then return end
+  if read(p, max + 1) ~= s then error("The file changed. Try again.", 0) end
   local ok, err = fs.write(p, r, { atomic = true })
   if not ok then error(err, 0) end
   zwei.toast((pretty and "Formatted " or "Minified ") .. path.base(p), { icon = "file:" .. p })
@@ -344,8 +342,7 @@ end }
 
 F.action { "New Text File", types = { "folder" }, group = "Folder", icon = "symbol:doc.badge.plus", run = function(p)
   local dest = fs.free(path.join(p, "untitled.txt"))
-  local ok, err = fs.write(dest, "")
-  if not ok then error(err, 0) end
+  Stage.empty(dest)
   zwei.open(dest, { reveal = true })
 end }
 
@@ -354,8 +351,7 @@ F.action { "Install Font", types = { "font" }, group = "Font", icon = "symbol:te
   local dest = path.join(fonts, path.base(p))
   if fs.exists(dest) then return zwei.toast(path.base(p) .. " is already installed") end
   fs.mkdir(fonts)
-  local ok, err = fs.copy(p, dest)
-  if not ok then error(err, 0) end
+  Stage.create(dest, function(tmp) assert(fs.copy(p, tmp)) end)
   zwei.toast("Installed " .. path.stem(p), { icon = "symbol:textformat" })
 end }
 
@@ -421,7 +417,7 @@ F.action { "Browse Contents", types = { "archive" }, group = "Archive", icon = "
   if not r.ok then error("Can't read " .. path.base(p) .. ": " .. zwei.str.trim(r.stderr ~= "" and r.stderr or "it may be damaged"), 0) end
   local items = {}
   for line in (r.stdout or ""):gmatch("[^\n]+") do
-    if #items < 5000 and not line:match("__MACOSX") then
+    if #items < 5000 then
       items[#items + 1] = { title = line:match("([^/]+/?)$") or line, subtitle = line, icon = line:sub(-1) == "/" and "symbol:folder" or "type:" .. (line:match("%.(%w+)$") or "txt"), text = line }
     end
   end

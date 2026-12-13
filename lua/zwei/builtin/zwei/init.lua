@@ -30,14 +30,15 @@ local function check(manual, install)
     if manual then zwei.toast("Zwei " .. tostring(info.current or zwei.version) .. " is up to date") end
     return
   end
-  local auto <const> = not manual and zwei.opt.updates.auto and not info.unavailable
+  local unavailable <const> = info.brew and "Run brew upgrade --cask zwei to update." or info.unavailable
+  local auto <const> = not manual and zwei.opt.updates.auto and not unavailable
   -- Tell about a version once; an automatic install that fails tries again at the next check.
   if not manual and not install and not auto then
     if seen.notified == info.latest then return end
     seen.notified = info.latest
   end
-  if type(info.unavailable) == "string" then
-    return zwei.notify { title = "Zwei " .. info.latest .. " is available", body = info.unavailable }
+  if type(unavailable) == "string" then
+    return zwei.notify { title = "Zwei " .. info.latest .. " is available", body = unavailable }
   end
   local built = type(info.source_url) == "string" and info.source_url ~= ""
   local function update()
@@ -198,12 +199,12 @@ return {
     { name = "keyword", title = "Keywords", icon = "symbol:magnifyingglass", root = true, min_query = 3, query = keyword,
       weight = 0.6, frecency = false },
   },
+  hotkeys = {
+    { "selection", "", key = "zwei.hotkey.selection", title = "Selection Actions", run = zwei.drag.selection },
+  },
   commands = {
     { "Selection Actions", icon = "symbol:wand.and.stars", keywords = { "universal", "selected text", "selected files" },
-      needs = "host", keep_open = true, run = function()
-        local p = zwei.selection()
-        if p then zwei.drag.open(p) else zwei.toast("No text or files selected") end
-      end },
+      needs = "host", keep_open = true, run = zwei.drag.selection },
     { "Clipboard Actions", icon = "symbol:wand.and.stars", keywords = { "universal", "pasteboard" },
       needs = "host", keep_open = true, run = function()
         local text, files, url = zwei.clip.get(), zwei.clip.files(), zwei.clip.get("url")

@@ -65,7 +65,6 @@ struct LuaSemantic {
         candidates(range: range, in: source).map(\.0)
     }
 
-    /// Names visible at `range` that extend its text, with their symbols, sorted by name.
     func candidates(range: NSRange, in source: NSString, limit: Int = 100) -> [(String, LuaSymbol)] {
         let end = NSMaxRange(range)
         guard !scopes.isEmpty, end <= length, end <= source.length,

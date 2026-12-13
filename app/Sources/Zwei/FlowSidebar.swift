@@ -20,7 +20,6 @@ struct FlowSection: Identifiable {
     var id: String { title }
 }
 
-/// The workflow source list: favorites, then workflows grouped by trigger.
 final class FlowList: ObservableObject {
     weak var editor: FlowEditor?
     var flows: [[String: Any]] = []
@@ -52,7 +51,8 @@ final class FlowList: ObservableObject {
             return r
         }
         cache = next
-        favs = favs.filter { p in rows.contains { $0.path == p } }
+        let retained = favs.filter { next[$0] != nil }
+        if favs != retained { favs = retained }
         if let p = editor?.path { select(p) }
     }
 
@@ -82,8 +82,9 @@ final class FlowList: ObservableObject {
             rs.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
         if !q.isEmpty { return rs.isEmpty ? [] : [FlowSection(title: "Results", rows: rs)] }
-        let fav = favs.compactMap { p in rs.first { $0.path == p } }
-        let rest = rs.filter { !favs.contains($0.path) }
+        let fav = favs.compactMap { cache[$0] }
+        let favoritePaths = Set(favs)
+        let rest = rs.filter { !favoritePaths.contains($0.path) }
         var out = fav.isEmpty ? [] : [FlowSection(title: "Favorites", rows: fav)]
         if group {
             for (title, kinds) in Self.groups { out.append(FlowSection(title: title, rows: rest.filter { kinds.contains($0.trigger) })) }
@@ -219,6 +220,9 @@ struct FlowSidebar: View {
         Divider()
         Button("Rename…", systemImage: "pencil") { list.editor?.renameFlow(p) }
         Button("Duplicate", systemImage: "plus.square.on.square") { list.editor?.duplicateFlow(p) }
+        if list.editor?.path == p {
+            Button("Reload from Disk", systemImage: "arrow.clockwise") { list.editor?.reloadFlow(p) }
+        }
         Button("Export…", systemImage: "square.and.arrow.up") { list.editor?.exportFlow(p) }
         Divider()
         Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)]) }
@@ -298,7 +302,6 @@ struct Template: Identifiable {
     let summary: String
 }
 
-/// The workflow template chooser.
 struct TemplateGallery: View {
     let items: [Template]
     let done: (String?) -> Void
@@ -410,7 +413,6 @@ final class StageHost: NSHostingView<StagePlaceholder> {
     }
 }
 
-/// An overview of the whole graph with the visible area; click or drag to move there.
 final class MiniMap: NSView {
     static let size = CGSize(width: 168, height: 104)
     weak var canvas: FlowCanvas?
@@ -438,7 +440,7 @@ final class MiniMap: NSView {
 
     private var world: CGRect {
         guard let c = canvas else { return .zero }
-        return c.graph.nodes.reduce(CGRect.null) { $0.union(CGRect(origin: $1.pos, size: FlowCanvas.size)) }
+        return c.graph.nodes.reduce(CGRect.null) { $0.union(CGRect(origin: c.position($1), size: FlowCanvas.size)) }
     }
 
     fileprivate var seen: CGRect {
@@ -454,7 +456,6 @@ final class MiniMap: NSView {
         if !hide { plot.needsDisplay = true }
     }
 
-    /// Scale and offset that fit the graph and the visible area into `b`.
     fileprivate func transform(_ b: CGRect) -> (CGFloat, CGPoint) {
         let all = world.union(seen)
         let r = b.insetBy(dx: 10, dy: 10)
@@ -477,10 +478,10 @@ final class MiniMap: NSView {
             let (s, o) = held ?? m.transform(bounds)
             func project(_ r: CGRect) -> CGRect { CGRect(x: o.x + r.minX * s, y: o.y + r.minY * s, width: r.width * s, height: r.height * s) }
             NSColor.secondaryLabelColor.withAlphaComponent(0.45).setFill()
-            for n in c.graph.nodes { NSBezierPath(roundedRect: project(CGRect(origin: n.pos, size: FlowCanvas.size)), xRadius: 2, yRadius: 2).fill() }
+            for n in c.graph.nodes { NSBezierPath(roundedRect: project(CGRect(origin: c.position(n), size: FlowCanvas.size)), xRadius: 2, yRadius: 2).fill() }
             if case let .node(id) = c.selected, let n = c.graph.node(id) {
                 NSColor.controlAccentColor.setFill()
-                NSBezierPath(roundedRect: project(CGRect(origin: n.pos, size: FlowCanvas.size)), xRadius: 2, yRadius: 2).fill()
+                NSBezierPath(roundedRect: project(CGRect(origin: c.position(n), size: FlowCanvas.size)), xRadius: 2, yRadius: 2).fill()
             }
             let v = NSBezierPath(roundedRect: project(m.seen).insetBy(dx: 0.75, dy: 0.75), xRadius: 4, yRadius: 4)
             NSColor.controlAccentColor.withAlphaComponent(0.1).setFill()

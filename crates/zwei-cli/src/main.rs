@@ -91,6 +91,7 @@ enum Cmd {
     Flow {
         #[arg(value_parser = ["fmt", "check", "run"])]
         action: String,
+        #[arg(required = true)]
         files: Vec<PathBuf>,
         /// Print instead of rewriting
         #[arg(long)]
@@ -254,15 +255,6 @@ impl std::ops::DerefMut for Ctx {
 }
 
 impl Ctx {
-    fn query(&mut self, args: JV) -> Result<JV, String> {
-        if let Some(v) = self.request("query", args.clone())? {
-            return Ok(v);
-        }
-        self.headless()
-            .query_wait(args, Duration::from_secs(1))
-            .map(|o| o.into_json())
-    }
-
     fn app(&mut self, method: &str, args: JV) -> Result<JV, String> {
         if !self.running() {
             let app = install::app_path().ok_or("Zwei is not installed")?;
@@ -655,7 +647,6 @@ fn remove_tree(prefix: &str, dest: &Path, home: &Path) -> Vec<String> {
 const EDITORS: [&str; 6] = ["nvim", "vscode", "zed", "claude", "codex", "cursor"];
 const AGENTS: [&str; 4] = ["pi", "gemini", "opencode", "cursor-agent"];
 
-/// The install targets a name stands for.
 fn targets(name: &str) -> Result<Vec<&'static str>, String> {
     Ok(match name {
         "all" => EDITORS.to_vec(),
@@ -675,7 +666,6 @@ fn targets(name: &str) -> Result<Vec<&'static str>, String> {
     })
 }
 
-/// Where `install` copies an editor's files.
 fn editor_tree(e: &str, home: &Path, paths: &Paths) -> Option<PathBuf> {
     match e {
         "nvim" => Some(mcp::nvim_pack(home)),
@@ -1030,6 +1020,53 @@ fn help(ctx: &mut Ctx, topic: &str, print: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn flow_check(e: &mut engine::Engine, path: &Path, src: &str, fmt: &str) -> Result<JV, String> {
+    let canon = path
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    let found = e.rpc("flow.validate", json!({ "path": canon, "source": src }))?;
+    let mut problems = match found {
+        JV::Array(a) => a,
+        JV::Object(m) if m.is_empty() => vec![],
+        _ => return Err("Invalid workflow check response. Reload Zwei.".into()),
+    };
+    let (nodes, wires, problem) = zwei_core::flow::lint(src, fmt);
+    problems.extend(problem.map(JV::String));
+    Ok(
+        json!({ "path": path, "ok": problems.is_empty(), "problems": problems, "nodes": nodes, "wires": wires }),
+    )
+}
+
+fn flow_run(
+    e: &mut engine::Engine,
+    path: &Path,
+    src: &str,
+    input: JV,
+    trace: bool,
+    wait: Duration,
+) -> Result<JV, String> {
+    let p = path
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    let end = Instant::now() + wait;
+    let args = json!({ "path": p, "source": src, "input": input, "trace": trace });
+    let mut run = e.rpc("flow.execute", args)?;
+    while run["running"] == true {
+        let left = end.saturating_duration_since(Instant::now());
+        if let Some(core) = e.core.as_ref().filter(|_| !e.running()) {
+            core.pump_for(left.min(Duration::from_millis(20)));
+        } else {
+            std::thread::sleep(left.min(Duration::from_millis(50)));
+        }
+        let release = Instant::now() >= end;
+        run = e.rpc("flow.poll", json!({ "id": run["id"], "release": release }))?;
+        if release {
+            break;
+        }
+    }
+    Ok(run)
+}
+
 fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
     match cmd {
         Cmd::Show { query, view } => {
@@ -1066,7 +1103,7 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            let out = ctx.query(json!({ "text": text, "limit": limit }))?;
+            let out = ctx.rpc("query", json!({ "text": text, "limit": limit }))?;
             if ctx.json {
                 ctx.print(&out);
             } else {
@@ -1196,76 +1233,80 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
             stdout,
             input,
         } => {
-            let mut bad = 0;
+            let mut rows = Vec::new();
+            let mut bad = false;
             for f in &files {
                 let src =
                     std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
-                match action.as_str() {
+                let row = match action.as_str() {
                     "fmt" => {
                         let out = zwei_core::flow::format(&src)
                             .map_err(|err| format!("{}: {err}", f.display()))?;
                         if stdout {
-                            print!("{out}");
-                        } else if out != src {
-                            zwei_core::writer::atomic(f, out.as_bytes())
-                                .map_err(|e| e.to_string())?;
-                            println!("formatted {}", f.display());
+                            if !ctx.json {
+                                print!("{out}");
+                            }
+                            json!({ "path": f, "source": out })
+                        } else {
+                            if out != src {
+                                zwei_core::writer::atomic(f, out.as_bytes())
+                                    .map_err(|e| e.to_string())?;
+                                if !ctx.json {
+                                    println!("formatted {}", f.display());
+                                }
+                            }
+                            json!({ "path": f, "changed": out != src })
                         }
                     }
                     "check" => {
-                        let canon = std::fs::canonicalize(f).map_err(|e| e.to_string())?;
-                        if let Ok(problems) = ctx.rpc("flow.check", json!({ "path": canon })) {
-                            for p in problems.as_array().into_iter().flatten() {
-                                bad += 1;
-                                println!("{}: {}", f.display(), p.as_str().unwrap_or_default());
+                        let check = flow_check(ctx, f, &src, "`zwei flow fmt`")?;
+                        bad |= check["ok"] != true;
+                        if !ctx.json {
+                            if check["ok"] == true {
+                                println!(
+                                    "{}: ok ({} nodes, {} wires)",
+                                    f.display(),
+                                    check["nodes"],
+                                    check["wires"]
+                                );
+                            } else {
+                                for p in check["problems"].as_array().into_iter().flatten() {
+                                    println!("{}: {}", f.display(), show(p));
+                                }
                             }
                         }
-                        let (nodes, wires, problem) =
-                            zwei_core::flow::lint(&src, "`zwei flow fmt`");
-                        if let Some(p) = problem {
-                            bad += 1;
-                            println!("{}: {p}", f.display());
-                        } else {
-                            println!("{}: ok ({nodes} nodes, {wires} wires)", f.display());
-                        }
+                        check
                     }
                     _ => {
-                        let path = std::fs::canonicalize(f).map_err(|e| e.to_string())?;
-                        ctx.rpc("flow.run", json!({ "path": path, "input": input }))?;
-                        {
-                            // Headless, pump the engine; with the app running, poll it over IPC.
-                            let end = Instant::now() + Duration::from_secs(120);
-                            while Instant::now() < end
-                                && ctx.rpc("flow.busy", JV::Null)?.as_u64().unwrap_or(0) > 0
-                            {
-                                match ctx.core.clone() {
-                                    Some(core) => core.pump_for(Duration::from_millis(20)),
-                                    None => std::thread::sleep(Duration::from_millis(50)),
-                                }
-                            }
-                            if ctx.rpc("flow.busy", JV::Null)?.as_u64().unwrap_or(0) > 0 {
-                                return Err("Workflow is still running after 120 seconds".into());
-                            }
-                            if let Some(error) =
-                                ctx.rpc("flow.run_error", json!({ "path": path }))?.as_str()
-                            {
-                                return Err(error.to_owned());
-                            }
-                            let r = ctx.rpc("flow.result", json!({ "path": path }))?;
-                            if !r.is_null() {
-                                match &r {
-                                    JV::String(s) => println!("{s}"),
-                                    other => println!(
-                                        "{}",
-                                        serde_json::to_string_pretty(other).unwrap_or_default()
-                                    ),
-                                }
+                        let run =
+                            flow_run(ctx, f, &src, json!(input), false, Duration::from_secs(120))?;
+                        if run["running"] == true {
+                            return Err("Workflow is still running after 120 seconds".into());
+                        }
+                        if let Some(error) = run["error"].as_str() {
+                            return Err(error.to_owned());
+                        }
+                        let r = &run["result"];
+                        if !ctx.json && !r.is_null() {
+                            match r {
+                                JV::String(s) => println!("{s}"),
+                                other => println!(
+                                    "{}",
+                                    serde_json::to_string_pretty(other).unwrap_or_default()
+                                ),
                             }
                         }
+                        json!({ "path": f, "result": r })
                     }
+                };
+                if ctx.json {
+                    rows.push(row);
                 }
             }
-            if bad > 0 {
+            if ctx.json {
+                ctx.print(&JV::Array(rows));
+            }
+            if bad {
                 return Err(String::new());
             }
         }
@@ -1304,15 +1345,27 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
             force,
             report,
         } => {
-            let rel = install::latest(&ctx.paths)?;
+            let rel = install::latest(&ctx.paths).inspect_err(|e| {
+                if report {
+                    install::report_update_error(&ctx.paths, e);
+                }
+            })?;
             let current = zwei_core::VERSION;
             let available = install::newer(&rel.version, current);
             if check {
+                let brew = install::via_brew();
+                let unavailable = if brew {
+                    Some("Run brew upgrade --cask zwei to update.".to_string())
+                } else {
+                    rel.unavailable()
+                        .map(str::to_owned)
+                        .or_else(|| rel.source_update_blocker())
+                };
                 let v = json!({ "current": current, "latest": rel.version, "available": available, "notes": rel.notes,
-                                "brew": install::via_brew(), "source_url": rel.source_url(), "unavailable": rel.unavailable() });
+                                "brew": brew, "source_url": rel.source_url(), "unavailable": unavailable });
                 if ctx.json {
                     ctx.print(&v)
-                } else if let Some(why) = rel.unavailable().filter(|_| available) {
+                } else if let Some(why) = unavailable.as_deref().filter(|_| available) {
                     println!("{why}")
                 } else if available && rel.source_url().is_some() {
                     println!(
@@ -1327,7 +1380,11 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                 return Ok(());
             }
             if !available && !force {
-                println!("Zwei {current} is up to date");
+                if ctx.json {
+                    ctx.print(&json!({ "version": current, "updated": false }));
+                } else {
+                    println!("Zwei {current} is up to date");
+                }
                 return Ok(());
             }
             eprintln!("Updating Zwei {current} → {}…", rel.version);

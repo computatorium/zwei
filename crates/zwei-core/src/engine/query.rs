@@ -178,14 +178,19 @@ fn direct(lua: &Lua, st: &State, text: &str, disabled: &[String], hidden: &[Stri
             .map(|s| s.uid)
             .collect()
     };
-    for &uid in &uids {
+    for uid in uids {
         ensure_loaded(lua, st, uid, true);
+        if st
+            .sources
+            .borrow()
+            .iter()
+            .find(|s| s.uid == uid)
+            .is_some_and(|s| s.items.iter().any(|it| p.strong(it)))
+        {
+            return true;
+        }
     }
-    st.sources
-        .borrow()
-        .iter()
-        .filter(|s| uids.contains(&s.uid))
-        .any(|s| s.items.iter().any(|it| p.strong(it)))
+    false
 }
 
 fn workflow_command(
@@ -478,15 +483,16 @@ pub fn query(
         } else {
             Vec::new()
         };
-        let weights: Vec<Option<f32>> = if weight_map.as_object().is_some_and(|m| !m.is_empty()) {
-            sources
-                .iter()
-                .map(|s| lookup(&weight_map, s, &sources).and_then(super::rank::weight))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let priorities: Vec<usize> = if rooted && !order.is_empty() {
+        let weights: Vec<Option<f32>> =
+            if pattern.is_some() && weight_map.as_object().is_some_and(|m| !m.is_empty()) {
+                sources
+                    .iter()
+                    .map(|s| lookup(&weight_map, s, &sources).and_then(super::rank::weight))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let priorities: Vec<usize> = if rooted && pattern.is_some() && !order.is_empty() {
             sources
                 .iter()
                 .map(|s| {
@@ -532,11 +538,9 @@ pub fn query(
                         .iter()
                         .map(|&i| {
                             let s = &sources[i];
-                            (s.uid, s.loaded, s.dynamic[slot].revision)
+                            (i, s.uid, s.loaded, s.dynamic[slot].revision)
                         })
                         .collect(),
-                    priorities: priorities.clone(),
-                    weights: weights.clone(),
                 };
                 let mut cache = st.empty_rank.borrow_mut();
                 match &*cache {
@@ -579,14 +583,10 @@ pub fn query(
             } else {
                 &s.items[h.idx as usize]
             };
-            let table_index = active
-                .iter()
-                .position(|&i| i == h.src as usize)
-                .unwrap_or(0);
             let table = if h.dynamic {
-                &tables[table_index].1
+                &tables[h.order as usize].1
             } else {
-                &tables[table_index].0
+                &tables[h.order as usize].0
             };
             let mut hl = Vec::new();
             if let (Some(p), true, false) = (&pattern, highlight, h.dynamic) {
@@ -766,4 +766,62 @@ fn spans(lua: &Lua, raw: &str) -> Option<String> {
     let f: mlua::Function = zwei.get("_spans").ok()?;
     let s: String = f.call::<Option<String>>(raw).ok()??;
     s.starts_with('[').then_some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{register_source, remove_source};
+    use crate::options::OptionDef;
+    use crate::paths::Paths;
+    use crate::state::Spawner;
+    use serde_json::{json, Value};
+    use std::sync::mpsc;
+
+    #[test]
+    fn empty_query_rebuilds_after_an_inactive_source_is_removed() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let dir =
+            std::env::temp_dir().join(format!("zwei-empty-query-test-{}", std::process::id()));
+        let paths = Paths {
+            config: dir.clone(),
+            data: dir.clone(),
+            plugins: dir.join("plugins"),
+            state: dir.join("state"),
+            types: dir.join("types"),
+            store: dir.join("store"),
+            socket: dir.join("socket"),
+            init_lua: dir.join("init.lua"),
+            log: dir.join("log"),
+        };
+        let (tx, _rx) = mpsc::channel();
+        let st = State::new(paths, None, Spawner { tx, host: None });
+        st.options.borrow_mut().define(OptionDef {
+            key: "launcher.empty".into(),
+            default: json!("all"),
+            ..Default::default()
+        });
+
+        let inactive = lua
+            .load("return {name = 'inactive', root = false}")
+            .eval()?;
+        let visible = lua
+            .load("return {name = 'visible', items = {'Visible'}}")
+            .eval()?;
+        let uid = register_source(&lua, &st, inactive)?;
+        register_source(&lua, &st, visible)?;
+
+        let first = query(&lua, &st, Client::Ui, "", None, 1);
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["items"][0]["title"], "Visible");
+        let cached = query(&lua, &st, Client::Ui, "", None, 1);
+        let cached: Value = serde_json::from_str(&cached).unwrap();
+        assert_eq!(cached["items"], first["items"]);
+        remove_source(&lua, &st, uid);
+        assert!(st.ui_dirty.get());
+        let updated = query(&lua, &st, Client::Ui, "", None, 1);
+        let updated: Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(updated["items"], first["items"]);
+        Ok(())
+    }
 }

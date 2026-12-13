@@ -69,6 +69,18 @@ zwei.opt.web.engines = { jira = "https://example.atlassian.net/browse/{q}" }
 
 Type `'` and a name to search every file Zwei has indexed. Results also appear in the main search, below the apps and commands, once you type three letters. When there are more matches, choose **Search More Files** or press ⇧⌘Return on a file in the main search. The Files view opens with the same query. Press Escape to return to the main search. Turn off `files.root` to keep files out of the main search.
 
+Put a filter before the name to narrow results. You can also include a folder in the search.
+
+| Example | Matches |
+| --- | --- |
+| `'ext:pdf invoice` | PDFs with invoice in the name |
+| `'ext:jpg,png` | JPEG and PNG files with those extensions |
+| `'kind:folder projects` | Folders matching projects |
+| `'kind:code ~/Projects/main` | Source files matching main under ~/Projects |
+| `'kind:image logo` | Images matching logo |
+
+Other extension groups include `audio`, `video`, `archive`, `font`, `json`, `markdown` and `text`.
+
 Zwei keeps its own index in memory. It scans in the background, saves a snapshot so searches work right after launch, and watches for changes. To rebuild it, run **Rebuild File Index**; its subtitle shows the number of files indexed.
 
 | Setting | Default | What it controls |
@@ -79,12 +91,13 @@ Zwei keeps its own index in memory. It scans in the background, saves a snapshot
 | `files.depth` | 24 | How deep to go |
 | `files.index_limit` | 1,500,000 | Maximum files |
 | `files.limit` | 60 | Results for file searches |
+| `files.root_limit` | 4 | File matches in main search |
 
 Zwei doesn't enter app bundles or follow symbolic links.
 
 ### Search file contents
 
-Run **Search File Contents** and enter at least three characters. Spotlight searches file contents in `files.roots` and returns up to `files.limit` results. Files that Spotlight has not indexed do not appear.
+Run **Search File Contents** and enter at least three characters. Spotlight searches file contents in `files.roots`. Zwei applies the index rules for skipped folders, hidden files and depth, then shows up to `files.limit` results. Files that Spotlight has not indexed do not appear.
 
 ## Browse folders
 
@@ -96,11 +109,15 @@ Type a path that starts with `/` or `~` to list that folder. Keep typing to filt
 | ← (with an empty filter) or ⌘↑ | Go to the enclosing folder |
 | ⇧⌘O | Recent folders and locations |
 
-**Browse Folders** starts from your favorite locations. In a folder list, the actions menu has **Sort By** (name, date modified or size).
+**Browse Folders** shows recent folders, favorites and mounted volumes. Press ⌘K on a folder to add or remove a favorite. Use **Navigate** to clear recent folders and **Sort By** to order by name, date modified or size. Press ⇧⌘. to toggle hidden files while browsing.
+
+In Settings › Files › Browse, edit **Favorite Folders** (`files.locations`), hide mounted volumes (`files.volumes`) or set **Recent Folders** (`files.recent`) to zero to stop recording visits. Turn on `files.folders_first` to keep folders above files before typing a filter. Turn on `files.enter_folder` to open folders in Zwei with Return. The hidden file setting for browsing (`files.browse_hidden`) is separate from indexing.
 
 ### Collect files in the buffer
 
-The buffer lets you gather files from different folders and act on them together. Press ⌥↑ or ⌥↓ to add the selected file and move on, ⌥← to remove the last file, and ⌥→ to choose an action for everything in the buffer. **File Buffer** shows what you have collected.
+The buffer lets you gather files from different folders and act on them together. Press ⌥↑ or ⌥↓ to add the selected file and move on, ⌥← to remove the last file, and ⌥→ to choose an action for everything in the buffer. **Finder: Add Selection to File Buffer** adds a whole selection at once.
+
+Open **File Buffer** to see what you collected. Press ⌘K on an item to move it earlier or later, or ⌥Delete to remove it from the buffer. Copy all files, names, paths or Markdown links in order. You can also share files, combine PDFs and images, or compress items from the same folder.
 
 ## Act on files
 

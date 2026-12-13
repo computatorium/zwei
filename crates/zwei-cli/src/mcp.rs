@@ -6,7 +6,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 use zwei_core::{flow, ipc, packages, paths::Paths, runtime, Client, Core};
 
 const VERSIONS: &[&str] = &[
@@ -242,41 +242,6 @@ fn ids(g: &JV) -> Vec<(String, String)> {
         .collect()
 }
 
-const TRACE_START: &str = r#"
-local N, fl = _zwei_native, require "zwei.flow"
-local T = rawget(_G, "_zwei_mcp_trace")
-if not T then
-  T = { host = N.host, was = fl.tracing }
-  _G._zwei_mcp_trace = T
-end
-T.events = {}
-N.host = function(m, a, ...)
-  if m == "flow.trace" and a.flow == P then T.events[#T.events + 1] = a end
-  return T.host(m, a, ...)
-end
-fl.tracing = true
-zwei._rpc["flow.run"] { path = P, input = INPUT }
-return "0"
-"#;
-
-const TRACE_POLL: &str = r#"
-local T = _zwei_mcp_trace
-local open = 0
-for _, e in ipairs(T.events) do
-  if e.state == "run" then open = open + 1 else open = open - 1 end
-end
-return zwei.json.encode { n = #T.events, open = open }
-"#;
-
-const TRACE_END: &str = r#"
-local T = _zwei_mcp_trace
-if not T then return "[]" end
-_zwei_native.host = T.host
-require("zwei.flow").tracing = T.was
-_G._zwei_mcp_trace = nil
-return #T.events == 0 and "[]" or zwei.json.encode(T.events)
-"#;
-
 const COMMANDS: &str = r#"
 local out = {}
 for id, e in pairs(require("zwei.pkg").commands()) do
@@ -385,8 +350,8 @@ fn tools() -> Vec<JV> {
         tool("flow_list", "List workflows", "Read-only. Workflow files in <config>/flows with name, path, node and wire counts.", none.clone(), &[], true, false),
         tool("flow_check", "Check workflows", "Executes the top-level Lua in each selected workflow and can change state. Check only trusted workflows. Reports Lua errors, invalid nodes or connections, and formatting problems.", json!({ "path": s("file path or name in <config>/flows; all when omitted") }), &[], false, true),
         tool("flow_fmt", "Format workflows", "Changes state unless write=false: rewrites workflow files in the canonical form the visual editor writes. With write=false, returns each file's formatted source instead.", json!({ "path": s("file path or name; all when omitted"), "write": { "type": "boolean", "description": "default true" } }), &[], false, false),
-        tool("flow_run", "Run workflow", "Changes state: fires every trigger of a workflow with an optional input, as if triggered, runs its actions and waits for them. Returns the result, the run error, and `running` if it did not finish within `wait`.", json!({ "path": s("file path or name"), "input": { "description": "value passed to the first nodes" }, "wait": n("most seconds to wait for it to finish, default 30") }), &["path"], false, false),
-        tool("flow_trace", "Trace workflow", "Changes state (runs the workflow): runs it like flow_run and returns each node's run/done/error event with node id, kind and value. Stops when idle or after `timeout` seconds.", json!({ "path": s("file path or name"), "input": { "description": "value passed to the first nodes" }, "timeout": n("seconds, default 5") }), &["path"], false, false),
+        tool("flow_run", "Run workflow", "Changes state: runs the manual starts or, if absent, every trigger of a workflow with an optional input, as if triggered, runs its actions and waits for them. Returns the result, the run error, and `running` if it did not finish within `wait`.", json!({ "path": s("file path or name"), "input": { "description": "value passed to the first nodes" }, "wait": n("most seconds to wait for it to finish, default 30") }), &["path"], false, false),
+        tool("flow_trace", "Trace workflow", "Changes state (runs the workflow): runs it like flow_run and returns each node's run/done/error event with node id, kind and value. Records up to 4096 events until this run finishes or reaches `timeout` seconds.", json!({ "path": s("file path or name"), "input": { "description": "value passed to the first nodes" }, "timeout": n("seconds, default 5") }), &["path"], false, false),
         tool("types_search", "Search API", "Read-only. Searches the LuaLS annotations (zwei.lua, gfx.lua, bar.lua, kit.lua, zwei/flow.lua, zwei/designer.lua, options.lua). Returns signatures with file:line and the annotation block. Every word must match.", json!({ "query": s("e.g. `toast`, `fs read`, `Package`, `gfx text`"), "limit": n("default 10") }), &["query"], true, false),
         tool("types_read", "Read types", "Read-only. Reads a LuaLS type file (zwei.lua, gfx.lua, bar.lua, kit.lua, zwei/flow.lua, zwei/designer.lua, options.lua) or llms.txt. Without `file`, lists them.", json!({ "file": s("file name") }), &[], true, false),
         tool("guide", "Plugin guide", "Read-only. The plugin-author guide (AGENTS.md). Covers the package spec, API, mini-apps, workflows, kits, async rules, testing and conventions. `section` returns the `##` sections whose heading contains it.", json!({ "section": s("heading substring, e.g. Workflows") }), &[], true, false),
@@ -577,7 +542,15 @@ impl Srv {
             "flow_check" => {
                 let mut rows = Vec::new();
                 for p in self.flows(arg(a, "path")) {
-                    rows.push(self.check(&p)?);
+                    if !self.live() {
+                        self.core();
+                    }
+                    rows.push(crate::flow_check(
+                        self,
+                        &p,
+                        &read(&p)?,
+                        "the `flow_fmt` tool",
+                    )?);
                 }
                 JV::Array(rows)
             }
@@ -600,29 +573,7 @@ impl Srv {
                 }
                 JV::Array(rows)
             }
-            "flow_run" => {
-                let p = self.flow_path(need(a, "path")?);
-                read(&p)?;
-                let p = p
-                    .canonicalize()
-                    .map_err(|e| format!("{}: {e}", p.display()))?;
-                self.call("flow.run", json!({ "path": p, "input": a.get("input") }))?;
-                let end = Instant::now()
-                    + Duration::from_secs_f64(num(a, "wait", 30.0).clamp(0.0, 120.0));
-                let busy = |s: &mut Self| {
-                    Ok::<_, String>(s.call("flow.busy", JV::Null)?.as_u64().unwrap_or(0) > 0)
-                };
-                while busy(self)? && Instant::now() < end {
-                    self.settle(0.05);
-                }
-                let running = busy(self)?;
-                let error = self.call("flow.run_error", json!({ "path": p }))?;
-                let result = self.call("flow.result", json!({ "path": p }))?;
-                let st = self.call("status", JV::Null)?;
-                json!({ "ran": p, "engine": self.engine(), "running": running, "result": result,
-                        "error": error, "errors": st["errors"] })
-            }
-            "flow_trace" => self.trace(a)?,
+            "flow_run" | "flow_trace" => self.run_flow(a, name == "flow_trace")?,
             "types_search" => {
                 let all = runtime::entries(&self.type_sources());
                 let hits = runtime::search(&all, need(a, "query")?, num(a, "limit", 10.0) as usize);
@@ -691,62 +642,47 @@ impl Srv {
         })
     }
 
-    fn check(&mut self, p: &Path) -> R {
-        let src = read(p)?;
-        let found = self.call("flow.check", json!({ "path": p }))?;
-        let mut problems: Vec<String> = found
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(String::from))
-            .collect();
-        let (nodes, wires, problem) = flow::lint(&src, "the `flow_fmt` tool");
-        problems.extend(problem);
-        Ok(
-            json!({ "path": p, "ok": problems.is_empty(), "problems": problems, "nodes": nodes, "wires": wires }),
-        )
-    }
-
-    fn trace(&mut self, a: &JV) -> R {
+    fn run_flow(&mut self, a: &JV, trace: bool) -> R {
         let p = self.flow_path(need(a, "path")?);
-        let names = ids(&flow::parse(&read(&p)?));
-        let input = serde_json::to_string(a.get("input").unwrap_or(&JV::Null)).unwrap_or_default();
-        let vars = [
-            ("P", lua_str(&p.to_string_lossy())),
-            ("INPUT", format!("zwei.json.decode({})", lua_str(&input))),
-        ];
-        let start = Instant::now();
-        let limit = Duration::from_secs_f64(num(a, "timeout", 5.0).clamp(0.2, 60.0));
-        let res = self.lua_json(&bind(TRACE_START, &vars));
-        let mut last = (u64::MAX, 0);
-        while res.is_ok() && start.elapsed() < limit {
-            self.settle(0.15);
-            let Ok(v) = self.lua_json(TRACE_POLL) else {
-                break;
-            };
-            let now = (
-                v["n"].as_u64().unwrap_or(0),
-                v["open"].as_i64().unwrap_or(0),
-            );
-            if now == last && now.1 <= 0 && now.0 > 0 {
-                break;
-            }
-            last = now;
+        let src = read(&p)?;
+        let wait = if trace {
+            num(a, "timeout", 5.0).clamp(0.2, 60.0)
+        } else {
+            num(a, "wait", 30.0).clamp(0.0, 120.0)
+        };
+        if !self.live() {
+            self.core();
         }
-        let events = self.lua_json(TRACE_END)?;
-        res?;
-        let rows: Vec<JV> = events
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|e| {
-                let i = e["node"].as_u64().unwrap_or(0) as usize;
-                let (id, kind) = names.get(i.wrapping_sub(1)).cloned().unwrap_or_default();
-                json!({ "node": id, "kind": kind, "state": e["state"], "value": e["value"] })
-            })
-            .collect();
+        let run = crate::flow_run(
+            self,
+            &p,
+            &src,
+            a["input"].clone(),
+            trace,
+            Duration::from_secs_f64(wait),
+        )?;
         let st = self.call("status", JV::Null)?;
-        Ok(json!({ "path": p, "engine": self.engine(), "events": rows, "errors": st["errors"] }))
+        let mut out = json!({ "engine": self.engine(), "running": run["running"], "result": run["result"],
+                              "error": run["error"], "errors": st["errors"] });
+        if trace {
+            let names = ids(&flow::parse(&src));
+            let events: Vec<JV> = run["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| {
+                    let i = e["node"].as_u64().unwrap_or(0) as usize;
+                    let (id, kind) = names.get(i.wrapping_sub(1)).cloned().unwrap_or_default();
+                    json!({ "node": id, "kind": kind, "state": e["state"], "value": e["value"] })
+                })
+                .collect();
+            out["events"] = JV::Array(events);
+            out["path"] = json!(p);
+            out["truncated"] = json!(run["truncated"] == true);
+        } else {
+            out["ran"] = json!(p);
+        }
+        Ok(out)
     }
 
     fn log(&mut self, a: &JV) -> Result<String, String> {
@@ -1243,8 +1179,6 @@ pub fn source(paths: &Paths, dir: &Path) -> Result<usize, String> {
     runtime::editor_luarc(paths, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(n)
 }
-
-// Registering the server with agent tools.
 
 /// The command to register: a PATH entry for this binary when there is one,
 /// so updates that replace the binary keep working.
@@ -1865,7 +1799,6 @@ fn unskill(dir: &Path, home: &Path) -> Vec<String> {
     out
 }
 
-/// An MCP server entry that runs a `zwei` binary.
 fn runs_zwei(v: &JV) -> bool {
     let cmd = match &v["command"] {
         JV::Array(a) => a.first().and_then(JV::as_str),

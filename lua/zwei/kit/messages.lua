@@ -21,6 +21,7 @@ return {
         u.open(ID, url)
       end },
     { "send", "Send iMessage", params = { { "to", "string", hint = "phone or email" }, { "text", "string" } },
-      summary = "Sends immediately", run = function(p) u.osa(SEND, p.to, p.text) end },
+      summary = "Sends immediately", confirm = function(p) return "Send this message to " .. zwei.str.oneline(p.to, 80) .. "?" end,
+      run = function(p) u.osa(SEND, p.to, p.text) end },
   },
 }

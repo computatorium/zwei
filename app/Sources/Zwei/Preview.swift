@@ -11,7 +11,13 @@ final class PreviewHeader: DrawnView {
                width: 1, height: bounds.height).fill(using: .sourceOver)
     }
 
-    var spec: Spec? { didSet { needsDisplay = true } }
+    var spec: Spec? { didSet {
+        needsDisplay = true
+        toolTip = spec.flatMap { s in
+            guard s.header else { return nil }
+            return ([s.title, s.subtitle] + s.meta.map { $0.0 + "  " + $0.1 }).filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+    } }
     var theme: Theme? { didSet { needsDisplay = true } }
     var rows = 8
     override var isFlipped: Bool { true }
@@ -108,9 +114,13 @@ final class Gutter: NSRulerView {
 }
 
 final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+    private final class Cell: NSTableCellView {
+        var retryIcon = false
+    }
+
     let table = NSTableView()
     var rows: [[String]] = []
-    var icons: [NSImage?] = []
+    var list: [ListRow] = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -135,10 +145,10 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func set(_ columns: [String], _ rows: [[String]], icons: [NSImage?] = [], header: Bool = true) {
+    func set(_ columns: [String], _ rows: [[String]], list: [ListRow] = [], header: Bool = true) {
         for c in table.tableColumns { table.removeTableColumn(c) }
         self.rows = rows
-        self.icons = icons
+        self.list = list
         table.headerView = header ? NSTableHeaderView() : nil
         let font = Theme.of(window).font(11)
         for (i, name) in columns.enumerated() {
@@ -146,11 +156,12 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
             c.title = name
             let sample = rows.prefix(60).map { i < $0.count ? $0[i] : "" } + [name]
             let w = sample.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 60
-            c.width = min(max(40, w + (i == 0 && !icons.isEmpty ? 30 : 12)), 360)
+            c.width = min(max(40, w + (i == 0 && !list.isEmpty ? 30 : 12)), 360)
             c.minWidth = 30
             if i == columns.count - 1 && columns.count > 1 { c.headerCell.alignment = .left }
             table.addTableColumn(c)
         }
+        table.deselectAll(nil)
         table.reloadData()
         if !rows.isEmpty { table.scrollRowToVisible(0) }
     }
@@ -160,9 +171,9 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard rows.indices.contains(row) else { return nil }
         let col = Int(tableColumn?.identifier.rawValue ?? "0") ?? 0
-        let id = NSUserInterfaceItemIdentifier("cell\(col == 0 && !icons.isEmpty ? "i" : "")")
-        let cell = tableView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView ?? {
-            let c = NSTableCellView()
+        let id = NSUserInterfaceItemIdentifier("cell\(col == 0 && !list.isEmpty ? "i" : "")")
+        let cell = tableView.makeView(withIdentifier: id, owner: nil) as? Cell ?? {
+            let c = Cell()
             c.identifier = id
             let t = NSTextField(labelWithString: "")
             t.font = Theme.of(window).font(UI.Size.caption)
@@ -185,9 +196,36 @@ final class Grid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         }()
         let r = rows[row]
         cell.textField?.stringValue = col < r.count ? r[col] : ""
+        cell.toolTip = list.indices.contains(row) ? list[row].hint ?? cell.textField?.stringValue : cell.textField?.stringValue
+        cell.textField?.alignment = col == 1 && !list.isEmpty ? .right : .left
         cell.textField?.textColor = col == 0 ? Theme.of(window).text : Theme.of(window).dim
-        if col == 0 { cell.imageView?.image = icons.indices.contains(row) ? icons[row] : nil }
+        if col == 0, list.indices.contains(row) {
+            setIcon(cell, row: row)
+        }
         return cell
+    }
+
+    private func setIcon(_ cell: Cell, row: Int) {
+        let item = list[row]
+        cell.textField?.tag = row
+        guard let path = item.path else {
+            cell.retryIcon = false
+            cell.imageView?.image = item.icon
+            return
+        }
+        cell.retryIcon = !Icons.resolve("file:" + path, size: 16, fallback: "doc") { [weak cell, weak self] image in
+            guard let self, cell?.textField?.tag == row, self.list.indices.contains(row), self.list[row].path == path else { return }
+            cell?.imageView?.image = image
+        }
+    }
+
+    func retryIcons() {
+        guard !isHidden, !list.isEmpty else { return }
+        table.enumerateAvailableRowViews { _, row in
+            guard self.list.indices.contains(row),
+                  let cell = self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? Cell, cell.retryIcon else { return }
+            self.setIcon(cell, row: row)
+        }
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { true }
@@ -325,7 +363,7 @@ final class PreviewView: DrawnView {
     private var requestedFallback: [String: Any]?
     private var requested: Any?
     private var body = "none"
-    private var loading: DispatchWorkItem?
+    private var loading: Operation?
     private var trackingDepth = 0
     private var pendingUpdate: (() -> Void)?
     private var pendingRender: ((PreviewView) -> Void)?
@@ -333,6 +371,7 @@ final class PreviewView: DrawnView {
     private var fallbackIcon: String?
 
     func refreshIcon() {
+        if !isHidden { grid.retryIcons() }
         guard let fallbackIcon, let spec = header.spec,
               let image = Icons.cached(fallbackIcon, size: 36), image !== spec.icon else { return }
         spec.icon = image
@@ -464,7 +503,6 @@ final class PreviewView: DrawnView {
         return (font, size)
     }
 
-    /// Follows material, background and Reduce Transparency; called on every theme apply.
     func restyle() {
         codeScroll.backgroundColor = Syntax.codeBg(Theme.of(window))
     }
@@ -532,73 +570,54 @@ final class PreviewView: DrawnView {
         let file = (d.str("file").isEmpty ? d.str("quicklook") : d.str("file")) as NSString
         if file.length > 0 { dragFile = file.expandingTildeInPath }
         let slow = d["file"] != nil && d["text"] == nil && d["table"] == nil && d["list"] == nil && d["markdown"] == nil
+        let path = file.expandingTildeInPath
         if slow {
-            let path = file.expandingTildeInPath
             let quick = Spec()
             quick.title = (path as NSString).lastPathComponent
             quick.icon = Icons.cached("file:" + path, size: 36)
-            quick.subtitle = " "
-            header.spec = quick
-            let highlight = Theme.of(window).previewHighlight, archives = Theme.of(window).previewArchives
-            let w = DispatchWorkItem { [weak self] in
-                guard let self, self.token == token else { return }
-                self.renderAfterTracking { preview in
-                    if preview.token == token { preview.mode("none") }
-                }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
-            let work = DispatchWorkItem { [weak self] in
-                Syntax.fontName = style.font
-                FileInfo.size = style.size
-                FileInfo.theme = theme
-                let s = Preview.native(path, highlight: highlight, archives: archives, theme: theme)
-                Preview.merge(s, d)
-                DispatchQueue.main.async { [weak self] in
-                    w.cancel()
-                    guard let self, self.token == token else { return }
-                    self.loading = nil
-                    self.renderAfterTracking { preview in
-                        if preview.token == token { preview.show(s) }
-                    }
-                    if let later = s.later {
-                        let gate = Preview.Gate()
-                        let metadata = DispatchWorkItem { [weak self] in
-                            let extra = later { gate.item?.isCancelled == false }
-                            DispatchQueue.main.async { [weak self] in
-                                guard let self, self.token == token else { return }
-                                self.loading = nil
-                                for (k, v) in extra {
-                                    if let i = s.meta.firstIndex(where: { $0.0 == k }) { s.meta[i].1 = v } else { s.meta.append((k, v)) }
-                                }
-                                self.header.needsDisplay = true
-                            }
-                        }
-                        gate.item = metadata
-                        self.loading = metadata
-                        Preview.extras.async(execute: metadata)
-                    }
-                }
-            }
-            loading = work
-            Preview.queue.async(execute: work)
-            return
+            quick.subtitle = "Loading…"
+            show(quick)
         }
         let font = theme.font(13)
-        let work = DispatchWorkItem { [weak self] in
-            Syntax.fontName = style.font
-            FileInfo.size = style.size
-            FileInfo.theme = theme
-            let s = Preview.structured(d, font: font, theme: theme)
+        let work = BlockOperation()
+        work.addExecutionBlock { [weak self, weak work] in
+            guard let work, !work.isCancelled else { return }
+            let context = Preview.Context(work: work, font: style.font, size: style.size, theme: theme, highlight: !slow || theme.previewHighlight)
+            let s = Preview.request.withValue(context) {
+                if !slow { return Preview.structured(d, font: font, theme: theme) }
+                let s = FileInfo.load(path, archiveContents: theme.previewArchives).copy()
+                if !work.isCancelled { Preview.merge(s, d) }
+                return s
+            }
+            guard !work.isCancelled else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.token == token else { return }
                 self.loading = nil
                 self.renderAfterTracking { preview in
                     if preview.token == token { preview.show(s) }
                 }
+                guard let later = s.later else { return }
+                let metadata = BlockOperation()
+                metadata.addExecutionBlock { [weak self, weak metadata] in
+                    guard let metadata, !metadata.isCancelled else { return }
+                    let extra = later { !metadata.isCancelled }
+                    guard !metadata.isCancelled else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.token == token else { return }
+                        self.loading = nil
+                        for (k, v) in extra {
+                            if let i = s.meta.firstIndex(where: { $0.0 == k }) { s.meta[i].1 = v } else { s.meta.append((k, v)) }
+                        }
+                        if self.header.spec === s { self.header.spec = s }
+                        self.needsLayout = true
+                    }
+                }
+                self.loading = metadata
+                Preview.extras.addOperation(metadata)
             }
         }
         loading = work
-        Preview.queue.async(execute: work)
+        Preview.queue.addOperation(work)
     }
 
     private func show(_ s: Spec) {
@@ -629,7 +648,7 @@ final class PreviewView: DrawnView {
             grid.set(cols, rows)
         case let .list(rows):
             mode("table")
-            grid.set(["Name", ""], rows.map { [$0.title, $0.detail] }, icons: rows.map(\.icon), header: false)
+            grid.set(["Name", ""], rows.map { [$0.title, $0.detail] }, list: rows, header: false)
         case let .quick(url):
             if let t = UTType(filenameExtension: url.pathExtension), t.conforms(to: .audiovisualContent) {
                 mode("media")
@@ -670,7 +689,6 @@ final class PreviewView: DrawnView {
         needsDisplay = true
     }
 
-    /// Aspect-fit, centred and on whole points, at most twice the image's own size.
     static func fit(_ size: NSSize, in r: NSRect) -> NSRect {
         guard !r.isNull else { return .zero }
         guard size.width > 0, size.height > 0, r.width > 0, r.height > 0 else { return r }
@@ -689,21 +707,28 @@ final class PreviewView: DrawnView {
 }
 
 enum Preview {
-    static let queue = DispatchQueue(label: "zwei.preview", qos: .userInitiated)
-    /// Slow extras such as folder sizes, kept off `queue` so they never hold up the next preview.
-    /// Lets a running extra see that a newer preview cancelled it.
-    final class Gate: @unchecked Sendable { weak var item: DispatchWorkItem? }
-
-    static let extras = DispatchQueue(label: "zwei.preview.extras", qos: .utility, attributes: .concurrent)
-
-    static func native(_ path: String, highlight: Bool, archives: Bool, theme: Theme) -> Spec {
-        let s = FileInfo.load(path, archiveContents: archives).copy()
-        if !highlight, case let .code(attr, lines, end) = s.body {
-            let plain = NSMutableAttributedString(string: attr.string, attributes: [.font: Syntax.font(FileInfo.size), .foregroundColor: theme.text])
-            s.body = .code(plain, lines: lines, end: end)
-        }
-        return s
+    struct Context: @unchecked Sendable {
+        let work: Operation
+        let font: String
+        let size: CGFloat
+        let theme: Theme
+        let highlight: Bool
     }
+
+    static let request = TaskLocal<Context?>(wrappedValue: nil)
+    static var context: Context? { request.get() }
+    static var cancelled: Bool { context?.work.isCancelled == true }
+
+    private static func pool(_ name: String, _ qos: QualityOfService) -> OperationQueue {
+        let q = OperationQueue()
+        q.name = name
+        q.qualityOfService = qos
+        q.maxConcurrentOperationCount = 2
+        return q
+    }
+
+    static let queue = pool("zwei.preview", .userInitiated)
+    static let extras = pool("zwei.preview.extras", .utility)
 
     static func meta(_ v: Any?) -> [(String, String)] {
         if let a = v as? [Any] {

@@ -109,16 +109,16 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **zwei.proc**:
   - async `run(cmd, opts) → {ok, code, stdout, stderr}`. With `run(cmd, opts, cb)` or `run(cmd, cb)`, the callback receives the result and the call returns a handle with `cancel()`.
   - `sh(cmd, opts) → stdout?, err`; `check = true` raises instead. It blocks when called outside a task. `json(cmd, {lines, check}) → value?, err`.
-  - `spawn(cmd, {cwd, env, on_out, on_err, on_exit, detach}) → {pid, write, kill}`, `which(name)`, `list()`. `detach` drops the pipes and keeps the command running through reloads and after Zwei quits; `kill` can't reach it.
+  - `spawn(cmd, {cwd, env, on_out, on_err, on_exit, detach}) → {pid, write, kill}`, `which(name)`, `list()`. Use `spawn` for streams over 16 MiB. `write` returns false when busy or above 1 MiB. Detached commands have no pipes and survive quit and reload.
   - `zwei.sh` is `proc.sh`. `cmd` is a string (run by sh) or an argv list.
 - **zwei.fs**:
-  - `read(p, {max}) → data?, err`, `write(p, data, {append, atomic})` (atomic unless `atomic = false`), `exists`, `stat → {size, dir, link, mtime}`, `list(p, opts) → {name, path, dir}[]`, `glob(pat)`, `stamp(dir)`
+  - `read(p, {max}) → data?, err`, `write(p, data, {append, atomic})` (atomic unless `atomic = false`), `exists`, `stat → {size, dir, file, link, mtime}`, `list(p, opts) → {name, path, dir}[]`, `glob(pat)`, `stamp(dir)`
   - `mkdir rm trash`, `move(a, b, {exclusive})`, `copy(a, b, {clone})`, `free(p)` (a name like `p` not yet taken), `tmp(name?)`, `watch(p, fn, {recursive}) → {stop}`, async `search(spec)`, async `choose{folder, multiple, prompt, types, at}`
 - **zwei.sql**: `open(path, {readonly, copy}) → db` with `db:query db:one db:exec db:close`, `read(path, sql, params)`
 - **zwei.path**: `join dir base stem ext split expand short home`
-- **zwei.json**: `encode(v, pretty?)`, `decode(s) → v, err`, `format(text)`
+- **zwei.json**: `encode(v, pretty?)`, `decode(s) → v, err`, `format(text)`. Decoding preserves empty arrays and represents JSON null as `zwei.json.null`.
 - **zwei.http** (async):
-  - `get(url, opts)`, `post(url, body, opts)`, `request{url, method, headers, body, query, timeout, output}`, `download(url, path)`
+  - `get(url, opts)`, `post(url, body, opts)`, `request{url, method, headers, body, query, timeout, output}`, `download(url, path, cb?, exclusive?)` (exclusive preserves existing files)
   - These return `{ok, status, headers, body, json()}`.
 - **zwei.url**: `encode decode build(base, query) parse file(path)`, `is(s)`, `full(s, loose?)` (adds https:// to bare domains; `loose` takes `docs.rs` too), `handle(route, fn)` for `zwei://route?…`. It returns a function that unregisters the handler. The user confirms every link, seeing what it passes, before `fn` runs; `zwei://run/<command>` asks too, and only `zwei://help/<page>` opens directly. One link prompt at a time, Cancel first. `run` and `help` are reserved.
 - **zwei.store**:
@@ -127,16 +127,16 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **zwei.str**: `split(s, sep, plain) lines trim starts ends slug title case fmt(tpl, vars) truncate(s, n) oneline(s, max) plural(n, word) join(sep, ...) bytes compact mdlink(title, url) reverse len`, `shell(s)` and `applescript(s)` quote for those languages, `fuzzy(pat, text) → score, positions`, `rank(pat, list, key?, limit?)` (also in workers)
 - **zwei.tbl**: `map filter find index keys sort(t, key) uniq merge copy(t, deep) slice sum`
 - **zwei.time**: `now()` (monotonic), `unix()`, `parse("1h 30m"|"1:30"|90, {min, max}) → secs?, err`, `fmt(secs, "clock"|"hm"|"short"|"long", {sign})`, `ago(unix)`, `date("tomorrow 9am", hour?) → unix?`, `stamp(unix, fmt)` (`"time"` follows the 12/24-hour setting), `countdown{secs, on_done, persist, keep} → {left running pause resume extend stop}`, `zone.{find at offset here city all wall}`
-- **zwei.calc**: `eval(expr, {env}?) → {value, unit, title, plain, short, subtitle, kind}?, reason?` evaluates launcher calculator text such as `1.8 m to ft` or `15% of 80`, offline; `env = {vars = {}, funcs = {}}` keeps `x = 5` and `f(t) = …` between calls. `pad(text) → {lines = {{kind, text, plain, err}}, spans}` works out a pad line by line (`prev`, `line3`, `total`, `average`); `zwei.ui.pad{value, answers, spans, on}` shows one.
+- **zwei.calc**: `eval(expr, {env}?) → {value, unit, title, plain, short, subtitle, kind}?, reason?` evaluates launcher calculator text such as `1.8 m to ft` or `15% of 80`, offline; `env = {vars = {}, funcs = {}}` keeps `x = 5` and `f(t) = …` between calls. `pad(text) → {lines = {{kind, text, short, plain, err}}, spans}` works out a pad line by line (`prev`, `line3`, `total`, `average`); `zwei.ui.pad{value, answers, spans, on}` shows one.
 - **zwei.clip**: `get(kind?) set(v, {concealed, clear}) copy(v, {toast, paste, concealed, clear}) paste(v) files() image()`
 - **zwei.app**:
   - `list() running(id?) front() prev() self() find(name|id)`, async `open(target, {files, wait})`, async `keys(id, chord)`
   - An app has `:quit({wait, force}) :restart :hide :show :focus :reveal :menu :click(path) :windows`.
 - **zwei.win**:
-  - `list(opts) front()`
+  - `list({pid, layout}?) front()`. List rows include `onscreen`. Use `layout = true` to read `fullscreen` when available.
   - A window has `:focus :close :minimize :fullscreen :move(to)`.
   - `to` is `left right top bottom max center top-left … left-third … next-screen` or `{x, y, w, h}`.
-- **zwei.screen**: `list main at(x, y)`
+- **zwei.screen**: `list main at(x, y)`. Screens include a display UUID in `id` when available.
 - **zwei.key**: `bind(chord, fn, opts) → {off}`, `tap(chord)`, `type(text)`, `paste(text)`, `mods()`, `display(chord) → "⌘⇧K"`
 - **zwei.mouse**: `pos move click scroll`
 - **zwei.auto** (async): `osa(script, {lang, args, fill, timeout, check})` (`fill` passes `{placeholder}` values as script arguments), `jxa(script, opts)`, `tell(app|bundle_id, body, opts)`, `shortcut(name, input)`. They return `nil, err` with a readable message (Automation denials say how to allow them); `check = true` raises. `shortcuts()` and `rows(out, keys)` are not async.
@@ -151,7 +151,7 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **zwei.pkg**: `list get open run install remove enable disable`; **zwei.flow**: `list() run(path, input?)`
 - **zwei.anim**: `tween(obj, to, secs, ease) → {stop, done}`, `spring(obj, to, opts)`, `ease(name, t)`, `busy()`
 - **zwei.preview**: `register{ext, kind, run=fn(path) → text|{text, lang, image, file, mono}}`, `file(path)`
-- **zwei.drag**: `start(payload)`, `actions(payload)`, `open(payload)`
+- **zwei.drag**: `actions(payload)`, `open(payload)`. Set an item's `drag` payload to drag it out of the launcher.
 - **zwei.dev**: `test(name, fn)` logs `pass` or `FAIL` with a traceback. Also `problems()`, `profile(fn, n, ...) → secs, label`, `watch(on)` (reload on save).
 - **zwei.game**: `new(spec)`, `board(spec)`, `play(g)`, async `search(opts)`. These are for board games; see `zwei.Game` in `gfx.lua`.
 

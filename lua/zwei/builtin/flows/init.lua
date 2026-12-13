@@ -1,4 +1,3 @@
-local flow = require "zwei.flow"
 local path = zwei.path
 local menu = require "zwei.builtin.flows.menu"
 
@@ -49,10 +48,10 @@ local function create(id)
   local src = N.runtime_read(TPL .. id .. ".lua")
   if not src then return nil, "no template " .. tostring(id) end
   local base = zwei.str.slug(src:match('name%s*=%s*"([^"]*)"') or id)
-  local file = zwei.fs.free(flow.dir() .. "/" .. base .. ".lua")
+  local file = zwei.fs.free(zwei.flow.dir() .. "/" .. base .. ".lua")
   local ok, err = zwei.fs.write(file, src)
   if not ok then return nil, err end
-  local loaded, problem = flow.load(file)
+  local loaded, problem = zwei.flow.load(file)
   if not loaded then return nil, problem end
   return file
 end
@@ -137,10 +136,10 @@ return {
       if name == "" then return end
       local base = zwei.str.slug(name)
       if base == "" then base = "workflow" end
-      local file = zwei.fs.free(flow.dir() .. "/" .. base .. ".lua")
+      local file = zwei.fs.free(zwei.flow.dir() .. "/" .. base .. ".lua")
       local ok, err = zwei.fs.write(file, TEMPLATE:format(name, name))
       if not ok then zwei.fail(err or "Could not create the workflow") end
-      local _, problem = flow.load(file)
+      local _, problem = zwei.flow.load(file)
       if problem then zwei.toast(problem, { kind = "warn" }) end
       open(file)
     end },
@@ -148,6 +147,12 @@ return {
       run = function() open(nil) end },
   },
   bar = not zwei.headless and require("zwei.pkg").feature_enabled("flowmenu") and menu.bar or nil,
-  setup = flow.boot,
-  teardown = flow.stop_all,
+  setup = function()
+    local entries = zwei.fs.list(N.paths.config .. "/flows")
+    if #entries > 0 then zwei.flow.boot(entries) end
+  end,
+  teardown = function()
+    local flow = package.loaded["zwei.flow"]
+    if flow then flow.stop_all() end
+  end,
 }

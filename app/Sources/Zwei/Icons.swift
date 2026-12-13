@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ImageIO
+import os
 import UniformTypeIdentifiers
 
 enum Icons {
@@ -43,10 +44,17 @@ enum Icons {
     }
 
     static func purge() {
-        cancelQueued()
+        lock.lock()
+        let pending = Array(loading.values)
+        pending.forEach { $0.operation.cancel() }
+        loading.removeAll(keepingCapacity: true)
         cache.removeAllObjects()
+        lock.unlock()
         tiles.removeAllObjects()
         tinted.removeAllObjects()
+        for request in pending where !request.callbacks.isEmpty {
+            load(request.spec, request.size, cacheKey(request.spec, request.size), callbacks: request.callbacks)
+        }
     }
 
     private static let loader: OperationQueue = {
@@ -57,11 +65,19 @@ enum Icons {
         return q
     }()
     private static let lock = NSLock()
-    private static var loading: [NSString: BlockOperation] = [:]
-    private static var epoch = 0
+    private struct Request {
+        let spec: String
+        let size: CGFloat
+        let ticket: Int
+        let operation: BlockOperation
+        var callbacks: [(NSImage?) -> Void]
+    }
+    private static var loading: [NSString: Request] = [:]
+    private static var ticket = 0
     private static var notify = false
     static var onLoad: (() -> Void)?
-    nonisolated(unsafe) static var scale: CGFloat = 2
+    private static let backingScale = OSAllocatedUnfairLock(initialState: CGFloat(2))
+    static var scale: CGFloat { backingScale.withLock { $0 } }
     private static var screens: NSObjectProtocol?
 
     static let didLoad = Notification.Name("zwei.icons.didLoad")
@@ -92,17 +108,17 @@ enum Icons {
         return image("symbol:" + name, size: size)
     }
 
-    static func resolve(_ spec: String, size: CGFloat, fallback: String, set: @escaping (NSImage?) -> Void) {
+    @discardableResult
+    static func resolve(_ spec: String, size: CGFloat, fallback: String, set: @escaping (NSImage?) -> Void) -> Bool {
         let size = iconSize(size)
-        if !slow(spec) || cache.object(forKey: cacheKey(spec, size)) != nil {
+        let key = cacheKey(spec, size)
+        if !slow(spec) || cache.object(forKey: key) != nil {
             set(artwork(spec, size: size, fallback: fallback))
-            return
+            return true
         }
-        set(image("symbol:" + fallback, size: size))
-        loader.addOperation {
-            let image = image(spec, size: size)
-            DispatchQueue.main.async { set(image ?? artwork(spec, size: size, fallback: fallback)) }
-        }
+        let placeholder = image("symbol:" + fallback, size: size)
+        set(placeholder)
+        return load(spec, size, key, callbacks: [{ set($0 ?? placeholder) }])
     }
 
     static func prefetch(_ specs: [String], size: CGFloat) {
@@ -115,39 +131,59 @@ enum Icons {
 
     static func cancelQueued() {
         lock.lock()
-        epoch += 1
-        loading.values.forEach { $0.cancel() }
-        loading.removeAll(keepingCapacity: true)
+        for (key, request) in loading where request.callbacks.isEmpty {
+            request.operation.cancel()
+            loading.removeValue(forKey: key)
+        }
         lock.unlock()
     }
 
     /// Wakes IconServices off the main thread so the first real lookup is fast.
     static func warm() {
-        scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        let current = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        backingScale.withLock { $0 = current }
         if screens == nil {
             screens = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
                 let next = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
                 guard next != scale else { return }
-                scale = next
+                backingScale.withLock { $0 = next }
                 purge()
             }
         }
         loader.addOperation { _ = raster(NSWorkspace.shared.icon(for: .application), 26) }
     }
 
-    private static func load(_ spec: String, _ size: CGFloat, _ key: NSString) {
+    @discardableResult
+    private static func load(_ spec: String, _ size: CGFloat, _ key: NSString, callbacks: [(NSImage?) -> Void] = []) -> Bool {
         lock.lock()
-        guard loading.count < 64, loading[key] == nil else {
+        if loading[key] != nil {
+            loading[key]?.callbacks += callbacks
+            if !callbacks.isEmpty { loading[key]?.operation.queuePriority = .high }
             lock.unlock()
-            return
+            return true
         }
-        let ticket = epoch
+        if !callbacks.isEmpty, let hit = cache.object(forKey: key) {
+            lock.unlock()
+            callbacks.forEach { $0(hit.image) }
+            return true
+        }
+        if loading.count >= 64, !callbacks.isEmpty,
+           let queued = loading.first(where: { $0.value.callbacks.isEmpty && !$0.value.operation.isExecuting }) {
+            queued.value.operation.cancel()
+            loading.removeValue(forKey: queued.key)
+        }
+        guard loading.count < (callbacks.isEmpty ? 48 : 64) else {
+            lock.unlock()
+            return false
+        }
+        ticket += 1
+        let id = ticket
         let operation = BlockOperation {
             let tt = CACurrentMediaTime()
             let img = make(spec, size: size)
             if Trace.on { Trace.log(String(format: "iconbg %@ %.2f ms%@", spec, (CACurrentMediaTime() - tt) * 1000, img == nil ? " NIL" : "")) }
             lock.lock()
-            guard ticket == epoch else {
+            guard let request = loading[key], request.ticket == id else {
                 lock.unlock()
                 return
             }
@@ -156,6 +192,9 @@ enum Icons {
             let fire = !notify
             if fire { notify = true }
             lock.unlock()
+            if !request.callbacks.isEmpty {
+                DispatchQueue.main.async { request.callbacks.forEach { $0(img) } }
+            }
             guard fire else { return }
             DispatchQueue.main.async {
                 lock.lock()
@@ -165,9 +204,11 @@ enum Icons {
                 NotificationCenter.default.post(name: didLoad, object: nil)
             }
         }
-        loading[key] = operation
+        if !callbacks.isEmpty { operation.queuePriority = .high }
+        loading[key] = Request(spec: spec, size: size, ticket: id, operation: operation, callbacks: callbacks)
         loader.addOperation(operation)
         lock.unlock()
+        return true
     }
 
     private static func raster(_ img: NSImage, _ size: CGFloat) -> NSImage {
@@ -204,7 +245,6 @@ enum Icons {
         return palette[Int(h % UInt32(palette.count))]
     }
 
-    /// A white symbol on a tinted rounded square.
     static func tile(_ symbolName: String, size: CGFloat, color: NSColor? = nil) -> NSImage? {
         let size = iconSize(size)
         let key = "\(symbolName)@\(Int(size))|\(color?.description ?? "")" as NSString

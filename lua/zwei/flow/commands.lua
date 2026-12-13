@@ -45,18 +45,21 @@ function M.match(text)
   return N.workflow_match(names, max_words, text)
 end
 
-function M.lookup(name, args)
+function M.lookup(name, args, ctx)
   local ids, input
   if entries[name] then ids = {name} else ids, input = M.match(name) end
   if #ids == 0 then return nil, "no command named " .. name end
   if #ids > 1 then return nil, "Choose a workflow in the launcher: " .. name end
   local e = entries[ids[1]]
   if args == nil then args = input or "" end
-  return e.item.title, function() e.emit(args) return true end
+  return e.item.title, function()
+    if ctx then ctx:_command(e.node, args) else e.emit(args) end
+    return true
+  end
 end
 
-function M.run(name, args)
-  local title, run = M.lookup(name, args)
+function M.run(name, args, ctx)
+  local title, run = M.lookup(name, args, ctx)
   if not title then return false, run end
   return run()
 end
@@ -73,7 +76,7 @@ function M.start(cfg, emit, f, node)
       local input = zwei.ask("Workflow input", { title = title, ok = "Run", verbatim = true })
       if input ~= nil then emit(input) end
     end }
-  entries[id], names = { item = item, alias = cfg.alias, emit = emit }, nil
+  entries[id], names = { item = item, alias = cfg.alias, emit = emit, node = node }, nil
   N.source { name = id, title = "Workflows", icon = "symbol:point.3.connected.trianglepath.dotted",
              items = function() index() return { item } end }
   return function()

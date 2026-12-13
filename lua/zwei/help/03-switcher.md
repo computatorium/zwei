@@ -25,6 +25,7 @@ Choosing a hidden app shows it. Choosing an app whose windows are all minimized 
 | Tab, ⇧Tab | Next, previous |
 | Arrow keys | Move by item or row. In a single-row grid, ↓ opens the selected item; ↑ from the top row goes back |
 | Page Up, Page Down | Move by five |
+| Home, End | Select the first or last item |
 | 1 to 9 | Switch to that item |
 | A letter | Jump to the next item whose name starts with it |
 | Return | Switch |
@@ -57,7 +58,7 @@ While you search, the switcher stays open after you let go of ⌘.
 
 Press **\\** (or ↓ in a single-row grid) to go one level deeper. An app with several windows opens its windows; a window, or an app with one window, opens that window's tabs. A small number on an item shows how many windows or tabs it holds. The top of the switcher shows where you are; Escape, ↑ from the top row, or a click on that line goes back one level. Let go of ⌘ to switch to the selected window or tab.
 
-Tabs come from Safari, Orion, Chrome, Brave, Edge, Vivaldi, Chromium, Opera, Opera GX and Arc. The first time, macOS asks whether Zwei may control the browser. In the previews layout, a window's front tab shows the live window; other tabs show their last capture. Turn on **Browser Tabs as List Rows** (`windows.switcher.tabs`) to also list every tab as rows in the list layout.
+Tabs come from Safari, Orion, Chrome, Brave, Edge, Vivaldi, Chromium, Opera, Opera GX and Arc. The first time, macOS asks whether Zwei may control the browser. In the previews layout, a window's front tab shows a fresh window capture. Other tabs can show their last capture while it is cached. Zwei checks that a browser tab still matches your selection before switching. If the tab has closed or can no longer be identified, open the list again. Turn on **Browser Tabs as List Rows** (`windows.switcher.tabs`) to also list every tab as rows in the list layout.
 
 Other apps with a native tab bar, such as Finder, Terminal, Ghostty, TextEdit and Preview, show their tabs through Accessibility access. If a window has no tab bar, nothing happens. A tab still opens if its title changes; if tabs are added, closed or moved before you switch, Zwei tells you it couldn't switch, so open the list again. Full-screen tab bars may be unavailable.
 
@@ -81,7 +82,7 @@ Other apps with a native tab bar, such as Finder, Terminal, Ghostty, TextEdit an
 | `windows.switcher.window_drill` | ↓ opens windows and tabs in a single-row grid | on |
 | `windows.switcher.sticky` | Stay open after you let go of ⌘ | off |
 
-**Blurred** softens window thumbnails and shows app names in place of window and tab titles. **Glass (Icons Only)** also shows app names and uses icon tiles without capturing windows. The title change applies across switcher layouts.
+**Blurred** softens window thumbnails and shows app names in place of window and tab titles. **Glass (Icons Only)** also shows app names and uses icon tiles without capturing windows. The title change applies across switcher layouts. The switcher follows your theme's motion settings and macOS Reduce Motion.
 
 **Clear** and **Blurred** use **Screen Recording** access for thumbnails and show icon tiles when access is unavailable. In **Settings › Switcher**, set **Layout** to **Previews** and click **Allow Screen Recording…** when it appears. Enable Zwei in System Settings, then click **Check Access**.
 

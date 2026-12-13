@@ -51,6 +51,11 @@ impl Engine {
             return Ok(v);
         }
         let core = self.headless();
+        if method == "query" {
+            return core
+                .query_wait(args, Duration::from_secs(1))
+                .map(|o| o.into_json());
+        }
         let r = core
             .call(Client::Remote, method, args)
             .map(|o| o.into_json());

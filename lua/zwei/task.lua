@@ -44,8 +44,7 @@ end
 
 local function with_owner(t, fn, ...)
   local owner = N.owner()
-  if owner == t.owner then return fn(...) end
-  N.owner(t.owner)
+  if owner ~= t.owner then N.owner(t.owner) end
   return reset_owner(owner, fn(...))
 end
 
@@ -96,6 +95,26 @@ end
 function M.current()
   local co, main = coroutine.running()
   if not main then return tasks[co] end
+end
+
+local scope <const> = { __close = function(s)
+  if s.task then s.task.owner = s.previous end
+  N.owner(s.previous)
+end }
+
+function M.bind(fn, owner)
+  if type(fn) ~= "function" then return fn end
+  owner = owner or N.owner()
+  if not owner then return fn end
+  return function(...)
+    local previous = N.owner()
+    if previous == owner then return fn(...) end
+    local t = M.current()
+    local restore <close> = setmetatable({ task = t, previous = previous }, scope)
+    if t then t.owner = owner end
+    N.owner(owner)
+    return fn(...)
+  end
 end
 
 function M.suspend(start)
@@ -206,6 +225,7 @@ function M.timeout(secs, fn, ...)
 end
 
 function M.tasked(fn, act)
+  fn = M.bind(fn)
   return fn and function(...) return (act and M.act or M.go)(fn, ...) end
 end
 

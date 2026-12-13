@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A resolved theme to display in a preview.
 struct Look {
     let theme: Theme
 }
@@ -45,7 +44,6 @@ enum Looks {
         Look(theme: Theme.make(v))
     }
 
-    /// User settings that override what a theme would set.
     static func overrides(_ model: SettingsModel) -> [String] {
         if presets.isEmpty { refresh() }
         let keys = Set(presets.values.flatMap(\.keys))
@@ -59,19 +57,16 @@ enum Looks {
     }
 }
 
-/// Pending values shown in previews before they are committed, such as a slider mid-drag.
 final class LookDraft: ObservableObject {
     static let shared = LookDraft()
     @Published var values: [String: Any] = [:]
 }
 
-/// Sample launcher results displayed without starting a search or invoking actions.
 enum Mini {
     struct Parts: Hashable {
         var rows = 5
         var detail = true
         var footer = true
-        /// Small previews show a bar cut short, so its text stays legible.
         var barWidth: CGFloat = .infinity
     }
 
@@ -182,6 +177,7 @@ private final class MiniContentView: DrawnView {
         detail.theme = theme
         strip.selected = theme.singleLine ? geometry.selected : -1
         footer.previewTheme = theme
+        footer.total = geometry.rows
         footer.update(detail: Mini.actions, item: nil, view: [:])
         while cells.count < geometry.rows {
             let item = ItemCell()
@@ -260,7 +256,6 @@ private final class MiniContentView: DrawnView {
     }
 }
 
-/// The user's desktop picture, or a quiet gradient when it cannot be read.
 @MainActor
 final class Wallpaper: ObservableObject {
     static let shared = Wallpaper()
@@ -319,7 +314,6 @@ final class Wallpaper: ObservableObject {
     }
 }
 
-/// The real launcher surface (`Backdrop`), blurring what is inside the window.
 struct MaterialSurface: NSViewRepresentable {
     let theme: Theme
 
@@ -330,7 +324,6 @@ struct MaterialSurface: NSViewRepresentable {
     func updateNSView(_ b: Backdrop, context: Context) { b.apply(theme) }
 }
 
-/// A launcher drawn at `scale` over whatever is behind it.
 struct MiniLauncher: View {
     let look: Look
     let parts: Mini.Parts
@@ -353,7 +346,6 @@ struct MiniLauncher: View {
     }
 }
 
-/// A live, scaled-down launcher over the desktop picture, following current and pending settings.
 struct AppearancePreview: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject private var draft = LookDraft.shared
@@ -379,7 +371,6 @@ struct AppearancePreview: View {
     }
 }
 
-/// One material choice, drawn over the desktop picture.
 struct MaterialSwatch: View {
     let material: String
     let look: Look
@@ -403,7 +394,6 @@ struct MaterialSwatch: View {
     }
 }
 
-/// Material cards plus an opacity slider that previews while dragging.
 struct MaterialPicker: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject private var draft = LookDraft.shared
@@ -456,7 +446,6 @@ struct MaterialPicker: View {
     }
 }
 
-/// A theme as a small launcher over the desktop picture, like the system wallpaper picker.
 struct ThemeCard: View {
     let name: String
     let look: Look
@@ -472,16 +461,29 @@ struct ThemeCard: View {
             .frame(width: 148, height: 92)
             .clipShape(.rect(cornerRadius: 9, style: .continuous))
             .overlay(Ring(selected: selected, radius: 9))
+            .overlay(alignment: .bottomTrailing) {
+                if selected {
+                    Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color.accentColor).font(.title3).padding(5)
+                }
+            }
             Text(Looks.title(name)).font(.callout).lineLimit(1).foregroundStyle(selected ? .primary : .secondary)
         }
         .contentShape(Rectangle())
     }
 }
 
-/// Every theme as a card; picking one applies it at once.
 struct ThemePicker: View {
     @ObservedObject var model: SettingsModel
     @State private var firstVisible: String?
+    @State private var group = "all"
+
+    private func category(_ name: String) -> String {
+        let preset = Looks.presets[name] ?? [:]
+        if Theme.topModes.contains(preset.str("appearance.layout")) { return "edge" }
+        let scheme = preset.str("appearance.scheme")
+        return ["light", "dark"].contains(scheme) ? scheme : "auto"
+    }
 
     var body: some View {
         let opt = model.option("appearance.theme")
@@ -489,10 +491,36 @@ struct ThemePicker: View {
         let options = Looks.options(model)
         let custom = Looks.overrides(model)
         let locked = opt?.locked == true
+        let names = opt?.choices ?? []
+        let matches = names.filter { group == "all" || category($0) == group }
         VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Picker("Theme group", selection: $group) {
+                    Text("All").tag("all")
+                    Text("Adaptive").tag("auto")
+                    Text("Light").tag("light")
+                    Text("Dark").tag("dark")
+                    Text("Top Edge").tag("edge")
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                Spacer(minLength: 4)
+                Menu {
+                    ForEach(names.sorted { Looks.title($0).localizedStandardCompare(Looks.title($1)) == .orderedAscending }, id: \.self) { name in
+                        Button {
+                            if model.set("appearance.theme", name) { group = "all"; firstVisible = name }
+                        } label: {
+                            if current == name { Label(Looks.title(name), systemImage: "checkmark") }
+                            else { Text(Looks.title(name)) }
+                        }
+                    }
+                } label: { Text(Looks.title(current)).lineLimit(1) }
+                .frame(maxWidth: 156)
+                .disabled(locked)
+                .accessibilityLabel("Choose theme, \(Looks.title(current))")
+            }
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 12) {
-                    ForEach(opt?.choices ?? [], id: \.self) { name in
+                    ForEach(matches, id: \.self) { name in
                         Button { model.set("appearance.theme", name) } label: {
                             ThemeCard(name: name, look: Looks.look(Looks.values(options, theme: name)), selected: name == current)
                         }
@@ -506,6 +534,11 @@ struct ThemePicker: View {
             }
             .frame(height: 124)
             .scrollPosition(id: $firstVisible, anchor: .leading)
+            .onChange(of: group) { _, _ in firstVisible = matches.contains(current) ? current : matches.first }
+            .onChange(of: current) { _, name in
+                if !matches.contains(name) { group = "all" }
+                firstVisible = name
+            }
             .disabled(locked)
             if opt?.origin == "code" {
                 CodeSettingNotice(title: locked ? "Theme is set by Lua" : "Theme is saved in init.lua", option: opt)
@@ -616,7 +649,6 @@ private struct SearchIconPicker: View {
     }
 }
 
-/// The theme, material and search icon pickers Settings shows in place of their plain rows.
 extension Looks {
     static let replaced: Set<String> = ["appearance.theme", "appearance.material", "appearance.opacity",
                                         "appearance.search_icon", "appearance.search_icon_custom"]

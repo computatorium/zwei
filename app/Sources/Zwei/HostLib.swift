@@ -67,7 +67,6 @@ enum OSA {
         }
     }
 
-    /// Runs on the lane's queue; returns stdout-like text or throws the script error.
     static func run(_ src: String, js: Bool, args: [String], lane l: Lane) throws -> String {
         let lang = js ? "JavaScript" : "AppleScript"
         let li = l.langs[lang] ?? {

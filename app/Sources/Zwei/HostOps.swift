@@ -44,6 +44,7 @@ extension Host {
         installFiles()
         installFileOps()
         installNL()
+        PIM.install()
         Switcher.install()
         installLib()
     }
@@ -58,6 +59,7 @@ extension Host {
             return nil
         }
         on("ui.hide") { _ in Launcher.shared.hide(); return nil }
+        on("ui.visible") { _ in Launcher.shared.visible }
         on("ui.toggle") { _ in Launcher.shared.toggle(); return nil }
         on("ui.query") { a in
             Launcher.shared.header.field.stringValue = a.str("text")
@@ -296,7 +298,9 @@ extension Host {
     // MARK: windows
 
     private static func installWindows() {
-        on("win.list") { a in off(a) { AX.windows(pid: (a["pid"] as? NSNumber).map { pid_t($0.intValue) }) } }
+        on("win.list") { a in off(a) {
+            AX.windows(pid: (a["pid"] as? NSNumber).map { pid_t($0.intValue) }, layout: a.bool("layout"))
+        } }
         on("win.front") { a in off(a) { AX.frontWindow() } }
         on("win.focus") { a in off(a) { AX.focus(a) } }
         on("win.close") { a in off(a) { AX.withWindow(a) { w, _ in
@@ -311,14 +315,23 @@ extension Host {
         } } }
         on("win.move") { a in
             let screens = AX.screens()
-            return off(a) { AX.withWindow(a) { w, _ in AX.move(w, a, screens) } }
+            let animate = a["_reply"] != nil && a.bool("animate") && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            return off(a) { AX.withWindow(a) { w, _ in AX.move(w, a, screens, animate: animate) } }
         }
         on("screen.list") { _ in
             let main = NSScreen.screens.first?.frame.height ?? 0
             return NSScreen.screens.map { s -> [String: Any] in
                 func flip(_ r: NSRect) -> [String: Any] { ["x": r.minX, "y": main - r.maxY, "w": r.width, "h": r.height] }
-                return ["name": s.localizedName, "frame": flip(s.frame), "visible": flip(s.visibleFrame), "scale": s.backingScaleFactor,
-                        "builtin": s.localizedName.contains("Built-in")]
+                var info: [String: Any] = ["name": s.localizedName, "frame": flip(s.frame), "visible": flip(s.visibleFrame),
+                                           "scale": s.backingScaleFactor]
+                if let number = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                    let display = number.uint32Value
+                    info["builtin"] = CGDisplayIsBuiltin(display) != 0
+                    if let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue() {
+                        info["id"] = CFUUIDCreateString(nil, uuid) as String
+                    }
+                }
+                return info
             }
         }
     }
@@ -356,6 +369,7 @@ extension Host {
     }
 
     private static func installInput() {
+        ClipboardExpiry.install()
         on("key.bind") { a in Hotkeys.bind(a.str("id"), a.str("chord")) }
         on("key.unbind") { a in Hotkeys.unbind(a.str("id")); return nil }
         on("key.tap") { a in tap(a.str("chord")) }
@@ -413,8 +427,7 @@ extension Host {
                 guard let img = NSImage(pasteboard: pb), let tiff = img.tiffRepresentation,
                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return nil }
                 let path = NSTemporaryDirectory() + "zwei-clip-\(pb.changeCount).png"
-                try? png.write(to: URL(fileURLWithPath: path))
-                return path
+                return (try? png.write(to: URL(fileURLWithPath: path), options: .atomic)).map { path }
             default: return pb.string(forType: .string)
             }
         }
@@ -422,8 +435,14 @@ extension Host {
         on("clip.types") { _ in NSPasteboard.general.types?.map(\.rawValue) ?? [] }
         on("clip.count") { _ in NSPasteboard.general.changeCount }
         on("clip.paste") { a in
-            if a["text"] != nil || a["files"] != nil { _ = setClip(a) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { post(Keys.code("v") ?? 9, .maskCommand) }
+            if a["text"] != nil || a["files"] != nil || a["image"] != nil {
+                guard setClip(a) else { return false }
+            }
+            let change = NSPasteboard.general.changeCount
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                guard NSPasteboard.general.changeCount == change else { return }
+                post(Keys.code("v") ?? 9, .maskCommand)
+            }
             return true
         }
         on("notify") { a in
@@ -439,24 +458,36 @@ extension Host {
     }
 
     static func setClip(_ a: [String: Any]) -> Bool {
+        func item(_ value: String, _ type: NSPasteboard.PasteboardType) -> NSPasteboardItem {
+            let item = NSPasteboardItem()
+            item.setString(value, forType: type)
+            return item
+        }
+        let items: [NSPasteboardItem]
+        if let files = a["files"] as? [String] {
+            guard !files.isEmpty else { return false }
+            items = files.map { item(url($0).absoluteString, .fileURL) }
+        } else if let path = a["image"] as? String {
+            guard let data = NSImage(contentsOf: url(path))?.tiffRepresentation else { return false }
+            let image = NSPasteboardItem()
+            guard image.setData(data, forType: .tiff) else { return false }
+            items = [image]
+        } else {
+            items = [item(a.str("text"), .string)]
+        }
+        let concealed = a.bool("concealed")
+        let seconds = a.num("clear")
+        let onQuit = concealed && (a["clear"] == nil || seconds != 0)
+        let token = ClipboardExpiry.tag(items[0], seconds: seconds, onQuit: onQuit)
+        for item in items {
+            if a.bool("transient") { item.setString("", forType: .init("org.nspasteboard.TransientType")) }
+            if concealed { item.setString("", forType: .init("org.nspasteboard.ConcealedType")) }
+        }
         let pb = NSPasteboard.general
         pb.clearContents()
-        if let files = a["files"] as? [String] {
-            let ok = pb.writeObjects(files.map { NSURL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) })
-            Observers.lastChange = pb.changeCount
-            return ok
-        }
-        if let path = a["image"] as? String {
-            guard let img = NSImage(contentsOfFile: (path as NSString).expandingTildeInPath) else { return false }
-            let ok = pb.writeObjects([img])
-            Observers.lastChange = pb.changeCount
-            return ok
-        }
-        let text = a.str("text")
-        var ok = pb.setString(text, forType: .string)
-        if a.bool("transient") { ok = pb.setString("", forType: .init("org.nspasteboard.TransientType")) && ok }
-        if a.bool("concealed") { ok = pb.setString("", forType: .init("org.nspasteboard.ConcealedType")) && ok }
+        let ok = pb.writeObjects(items)
         Observers.lastChange = pb.changeCount
+        ClipboardExpiry.track(pb.changeCount, token: ok ? token : nil, seconds: seconds, onQuit: onQuit)
         return ok
     }
 
@@ -554,6 +585,52 @@ extension Host {
     }
 }
 
+private enum ClipboardExpiry {
+    private static let type = NSPasteboard.PasteboardType("local.zwei.clip-expiry")
+    private static var timer: Timer?
+    private static var owner: (change: Int, token: String, onQuit: Bool)?
+    private static var termination: NSObjectProtocol?
+
+    static func install() {
+        guard termination == nil else { return }
+        termination = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { _ in
+            if owner?.onQuit == true { expire() }
+        }
+    }
+
+    static func tag(_ item: NSPasteboardItem, seconds: Double, onQuit: Bool) -> String? {
+        guard isTimed(seconds) || onQuit else { return nil }
+        let token = UUID().uuidString
+        return item.setString(token, forType: type) ? token : nil
+    }
+
+    static func track(_ change: Int, token: String?, seconds: Double, onQuit: Bool) {
+        timer?.invalidate()
+        timer = nil
+        owner = token.map { (change, $0, onQuit) }
+        guard token != nil, isTimed(seconds) else { return }
+        let t = Timer(timeInterval: seconds, repeats: false) { _ in expire() }
+        timer = t
+        RunLoop.main.add(t, forMode: .common)
+    }
+
+    private static func isTimed(_ seconds: Double) -> Bool { seconds.isFinite && seconds > 0 }
+
+    private static func expire() {
+        let pb = NSPasteboard.general
+        if let owner, owner.change == pb.changeCount, pb.pasteboardItems?.first?.string(forType: type) == owner.token,
+           owner.change == pb.changeCount {
+            pb.clearContents()
+            Observers.lastChange = pb.changeCount
+        }
+        timer?.invalidate()
+        timer = nil
+        owner = nil
+    }
+}
+
 enum AX {
     static let q = DispatchQueue(label: "zwei.ax", qos: .userInitiated)
     typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
@@ -617,7 +694,7 @@ enum AX {
     }
 
     /// Windows as the switcher finds them, front to back, so the launcher and switcher list the same ones.
-    static func windows(pid: pid_t?) -> [[String: Any]] {
+    static func windows(pid: pid_t?, layout: Bool = false) -> [[String: Any]] {
         let me = getpid()
         let apps = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && $0.processIdentifier != me && (pid == nil || $0.processIdentifier == pid)
@@ -635,6 +712,10 @@ enum AX {
             d["app_id"] = d.removeValue(forKey: "id")
             d["title"] = w.title
             d["minimized"] = w.minimized
+            d["onscreen"] = w.onScreen
+            if layout, w.onScreen, let element = w.ax {
+                d["fullscreen"] = attr(element, "AXFullScreen") as? Bool
+            }
             d["id"] = Int(w.wid)
             d["frame"] = ["x": w.frame.minX, "y": w.frame.minY, "w": w.frame.width, "h": w.frame.height]
             return d
@@ -692,11 +773,15 @@ enum AX {
         return SLS.front(pid, wid, all: false)
     }
 
-    static func set(_ w: AXUIElement, _ r: CGRect) {
+    private static func set(_ w: AXUIElement, _ r: CGRect, from previous: CGRect) -> Bool {
         var pos = r.origin, size = r.size
-        if let v = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
-        if let v = AXValueCreate(.cgPoint, &pos) { AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, v) }
-        if let v = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
+        let resizing = size != previous.size, moving = pos != previous.origin
+        let s = resizing ? AXValueCreate(.cgSize, &size) : nil
+        let p = moving ? AXValueCreate(.cgPoint, &pos) : nil
+        if let s, moving { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, s) }
+        let moved = p.map { AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, $0) == .success } ?? !moving
+        let resized = s.map { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, $0) == .success } ?? !resizing
+        return moved && resized
     }
 
     /// Visible screen frames in top-left coordinates; read on the main thread.
@@ -708,34 +793,51 @@ enum AX {
         }
     }
 
-    static func move(_ w: AXUIElement, _ a: [String: Any], _ screens: [CGRect]) -> Bool {
+    static func move(_ w: AXUIElement, _ a: [String: Any], _ screens: [CGRect], animate: Bool) -> Bool {
         guard let cur = frame(w), !screens.isEmpty else { return false }
         let center = CGPoint(x: cur.midX, y: cur.midY)
         let here = screens.firstIndex { $0.contains(center) } ?? 0
-        var idx = here
         let gap = CGFloat(a.num("gap", 0))
-        switch a.str("preset") {
+        let preset = a.str("preset")
+        let target: CGRect
+        switch preset {
         case "next", "prev":
-            idx = (idx + (a.str("preset") == "next" ? 1 : screens.count - 1)) % screens.count
+            let idx = (here + (preset == "next" ? 1 : screens.count - 1)) % screens.count
             let from = screens[here], to = screens[idx]
-            let rx = (cur.minX - from.minX) / from.width, ry = (cur.minY - from.minY) / from.height
-            set(w, CGRect(x: to.minX + rx * to.width, y: to.minY + ry * to.height,
-                          width: min(cur.width, to.width), height: min(cur.height, to.height)))
-            return true
+            let size = CGSize(width: min(cur.width, to.width), height: min(cur.height, to.height))
+            let x = to.minX + (cur.minX - from.minX) / from.width * to.width
+            let y = to.minY + (cur.minY - from.minY) / from.height * to.height
+            target = CGRect(x: max(to.minX, min(x, to.maxX - size.width)), y: max(to.minY, min(y, to.maxY - size.height)),
+                            width: size.width, height: size.height)
         case "center":
-            let v = screens[idx]
-            set(w, CGRect(x: v.midX - cur.width / 2, y: v.midY - cur.height / 2, width: cur.width, height: cur.height))
-            return true
-        default: break
+            let v = screens[here]
+            target = CGRect(x: v.midX - cur.width / 2, y: v.midY - cur.height / 2, width: cur.width, height: cur.height)
+        default:
+            guard let f = a["frame"] as? [NSNumber], f.count == 4 else { return false }
+            let n = f.map { CGFloat($0.doubleValue) }
+            guard n.allSatisfy(\.isFinite), n[2] > 0, n[3] > 0, gap.isFinite else { return false }
+            let v = screens[here]
+            let r = a.bool("unit")
+                ? CGRect(x: v.minX + v.width * n[0], y: v.minY + v.height * n[1], width: v.width * n[2], height: v.height * n[3]).insetBy(dx: gap / 2, dy: gap / 2)
+                : CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
+            guard !r.isNull, !r.isInfinite, r.width > 0, r.height > 0 else { return false }
+            target = r
         }
-        guard let f = a["frame"] as? [NSNumber], f.count == 4 else { return false }
-        let n = f.map { CGFloat($0.doubleValue) }
-        let v = screens[idx]
-        let target = a.bool("unit")
-            ? CGRect(x: v.minX + v.width * n[0], y: v.minY + v.height * n[1], width: v.width * n[2], height: v.height * n[3]).insetBy(dx: gap / 2, dy: gap / 2)
-            : CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
-        set(w, target)
-        return true
+        guard animate, target != cur, preset != "next", preset != "prev" else { return set(w, target, from: cur) }
+        var previous = cur
+        let start = CACurrentMediaTime()
+        for step in 1...5 {
+            let wait = start + Double(step - 1) * 0.025 - CACurrentMediaTime()
+            if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+            let t = CGFloat(step) / 6
+            let progress = 1 - (1 - t) * (1 - t)
+            func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { (a + (b - a) * progress).rounded() }
+            let next = CGRect(x: mix(cur.minX, target.minX), y: mix(cur.minY, target.minY),
+                              width: mix(cur.width, target.width), height: mix(cur.height, target.height))
+            guard set(w, next, from: previous) else { return set(w, target, from: cur) }
+            previous = next
+        }
+        return set(w, target, from: previous)
     }
 
     static func selectedText() -> String? {

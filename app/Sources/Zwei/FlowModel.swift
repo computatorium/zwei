@@ -40,7 +40,6 @@ struct Kind {
 
     private static let caseName = try! NSRegularExpression(pattern: "\\{\\s*\"([^\"]+)\"")
 
-    /// Outputs of one node: static ports plus any named by the node's own arguments (cases, actions).
     func ports(_ n: FNode) -> [String] {
         if passive { return [] }
         guard !dynamic.isEmpty, dynamic != "action" else { return ports }
@@ -62,7 +61,6 @@ struct Kind {
     func label(_ p: String) -> String { labels[p] ?? (p == "no" ? "else" : p) }
 }
 
-/// A toolbox row: a block kind, or a preset of one with arguments filled in.
 struct Entry {
     let kind: String
     let title: String
@@ -119,6 +117,32 @@ struct Graph {
 
     init() {}
 
+    private static func point(_ value: Any?) -> CGPoint? {
+        guard let v = value as? [NSNumber], v.count == 2,
+              v.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && abs($0.doubleValue) <= 1e7 }) else { return nil }
+        return CGPoint(x: v[0].doubleValue, y: v[1].doubleValue)
+    }
+
+    static func clipboard(_ d: [String: Any]) -> Graph? {
+        guard let nodes = d["nodes"] as? [[String: Any]], let wires = d["wires"] as? [[String: Any]] else { return nil }
+        func identifier(_ s: String) -> Bool {
+            s.range(of: #"^[a-zA-Z_][a-zA-Z_0-9]*$"#, options: .regularExpression) != nil && !LuaLexer.keywords.contains(s)
+        }
+        var ids = Set<String>()
+        for n in nodes {
+            let id = n.str("id")
+            guard identifier(id), identifier(n.str("kind")), ids.insert(id).inserted,
+                  n["pos"] == nil || point(n["pos"]) != nil else { return nil }
+        }
+        for w in wires {
+            guard ids.contains(w.str("from")), ids.contains(w.str("to")), !w.str("port").isEmpty else { return nil }
+            if let raw = w["points"] {
+                guard let points = raw as? [Any], points.allSatisfy({ point($0) != nil }) else { return nil }
+            }
+        }
+        return Graph(d)
+    }
+
     init(_ d: [String: Any]) {
         meta = d.dict("meta")
         computedMeta = d.bool("computedMeta")
@@ -126,13 +150,13 @@ struct Graph {
         v = d.str("var").isEmpty ? "f" : d.str("var")
         code = d.list("code")
         nodes = d.list("nodes").enumerated().map { i, n in
-            let p = n["pos"] as? [NSNumber]
-            let pos = p.map { CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) } ?? CGPoint(x: 80 + Double(i % 4) * 260, y: 100 + Double(i / 4) * 140)
+            let p = Self.point(n["pos"])
+            let pos = p ?? CGPoint(x: 80 + Double(i % 4) * 260, y: 100 + Double(i / 4) * 140)
             return FNode(id: n.str("id"), kind: n.str("kind"), args: n.list("args"), comment: n.str("comment"), pos: pos, unplaced: p == nil)
         }
         wires = d.list("wires").map { w in
-            FWire(from: w.str("from"), port: w.str("port"), to: w.str("to"), tension: CGFloat(w.num("tension", 1)),
-                  points: (w["points"] as? [[NSNumber]] ?? []).map { CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) })
+            FWire(from: w.str("from"), port: w.str("port"), to: w.str("to"), tension: max(0.2, min(2.5, CGFloat(w.num("tension", 1)))),
+                  points: (w["points"] as? [Any] ?? []).compactMap { Self.point($0) })
         }
     }
 
@@ -150,28 +174,49 @@ final class InspectorModel: ObservableObject {
     @Published var id: String?
     @Published var focusName = false
     @Published var tick = 0
+    @Published private(set) var draftReset = 0
 
     /// Uncommitted field edits by field, run before the selection moves.
-    var flush: [String: () -> Void] = [:]
+    var flush: [String: (id: UUID, commit: () -> Bool)] = [:]
 
     func select(_ id: String?) {
-        commitPending()
         self.id = id
         tick += 1
     }
 
     func refresh() { tick += 1 }
 
-    func commitPending() {
+    func discardDrafts() {
+        guard !flush.isEmpty else { return }
+        flush.removeAll()
+        draftReset += 1
+    }
+
+    func commitPending() -> Bool {
         let pending = flush
         flush = [:]
-        pending.values.forEach { $0() }
+        var ok = true
+        for key in pending.keys.sorted() {
+            if let commit = pending[key], !commit.commit() {
+                flush[key] = commit
+                ok = false
+            }
+        }
+        return ok
+    }
+
+    @discardableResult
+    func commitField(_ key: String, expect id: UUID? = nil) -> Bool {
+        if let id, flush[key]?.id != id { return true }
+        guard let commit = flush.removeValue(forKey: key) else { return true }
+        if commit.commit() { return true }
+        flush[key] = commit
+        return false
     }
 
     var node: FNode? { id.flatMap { editor?.graph.node($0) } }
     var kind: Kind? { node.flatMap { editor?.kinds[$0.kind] } }
 
-    /// `zwei.kit.<kit>.<action>` from an App Action node.
     static func action(_ n: FNode) -> (String, String)? {
         guard let c = n.args.first(where: { $0["key"] == nil })?["code"] as? String else { return nil }
         let p = c.split(separator: ".").map(String.init)
@@ -179,7 +224,6 @@ final class InspectorModel: ObservableObject {
         return (p[2], p[3])
     }
 
-    /// Fields of the selected node: the kind's, plus an App Action's typed parameters.
     var fields: [[String: Any]] {
         guard let k = kind else { return [] }
         guard k.dynamic == "action", let n = node, let (kit, act) = Self.action(n),
@@ -215,9 +259,8 @@ final class InspectorModel: ObservableObject {
         return nil
     }
 
-    /// Switch an App Action node to another action, keeping only that action's preset arguments.
     func setAction(kit: String, action: String) {
-        guard let id, let k = kind else { return }
+        guard commitPending(), let id, let k = kind else { return }
         let code = "zwei.kit.\(kit).\(action)"
         let args = k.presets.first { ($0.list("args").first?["code"] as? String) == code }?.list("args") ?? [["code": code]]
         editor?.change { g in
@@ -226,15 +269,17 @@ final class InspectorModel: ObservableObject {
         }
     }
 
-    func set(_ i: Int, value: Any?, code: String? = nil) {
+    @discardableResult
+    func set(_ i: Int, value: Any?, code: String? = nil) -> Bool {
         let fs = fields
-        guard let id, let f = fs[safe: i] else { return }
+        guard let id, let f = fs[safe: i] else { return false }
         if let a = arg(i) {
-            if let code, a.str("code") == code { return }
-            if code == nil, let value, "\(a["value"] ?? "")" == "\(value)", a["code"] == nil { return }
+            if let code, a["code"] as? String == code { return true }
+            if code == nil, let value, a["code"] == nil,
+               (a["value"] as? NSObject)?.isEqual(value) == true { return true }
         }
         let positional = fs.prefix(i + 1).filter { $0["key"] == nil }.count
-        editor?.change { g in
+        return editor?.change { g in
             guard let ni = g.nodes.firstIndex(where: { $0.id == id }) else { return }
             var args = g.nodes[ni].args
             var entry: [String: Any] = [:]
@@ -254,11 +299,13 @@ final class InspectorModel: ObservableObject {
                 }
                 if !placed {
                     let insertAt = args.firstIndex { $0["key"] != nil } ?? args.count
-                    args.insert(entry, at: insertAt)
+                    let filler = fs.prefix(i).filter { $0["key"] == nil }.dropFirst(seen)
+                    let defaults = filler.map { ["value": $0["default"] ?? NSNull()] }
+                    args.insert(contentsOf: defaults + [entry], at: insertAt)
                 }
             }
             g.nodes[ni].args = args
-        }
+        } ?? false
     }
 }
 
@@ -281,7 +328,7 @@ struct InspectorView: View {
                             ActionRow(model: model, kind: kind, node: node)
                         } else {
                             FieldRow(model: model, index: i, field: fields[i], arg: model.arg(i))
-                                .id("\(node.id).\(fields[i].str("key"))\(i)")
+                                .id("\(node.id).\(fields[i].str("name")).\(fields[i].str("key")).\(i)")
                         }
                     }
                 } header: {
@@ -313,7 +360,7 @@ struct CommitField: View {
     let value: String
     var mono = false
     var focus = false
-    let commit: (String) -> Void
+    let commit: (String) -> Bool
     @State private var text = ""
     @FocusState private var focused: Bool
 
@@ -322,14 +369,16 @@ struct CommitField: View {
             .font(mono ? .system(size: 12, design: .monospaced) : .body)
             .focused($focused)
             .onAppear { text = value; claim() }
-            .onChange(of: value) { _, v in text = v }
+            .onChange(of: value) { _, _ in revert() }
             .onChange(of: text) { _, v in
                 guard v != value else { model.flush[key] = nil; return }
-                model.flush[key] = { commit(v) }
+                model.flush[key] = (UUID(), { commit(v) })
             }
             .onChange(of: model.focusName) { _, _ in claim() }
+            .onChange(of: model.draftReset) { _, _ in revert() }
             .onChange(of: focused) { _, f in if !f { done() } }
             .onSubmit(done)
+            .onExitCommand(perform: revert)
     }
 
     private func claim() {
@@ -338,7 +387,12 @@ struct CommitField: View {
         focused = true
     }
 
-    private func done() { model.flush.removeValue(forKey: key)?() }
+    private func done() { model.commitField(key) }
+
+    private func revert() {
+        model.flush[key] = nil
+        text = value
+    }
 }
 
 struct NameField: View {
@@ -346,7 +400,7 @@ struct NameField: View {
     let id: String
 
     var body: some View {
-        CommitField(model: model, title: "Name", key: "name", value: id, focus: true) { model.editor?.rename(id, $0) }
+        CommitField(model: model, title: "Name", key: "name", value: id, focus: true) { model.editor?.rename(id, $0) ?? false }
     }
 }
 
@@ -357,7 +411,7 @@ struct MetaField: View {
     let value: String
 
     var body: some View {
-        CommitField(model: model, title: title, key: "meta." + key, value: value) { model.editor?.editMetadata(key, $0) }
+        CommitField(model: model, title: title, key: "meta." + key, value: value) { model.editor?.editMetadata(key, $0) ?? false }
     }
 }
 
@@ -416,6 +470,24 @@ struct FieldRow: View {
     @State private var text = ""
     @State private var code = false
     @State private var suggestions: [String] = []
+    @State private var work: DispatchWorkItem?
+    @State private var loaded: String?
+    @State private var accepted: Value?
+    @FocusState private var editingEditor: Bool
+
+    private struct Value: Equatable {
+        let text: String
+        let code: Bool
+    }
+
+    private var stored: Value { display(arg) }
+
+    private func display(_ arg: [String: Any]?) -> Value {
+        if let c = arg?["code"] as? String { return Value(text: c, code: type != "code") }
+        return Value(text: (arg?["value"] ?? field["default"]).map(show) ?? "", code: false)
+    }
+
+    private var key: String { "field\(index)" }
 
     private var type: String { field.str("type") }
     private var title: String {
@@ -424,7 +496,7 @@ struct FieldRow: View {
     }
     private var multiline: Bool { ["code", "text", "list", "cases", "map"].contains(type) }
     private var isBool: Bool {
-        field["default"] is Bool || (field["default"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true
+        (field["default"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true
     }
 
     var body: some View {
@@ -434,7 +506,7 @@ struct FieldRow: View {
                 Spacer()
                 if !suggestions.isEmpty && !code {
                     Menu {
-                        ForEach(suggestions.prefix(400), id: \.self) { s in Button(s) { text = s; commit() } }
+                        ForEach(suggestions.prefix(400), id: \.self) { s in Button(s) { text = s; submit() } }
                     } label: { Image(systemName: "chevron.up.chevron.down") }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         .help("Suggestions")
@@ -442,15 +514,18 @@ struct FieldRow: View {
                 if (type == "path" || type == "folder") && !code {
                     Button { choose() } label: { Image(systemName: "folder") }.buttonStyle(.borderless).help("Choose…")
                 }
-                Button { toggleCode() } label: {
-                    Text("fx").font(.system(size: UI.Size.caption, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(code ? Color.accentColor : Color.secondary)
+                if type != "code" {
+                    Button { toggleCode() } label: {
+                        Text("fx").font(.system(size: UI.Size.caption, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(code ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(code ? "Use a literal value" : "Edit as a Lua expression")
                 }
-                .buttonStyle(.borderless)
-                .help("Lua expression")
             }
             if code || multiline {
                 TextEditor(text: $text)
+                    .focused($editingEditor)
                     .font(.system(size: UI.Size.footnote, design: .monospaced))
                     .frame(minHeight: type == "list" || type == "map" || type == "cases" ? 44 : 60, maxHeight: 160)
                     .scrollContentBackground(.hidden)
@@ -458,19 +533,40 @@ struct FieldRow: View {
                         // Loading a node sets `text` too; only the user's edits commit.
                         if t != loaded { loaded = nil; commitLater() }
                     }
+                    .onChange(of: editingEditor) { _, focused in if !focused { model.commitField(key) } }
+                    .onExitCommand {
+                        cancelPending()
+                        apply(stored)
+                    }
                 if !code, let hint = placeholder { Text(hint).font(.caption2).foregroundStyle(.tertiary) }
             } else if let choices = field["choices"] as? [String] {
-                Picker("", selection: Binding(get: { text }, set: { text = $0; commit() })) {
+                Picker("", selection: Binding(get: { text }, set: { text = $0; submit() })) {
                     ForEach(choices, id: \.self) { Text($0.isEmpty ? "—" : $0).tag($0) }
                 }.labelsHidden()
             } else if isBool {
-                Toggle(title, isOn: Binding(get: { text == "true" }, set: { text = $0 ? "true" : "false"; commit() })).labelsHidden()
+                Toggle(title, isOn: Binding(get: { text == "true" }, set: { text = $0 ? "true" : "false"; submit() })).labelsHidden()
             } else {
-                CommitField(model: model, title: field.str("hint"), key: "field\(index)", value: text, mono: type == "expr") { text = $0; commit($0) }
+                CommitField(model: model, title: field.str("hint"), key: key, value: text, mono: type == "expr") { input in
+                    guard commit(input) else { return false }
+                    text = input
+                    return true
+                }
             }
         }
         .onAppear(perform: load)
         .onChange(of: model.id) { _, _ in load() }
+        .onChange(of: model.draftReset) { _, _ in
+            cancelPending()
+            apply(stored)
+        }
+        .onChange(of: stored) { _, value in
+            defer { accepted = nil }
+            if value == accepted { return }
+            if value.text != text || value.code != code {
+                cancelPending()
+                apply(value)
+            }
+        }
     }
 
     private var placeholder: String? {
@@ -495,7 +591,7 @@ struct FieldRow: View {
         }
     }
 
-    private func parsed() -> Any {
+    private func parsed(_ text: String) -> Any {
         let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         func pair(_ l: String) -> [String] {
             guard let r = l.range(of: ":") else { return [l, ""] }
@@ -520,17 +616,13 @@ struct FieldRow: View {
         } else {
             suggestions = []
         }
-        if let c = arg?["code"] as? String {
-            code = type != "code"
-            text = c
-        } else if let v = arg?["value"] {
-            code = false
-            text = show(v)
-        } else {
-            code = false
-            text = field["default"].map { show($0) } ?? ""
-        }
-        loaded = text
+        apply(stored)
+    }
+
+    private func apply(_ value: Value) {
+        loaded = value.text
+        code = value.code
+        text = value.text
     }
 
     private func choose() {
@@ -541,48 +633,64 @@ struct FieldRow: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let home = NSHomeDirectory()
         text = url.path.hasPrefix(home + "/") ? "~" + url.path.dropFirst(home.count) : url.path
-        commit()
+        submit()
     }
 
     private func toggleCode() {
-        code.toggle()
-        commit()
+        cancelPending()
+        let value = arg?["value"] ?? field["default"] ?? NSNull()
+        if code { apply(Value(text: show(value), code: false)) }
+        else { apply(Value(text: arg?["code"] as? String ?? Lua.literal(value), code: true)) }
     }
 
-    @State private var work: DispatchWorkItem?
-    @State private var loaded: String?
+    private func cancelPending() {
+        work?.cancel()
+        work = nil
+        model.flush[key] = nil
+    }
 
     private func commitLater() {
         work?.cancel()
         let target = model.id
-        let key = "field\(index)"
-        let w = DispatchWorkItem {
-            model.flush[key] = nil
-            if model.id == target { commit() }
-        }
+        let input = text
+        let expression = code
+        let id = UUID()
+        model.flush[key] = (id, {
+            model.id != target || commit(input, expression: expression)
+        })
+        let w = DispatchWorkItem { model.commitField(key, expect: id) }
         work = w
-        model.flush[key] = { w.perform() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
     }
 
-    private func commit(_ typed: String? = nil) {
-        let text = typed ?? text
-        if code || type == "code" {
-            model.set(index, value: nil, code: text)
-            return
+    private func submit() {
+        if !commit(text) { apply(stored) }
+    }
+
+    private func commit(_ text: String, expression: Bool? = nil) -> Bool {
+        cancelPending()
+        if (expression ?? code) || type == "code" {
+            return update(nil, expression: text)
         }
         if ["list", "cases", "map"].contains(type) {
-            model.set(index, value: parsed())
-            return
+            return update(parsed(text))
         }
         let def = field["default"]
         var value: Any = text
-        if def is NSNumber || type == "number", let n = Double(text) {
-            value = isBool ? (text == "true") as Any : (n.rounded() == n && abs(n) < 1e15 ? Int(n) as Any : n as Any)
-        } else if isBool {
+        if isBool {
             value = text == "true"
+        } else if def is NSNumber || type == "number" {
+            guard let n = Double(text), n.isFinite else { NSSound.beep(); return false }
+            value = n.rounded() == n && abs(n) < 1e15 ? Int(n) as Any : n as Any
         }
-        model.set(index, value: value)
+        return update(value)
+    }
+
+    private func update(_ value: Any?, expression: String? = nil) -> Bool {
+        guard model.set(index, value: value, code: expression) else { return false }
+        let next = display(model.arg(index))
+        if next != stored { accepted = next }
+        return true
     }
 }
 

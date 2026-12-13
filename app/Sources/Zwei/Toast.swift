@@ -10,6 +10,11 @@ enum Toast {
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                              userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         if Launcher.shared.showsFooter {
+            hideWork?.cancel()
+            if let panel, panel.isVisible {
+                Fader.cancel(panel)
+                panel.orderOut(nil)
+            }
             Launcher.shared.footer.flash(text, kind: kind)
             return
         }
@@ -43,7 +48,7 @@ enum Toast {
         p.show(stack)
         seq += 1
         let n = seq
-        let fresh = !p.isVisible || p.alphaValue < 1
+        let fresh = !p.isVisible || p.alphaValue < 1 || p.surface?.layer?.animation(forKey: "dismiss") != nil
         if fresh { p.alphaValue = 0 }
         p.orderFrontRegardless()
         let mid = CGPoint(x: (w / 2).rounded(), y: (h / 2).rounded())
@@ -51,6 +56,8 @@ enum Toast {
         if fresh { Motion.present(p, layer, anchor: mid) } else { Motion.fade(layer) }
         hideWork?.cancel()
         let work = DispatchWorkItem {
+            guard seq == n else { return }
+            hideWork = nil
             Motion.dismiss(p, layer, anchor: mid) { if seq == n { p.orderOut(nil) } }
         }
         hideWork = work
@@ -115,6 +122,7 @@ enum LargeType {
     }
 
     static func hide() {
+        shown += 1
         if let p = panel, p.isVisible {
             p.ignoresMouseEvents = true
             let v = p.contentView

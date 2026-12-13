@@ -27,20 +27,52 @@ end
 
 local function go(action, q) zwei.open(zwei.url.build("obsidian://" .. action, q)) end
 
+local function markdown(path)
+  local rows, err = zwei.store.cache("obsidian.notes:" .. path, 30, function()
+    local r = zwei.proc.run({ "find", path, "-mindepth", "1", "-name", ".*", "-prune", "-o",
+                              "-type", "f", "-iname", "*.md", "-print0" }, { timeout = 10 })
+    if not r.ok then error(zwei.str.trim(r.stderr), 0) end
+    local out = {}
+    for f in r.stdout:gmatch("[^%z]+") do out[#out + 1] = f end
+    table.sort(out)
+    return out
+  end, { mem = true })
+  if not rows then error(err, 0) end
+  return rows
+end
+
+local function content(path, q)
+  local rg = zwei.proc.which("rg")
+  local argv = rg and { rg, "-l", "-0", "-iF", "--no-ignore", "-g", "*.[mM][dD]", "--", q, path }
+    or { "grep", "-rliF", "--include=*.md", "--exclude-dir=.*", "-e", q, path }
+  local r = zwei.proc.run(argv, { timeout = 10 })
+  if not r.ok and r.code ~= 1 then error(zwei.str.trim(r.stderr), 0) end
+  local hits = {}
+  for f in r.stdout:gmatch(rg and "[^%z]+" or "[^\n]+") do hits[f] = true end
+  return hits
+end
+
 local function notes(v, query)
-  local argv = { "find", v.path, "-name", "*.md", "-not", "-path", "*/.*" }
-  local files = u.lines(u.sh(argv, { timeout = 10 }))
+  local files = markdown(v.path)
+  local matched, rest = {}, {}
   if query and query ~= "" then
-    local hits = u.lines(zwei.sh({ "grep", "-rliF", "--include=*.md", "--exclude-dir=.obsidian", "-e", query, v.path }, { timeout = 10 }) or "")
-    local seen = {}
-    for _, f in ipairs(hits) do seen[f] = true end
     local q = query:lower()
-    files = zwei.tbl.filter(files, function(f) return seen[f] or zwei.path.stem(f):lower():find(q, 1, true) end)
+    for _, f in ipairs(files) do
+      if zwei.path.stem(f):lower():find(q, 1, true) then matched[#matched + 1] = f else rest[#rest + 1] = f end
+    end
+    if #matched < 400 and #rest > 0 then
+      local hits = content(v.path, query)
+      for _, f in ipairs(rest) do
+        if hits[f] then matched[#matched + 1] = f end
+        if #matched >= 400 then break end
+      end
+    end
+    files = matched
   end
   local out = {}
   for i, f in ipairs(files) do
     if i > 400 then break end
-    out[#out + 1] = { title = zwei.path.stem(f), path = f, rel = f:sub(#v.path + 2), vault = v.name }
+    out[#out + 1] = { title = zwei.path.stem(f), path = f, rel = f:sub(#v.path + 2), vault = v.name, vault_id = v.id }
   end
   return out
 end
@@ -48,7 +80,7 @@ end
 local function note(n)
   return {
     title = n.title, subtitle = n.vault .. " · " .. n.rel, file = n.path, icon = "symbol:doc.richtext",
-    run = function() go("open", { vault = n.vault, file = n.rel }) end,
+    run = function() go("open", { vault = n.vault_id, file = n.rel }) end,
   }
 end
 
@@ -56,21 +88,21 @@ return {
   name = "obsidian", title = "Obsidian", app = ID, url = "https://obsidian.md/download", summary = "Vault search, daily notes, new notes",
   actions = {
     { "open", "Open Note", params = { { "file", "string", hint = "path inside the vault" }, { "vault", "string", opt = true } },
-      run = function(p) go("open", { vault = vault(p.vault).name, file = p.file }) end },
+      run = function(p) go("open", { vault = vault(p.vault).id, file = p.file }) end },
     { "new", "New Note", params = { { "name", "string" }, { "content", "string", opt = true }, { "vault", "string", opt = true } },
-      run = function(p) go("new", { vault = vault(p.vault).name, name = p.name, content = p.content }) end },
+      run = function(p) go("new", { vault = vault(p.vault).id, name = p.name, content = p.content }) end },
     { "daily", "Daily Note", params = { { "vault", "string", opt = true } },
-      run = function(p) go("daily", { vault = vault(p.vault).name }) end },
+      run = function(p) go("daily", { vault = vault(p.vault).id }) end },
     { "search", "Search in Obsidian", params = { { "query", "string" }, { "vault", "string", opt = true } },
-      run = function(p) go("search", { vault = vault(p.vault).name, query = p.query }) end },
+      run = function(p) go("search", { vault = vault(p.vault).id, query = p.query }) end },
   },
   sources = {
     { "vaults", "Vaults", returns = "{id, name, path, open}", ttl = 120, run = vaults,
       item = function(v)
         return { title = v.name, subtitle = zwei.path.short(v.path), badge = v.open and "open" or nil, file = v.path,
-                 icon = "symbol:books.vertical", run = function() go("open", { vault = v.name }) end }
+                 icon = "symbol:books.vertical", run = function() go("open", { vault = v.id }) end }
       end },
     { "notes", "Notes", params = { { "query", "string", opt = true }, { "vault", "string", opt = true } },
-      returns = "{title, path, rel, vault}", ttl = 30, run = function(p) return notes(vault(p.vault), p.query) end, item = note },
+      returns = "{title, path, rel, vault, vault_id}", ttl = 30, run = function(p) return notes(vault(p.vault), p.query) end, item = note },
   },
 }

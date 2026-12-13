@@ -73,10 +73,10 @@ function M.radix(x, base)
   if base == 10 then return tostring(n) end
   local sign, m = n < 0 and "-" or "", n < 0 and -n or n
   if base == 16 then return sign .. "0x" .. string.format("%X", m) end
-  local digits, b = "", math.tointeger(base)
+  local digits, bits = "", base == 2 and 1 or 3
   repeat
-    digits = (m % b) .. digits
-    m = m // b
+    digits = (m & (base - 1)) .. digits
+    m = m >> bits
   until m == 0
   return sign .. PREFIX[base] .. digits
 end
@@ -86,17 +86,17 @@ function M.scientific(x, o)
   return trim(m) .. "e" .. math.tointeger(tonumber(e))
 end
 
-local function opts(q, o)
+local function opts(q, o, exact)
   if q.u and #q.u == 1 and q.u[1].d.cur then
     return setmetatable({ sig = 15, places = math.abs(q.n) >= 1 and 2 or 4, fixed = true }, { __index = o })
   end
-  if q.u then return setmetatable({ sig = 6 }, { __index = o }) end
+  if q.u and not exact then return setmetatable({ sig = 6 }, { __index = o }) end
   return o
 end
 
 ---Text for a quantity: { title = "5.90551 feet", plain = "5.90551", short = "5.90551 ft" }.
-function M.quantity(q, o)
-  o = opts(q, o)
+function M.quantity(q, o, exact)
+  o = opts(q, o, exact)
   if q.pct then
     local p = M.plain(q.n * 100, o)
     return { title = M.show(q.n * 100, o) .. "%", plain = p .. "%", short = p .. "%", value = q.n * 100 }
@@ -196,7 +196,7 @@ function M.result(r, o)
     rec.subtitle = src
     return finish(rec, q, r)
   end
-  local rec = M.quantity(q, o)
+  local rec = M.quantity(q, o, r.conv)
   if r.conv then
     rec.subtitle = src
     return finish(rec, q, r)

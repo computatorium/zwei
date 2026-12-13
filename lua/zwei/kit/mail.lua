@@ -19,11 +19,11 @@ on run argv
   end tell
 end run]]
 
-local MESSAGES <const> = [[
+local MESSAGES <const> = u.DATE .. [[
 on run argv
   set n to (item 1 of argv) as integer
   set q to item 2 of argv
-  set now to current date
+  set base to my mkdate("2001 01 01 43200")
   set US to character id 31
   set RS to character id 30
   set out to ""
@@ -40,14 +40,15 @@ on run argv
     repeat with m in found
       set i to i + 1
       if i > n then exit repeat
-      set out to out & (subject of m) & US & (sender of m) & US & ((date received of m) - now) & US & (message id of m) & US & (read status of m) & RS
+      set out to out & (subject of m) & US & (sender of m) & US & ((date received of m) - base) & US & (message id of m) & US & (read status of m) & RS
     end repeat
   end tell
   return out
 end run]]
 
 local function messages(n, q)
-  local base = os.time()
+  if n < 1 then return {} end
+  local base = os.time { year = 2001, month = 1, day = 1, hour = 12 }
   local rows = u.rows(u.osa(MESSAGES, n, q or ""), { "subject", "sender", "date", "id", "read" })
   for _, r in ipairs(rows) do
     r.date = base + math.floor(tonumber(r.date) or 0)
@@ -79,6 +80,7 @@ return {
       run = function(p) u.osa(COMPOSE, recipients(p.to), p.subject or "", p.body or "", "false") end },
     { "send", "Send Message", params = { RECIPIENTS, { "subject", "string" }, { "body", "string" } },
       summary = "Sends immediately without showing a window",
+      confirm = function(p) return "Send “" .. zwei.str.oneline(p.subject, 60) .. "” to " .. zwei.str.oneline(p.to, 80) .. "?" end,
       run = function(p) u.osa(COMPOSE, recipients(p.to), p.subject, p.body, "true") end },
     { "unread", "Unread Count", returns = "number of unread inbox messages",
       run = function() return tonumber(u.osa('tell application id "com.apple.mail" to return unread count of inbox')) end },

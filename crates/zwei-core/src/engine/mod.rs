@@ -83,6 +83,7 @@ pub(crate) fn query_activity(st: &State, client: Client) -> QueryActivity {
 
 pub struct Source {
     aliases: AliasIndex,
+    owner: String,
     pub uid: u64,
     pub name: String,
     pub title: String,
@@ -104,6 +105,23 @@ pub struct Source {
     pub dirty: bool,
     pub loading: bool,
     pub dynamic: [Dynamic; 2],
+}
+
+struct Owner<'a>(&'a State, String);
+
+impl Drop for Owner<'_> {
+    fn drop(&mut self) {
+        self.0.owner.replace(std::mem::take(&mut self.1));
+    }
+}
+
+fn source_owner(st: &State, uid: u64) -> Option<Owner<'_>> {
+    let sources = st.sources.borrow();
+    let source = sources.iter().find(|s| s.uid == uid)?;
+    if source.owner == *st.owner.borrow() {
+        return None;
+    }
+    Some(Owner(st, st.owner.replace(source.owner.clone())))
 }
 
 #[derive(Clone)]
@@ -208,6 +226,7 @@ pub fn register_source(lua: &Lua, st: &State, spec: Table) -> mlua::Result<u64> 
         .unwrap_or_else(|| name.clone());
     let src = Source {
         aliases: AliasIndex::new(),
+        owner: st.owner.borrow().clone(),
         uid: st.next_id(),
         title,
         icon: str_field(&spec, "icon"),
@@ -247,6 +266,8 @@ pub fn register_source(lua: &Lua, st: &State, spec: Table) -> mlua::Result<u64> 
 
 pub fn remove_source(lua: &Lua, st: &State, uid: u64) {
     st.sources.borrow_mut().retain(|s| s.uid != uid);
+    st.empty_rank.take();
+    st.ui_dirty.set(true);
     cancel_dynamic(st, uid, None);
     lua.expire_registry_values();
 }
@@ -300,6 +321,7 @@ fn store(lua: &Lua, st: &State, uid: u64, table: Table) {
         s.items = items;
         s.loaded = Some(Instant::now());
         s.loading = false;
+        st.ui_dirty.set(true);
     }
 }
 
@@ -344,10 +366,10 @@ pub fn ensure_loaded(lua: &Lua, st: &State, uid: u64, inline: bool) {
     match spec.raw_get::<LV>("items") {
         Ok(LV::Table(t)) => store(lua, st, uid, t),
         Ok(LV::Function(f)) => {
+            let _owner = source_owner(st, uid);
             let stc = st.rc();
             let set = lua.create_function(move |lua, t: Table| {
                 store(lua, &stc, uid, t);
-                stc.ui_dirty.set(true);
                 Ok(())
             });
             let tramp = st.tramp.borrow().as_ref().map(|t| t.items.clone());
@@ -424,6 +446,7 @@ pub fn call_dynamic(lua: &Lua, st: &State, uid: u64, client: Client, request: u6
     let Ok(LV::Function(f)) = spec.raw_get::<LV>("query") else {
         return;
     };
+    let _owner = source_owner(st, uid);
     let res: mlua::Result<()> = (|| {
         let ctx = lua.create_table()?;
         ctx.raw_set("query", text.as_str())?;
@@ -501,7 +524,7 @@ pub fn prewarm(lua: &Lua, st: &State) {
         .sources
         .borrow()
         .iter()
-        .filter(|s| s.root && s.has_items)
+        .filter(|s| s.root && s.prefix.is_empty() && s.has_items)
         .map(|s| s.uid)
         .collect();
     for uid in uids {

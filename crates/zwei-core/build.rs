@@ -1,15 +1,14 @@
 //! Embed the Lua runtime (library, builtin packages, type definitions) so the
 //! app and the CLI are each a single self-contained binary.
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
+    for p in rd.flatten().map(|e| e.path()) {
         let Ok(kind) = p.symlink_metadata().map(|meta| meta.file_type()) else {
             continue;
         };
@@ -66,19 +65,32 @@ fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).to_path_buf();
     let mut code = String::new();
+    let mut stamp = DefaultHasher::new();
+    for path in ["src/runtime.rs", "src/runtime/agents.rs"] {
+        println!("cargo:rerun-if-changed={path}");
+        std::fs::read(path).unwrap().hash(&mut stamp);
+    }
     for (name, sub) in [("FILES", "lua"), ("EDITORS", "editors")] {
         let root = Path::new(&manifest).join("../..").join(sub);
         println!("cargo:rerun-if-changed={}", root.display());
         let mut files = Vec::new();
         walk(&root, &root, &mut files);
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         writeln!(code, "pub static {name}: &[(&str, &str)] = &[").unwrap();
         for (rel, abs) in &files {
             writeln!(code, "    ({rel:?}, include_str!({abs:?})),").unwrap();
+            if (name == "FILES" && rel.starts_with("types/"))
+                || (name == "EDITORS" && rel == "claude/AGENTS.md")
+            {
+                rel.hash(&mut stamp);
+                std::fs::read(abs).unwrap().hash(&mut stamp);
+            }
         }
         writeln!(code, "];").unwrap();
         if name == "FILES" {
             compile(&files, &out, &mut code);
         }
     }
+    writeln!(code, "pub const TYPES_STAMP: u64 = {};", stamp.finish()).unwrap();
     std::fs::write(out.join("embedded.rs"), code).unwrap();
 }

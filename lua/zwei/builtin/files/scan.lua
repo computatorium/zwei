@@ -77,7 +77,7 @@ local function metadata(e)
   e.mtime, e.size = m and m.mtime or 0, m and not e.dir and m.size or -1
 end
 
-function M.sorted(entries, text, sort, limit, bulk, offset, full)
+function M.sorted(entries, text, sort, limit, bulk, offset, full, folders_first)
   if offset then
     if #entries <= full then
       limit, offset = full, 0
@@ -89,7 +89,7 @@ function M.sorted(entries, text, sort, limit, bulk, offset, full)
   local page
   if text ~= "" then
     page = zwei.str.rank(text, entries, "name", limit)
-  elseif not bulk or sort ~= "name" or offset ~= nil then
+  elseif folders_first or not bulk or sort ~= "name" or offset ~= nil then
     local field = ({ date = "mtime", size = "size" })[sort]
     local names, out = {}, bulk and entries or {}
     for i, e in ipairs(entries) do
@@ -97,6 +97,7 @@ function M.sorted(entries, text, sort, limit, bulk, offset, full)
       names[e], out[i] = lower(e.name), e
     end
     table.sort(out, function(a, b)
+      if folders_first and a.dir ~= b.dir then return a.dir end
       if field and a[field] ~= b[field] then return a[field] > b[field] end
       if names[a] ~= names[b] then return names[a] < names[b] end
       return a.name < b.name
@@ -142,7 +143,8 @@ local function hits(a)
       if not a.scope or (lower(path.dir(p)) .. "/"):find(a.scope, 1, true) then
         for _, root in ipairs(a.roots) do
           local info = within(p, root) and allowed(p, root, a, false, stats)
-          if info then
+          if info and (not a.folders or info.dir) and
+             (not a.extensions or not info.dir and a.extensions[(path.ext(p) or ""):lower()]) then
             entries[#entries + 1] = { path = p, name = path.base(p), dir = info.dir }
             break
           end
@@ -150,10 +152,34 @@ local function hits(a)
       end
     end
   end
+  if not a.text or a.text == "" then return table.move(entries, 1, math.min(#entries, a.limit), 1, {}) end
   return zwei.str.rank(a.text, entries, "name", a.limit)
 end
 
+local function folders(a)
+  local out, seen = {}, {}
+  local function add(d, section)
+    d = M.absolute(d)
+    if d and not seen[d] and fs.stamp(d) then
+      seen[d] = true
+      out[#out + 1] = { path = d, section = section }
+    end
+  end
+  for _, d in ipairs(a.recent) do
+    if #out >= a.limit then break end
+    add(d, "Recent")
+  end
+  for _, d in ipairs(a.locations) do add(d, "Locations") end
+  if a.volumes then
+    for _, v in ipairs(fs.list("/Volumes")) do
+      if v.name ~= "Macintosh HD" and v.dir then add(v.path, "Volumes") end
+    end
+  end
+  return out
+end
+
 function M.work(a)
+  if a.locations then return folders(a) end
   if a.roots then return a.paths and hits(a) or locations(a) end
   if a.paths then
     local entries = {}
@@ -172,7 +198,7 @@ function M.work(a)
   if small then
     for _, e in ipairs(entries) do metadata(e) end
   else
-    entries, offset, more = M.sorted(entries, a.text, a.sort, a.limit, true, a.offset, a.full)
+    entries, offset, more = M.sorted(entries, a.text, a.sort, a.limit, true, a.offset, a.full, a.folders_first)
   end
   return { stamp = fs.stamp(a.dir) == stamp and stamp or nil, entries = entries,
            small = small, offset = offset, more = more }

@@ -6,8 +6,8 @@ local Timer = {}
 Timer.__index = Timer
 
 local function start(secs, every, fn)
-  local t = setmetatable({ secs = secs, every = every, fn = fn }, Timer)
-  t.id = N.timer(secs, every, task.tasked(fn))
+  local t = setmetatable({ secs = secs, every = every, fn = task.bind(fn) }, Timer)
+  t.id = N.timer(secs, every, task.tasked(t.fn))
   return t
 end
 
@@ -49,7 +49,7 @@ end
 
 ---Run `fn` at a wall-clock unix time; re-armed after the Mac wakes. `:stop()`, `:reset(unix)`.
 function M.at(unix, fn)
-  local t = setmetatable({ at = unix, fn = fn }, At)
+  local t = setmetatable({ at = unix, fn = task.bind(fn) }, At)
   arm(t)
   return t
 end

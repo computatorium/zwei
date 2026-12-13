@@ -21,21 +21,28 @@ local function server(want)
   return s and s.path or nil
 end
 
+local function open(p)
+  local s = server(p.server)
+  local line = p.line and math.floor(p.line)
+  if s then
+    u.exec { "nvim", "--server", s, "--remote", p.path }
+    if line then u.exec { "nvim", "--server", s, "--remote-send", "<C-\\><C-N>:" .. line .. "<CR>" } end
+    return
+  end
+  local argv = { "nvim" }
+  if line then argv[#argv + 1] = "+" .. line end
+  argv[#argv + 1], argv[#argv + 2] = "--", p.path
+  zwei.term(argv, { dir = zwei.path.dir(p.path) })
+end
+
 return {
   name = "nvim", title = "Neovim", cli = "nvim", icon = "symbol:chevron.left.forwardslash.chevron.right", url = "https://neovim.io",
   summary = "Open files in a running Neovim or a new terminal",
   actions = {
     { "open", "Open File", params = { { "path", "file" }, { "line", "number", opt = true }, { "server", "string", opt = true } },
-      summary = "Uses a running Neovim server when one exists",
-      run = function(p)
-        local s = server(p.server)
-        if s then
-          u.exec { "nvim", "--server", s, "--remote", p.path }
-          if p.line then u.exec { "nvim", "--server", s, "--remote-send", "<C-\\><C-N>:" .. math.floor(p.line) .. "<CR>" } end
-          return
-        end
-        u.term("nvim " .. (p.line and ("+" .. math.floor(p.line) .. " ") or "") .. zwei.str.shell(p.path), zwei.path.dir(p.path))
-      end },
+      summary = "Uses a running Neovim server when one exists", run = open },
+    { "file", "Open File at Line", params = { { "path", "file" }, { "line", "number", default = 1 },
+                                           { "server", "string", opt = true } }, run = open },
     { "send", "Send Keys", params = { { "keys", "string" }, { "server", "string", opt = true } },
       run = function(p) u.exec { "nvim", "--server", u.need(server(p.server), "no running Neovim server"), "--remote-send", p.keys } end },
     { "expr", "Evaluate Expression", params = { { "expr", "string" }, { "server", "string", opt = true } }, returns = "result",

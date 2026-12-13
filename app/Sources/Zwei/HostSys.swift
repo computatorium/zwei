@@ -5,7 +5,6 @@ import IOBluetooth
 import IOKit
 import Network
 
-/// Event sources beyond the workspace notifications in `Observers`.
 enum Events {
     private static var started: Set<String> = []
     private static var tokens: [(NotificationCenter, NSObjectProtocol)] = []

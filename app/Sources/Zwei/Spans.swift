@@ -1,9 +1,7 @@
 import AppKit
 
-/// Query highlighting: span kinds, the theme palette, and text views that paint spans without touching the text.
 enum Spans {
     static let kinds = ["number", "operator", "unit", "function", "variable", "keyword", "date", "entity", "prefix", "comment"]
-    /// Kinds drawn as chips in the chip style, and underlined in the underline style; the rest only take a colour.
     static let chips: Set<String> = ["prefix", "entity", "date", "unit", "variable"]
 
     /// `[loc, len, "kind", …]` in UTF-16 offsets, from the engine or a `ui.pad` node.
@@ -22,7 +20,6 @@ enum Spans {
 }
 
 extension Theme {
-    /// A kind's colour: the theme's `token_<kind>`, or one derived from the accent and kept legible on the background.
     func spanColor(_ kind: String) -> NSColor {
         if let c = tokens[kind] { return c.contrasting(toward: text) }
         switch kind {
@@ -60,15 +57,24 @@ extension Theme {
 class SpanTextView: NSTextView {
     private(set) var spans: [(NSRange, String)] = []
     private var spannedText = ""
-    var theme = Theme.current { didSet { restyle() } }
+    private var colors: [String: NSColor] = [:]
+    var theme = Theme.current {
+        didSet {
+            guard theme.tokenStyle != oldValue.tokenStyle || theme.tokens != oldValue.tokens ||
+                theme.accent != oldValue.accent || theme.text != oldValue.text || theme.dim != oldValue.dim ||
+                theme.faint != oldValue.faint || theme.background != oldValue.background else { return }
+            colors.removeAll(keepingCapacity: true)
+            restyle()
+        }
+    }
     /// Keys handled before the text view: return true to swallow the event.
     var onKey: ((NSEvent) -> Bool)?
 
     func apply(spans new: [(NSRange, String)]) {
         let n = (string as NSString).length
         let clamped = new.compactMap { r, k -> (NSRange, String)? in
-            let end = min(r.location + r.length, n)
-            return r.location < end ? (NSRange(location: r.location, length: end - r.location), k) : nil
+            guard r.location >= 0, r.location < n, r.length > 0 else { return nil }
+            return (NSRange(location: r.location, length: min(r.length, n - r.location)), k)
         }
         let same = spannedText == string && clamped.count == spans.count
             && zip(clamped, spans).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
@@ -92,7 +98,8 @@ class SpanTextView: NSTextView {
             let marked = hasMarkedText() ? markedRange() : NSRange(location: NSNotFound, length: 0)
             for (r, k) in spans where NSMaxRange(r) <= all.length {
                 if marked.location != NSNotFound, NSIntersectionRange(r, marked).length > 0 || r.location == marked.location { continue }
-                let c = theme.spanColor(k)
+                let c = colors[k] ?? theme.spanColor(k)
+                if colors[k] == nil, colors.count < 32 { colors[k] = c }
                 lm.addTemporaryAttribute(.foregroundColor, value: c, forCharacterRange: r)
                 if style == "underline", Spans.chips.contains(k) {
                     lm.addTemporaryAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, forCharacterRange: r)
@@ -108,9 +115,12 @@ class SpanTextView: NSTextView {
         guard theme.tokenStyle == "chip", live, !hasMarkedText(), let lm = layoutManager, let tc = textContainer else { return }
         let n = (string as NSString).length
         let origin = textContainerOrigin
-        for (r, k) in spans where Spans.chips.contains(k) && NSMaxRange(r) <= n {
+        let dirty = rect.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -UI.Space.xxs, dy: 0)
+        let visible = lm.characterRange(forGlyphRange: lm.glyphRange(forBoundingRect: dirty, in: tc), actualGlyphRange: nil)
+        for (r, k) in spans where NSMaxRange(r) <= n && NSIntersectionRange(r, visible).length > 0 && Spans.chips.contains(k) {
             let glyphs = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
-            let fill = theme.spanColor(k).withAlphaComponent(0.18)
+            guard glyphs.length > 0 else { continue }
+            let fill = (colors[k] ?? theme.spanColor(k)).withAlphaComponent(0.18)
             lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
                                        in: tc) { box, _ in
                 let line = lm.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
@@ -140,7 +150,6 @@ class SpanTextView: NSTextView {
     }
 }
 
-/// The launcher's search field: a plain-text field whose field editor paints query spans.
 final class QueryField: NSTextField {
     private final class Cell: NSTextFieldCell {
         static let editor: SpanTextView = {
@@ -174,7 +183,6 @@ final class QueryField: NSTextField {
         return super.becomeFirstResponder()
     }
 
-    /// Spans for `text`, as the engine sent them; ignored when the field already shows something else.
     func setSpans(_ flat: [Any], for text: String) {
         guard stringValue == text else { return }
         let spans = Spans.parse(flat)

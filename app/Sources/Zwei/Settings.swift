@@ -129,7 +129,7 @@ final class SettingsModel: ObservableObject {
     var offsets: [String: CGFloat] = [:]
     var navigationChanged: (() -> Void)?
     var textDrafts: [String: String] = [:]
-    var mapDrafts: [String: [MapTable.Row]] = [:]
+    var mapDrafts: [String: MapTable.Draft] = [:]
     private var sources: (loaded: Date, values: [SourceChoice])?
     @Published private(set) var outlineSelection: String?
     @Published var showsOutline = true
@@ -137,6 +137,7 @@ final class SettingsModel: ObservableObject {
     @Published var packages: [[String: Any]] = [] { didSet { families = Self.group(packages) } }
     private(set) var families: [(name: String, packages: [[String: Any]])] = []
     @Published var search = ""
+    @Published var searchRequest = 0
     @Published var writeError: String?
     @Published var showsCode = false
     private(set) var source: InitSource?
@@ -152,7 +153,6 @@ final class SettingsModel: ObservableObject {
     var tabs: [Page] { pages.filter { $0.group == "Zwei" && $0.id != "packages" && !$0.options.isEmpty } }
     static let familyOrder = ["Search", "System", "Time & Tasks", "App Integrations", "Develop & Automate"]
 
-    /// Packages by family in display order, then by `order` and title; ungrouped ones last as "Installed".
     private static func group(_ packages: [[String: Any]]) -> [(name: String, packages: [[String: Any]])] {
         let groups = Dictionary(grouping: packages) { $0.str("group").nilIfEmpty ?? "Installed" }
         let names = familyOrder.filter { groups[$0] != nil }
@@ -229,10 +229,10 @@ final class SettingsModel: ObservableObject {
             target = SettingsAnchor.visibleOption(key)
         }
         scrollTarget = target ?? selection
-        if showsCode { source?.reveal(codeLine()) }
         if focus != key { focus = key }
         if outlineSelection != selection { outlineSelection = selection }
         if tab != owner { tab = owner }
+        if showsCode { source?.reveal(codeLine()) }
         if let scrollTarget {
             positions[owner] = scrollTarget
             focusRequest += 1
@@ -240,7 +240,6 @@ final class SettingsModel: ObservableObject {
         navigationChanged?()
     }
 
-    /// The init.lua line for the current selection: its option's, else its page's.
     func codeLine() -> Int {
         let parts = (outlineSelection ?? "").split(separator: "|", maxSplits: 1).map(String.init)
         var line = 0
@@ -509,13 +508,29 @@ final class Settings: NSObject, NSWindowDelegate {
         if let window { Launcher.shared.yieldToSettings(window) }
     }
 
+    func confirmQuit() -> Bool {
+        guard model.source?.save() == false else { return true }
+        clearSearch()
+        show(page: nil)
+        return false
+    }
+
+    var sourceIsKey: Bool { window?.isKeyWindow == true && model.showsCode }
+    var isKey: Bool { window?.isKeyWindow == true }
+
+    func markSourceEdited(_ edited: Bool) { window?.isDocumentEdited = edited }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard model.source?.save() == false else { return true }
+        clearSearch()
+        return false
+    }
+
     func windowWillClose(_ notification: Notification) {
-        model.source?.save()
         Launcher.shared.restoreWindowLevel()
     }
 }
 
-/// init.lua in the shared Lua editor, for the Settings code view.
 final class InitSource: ObservableObject {
     let code = CodeView()
     let scroll = NSScrollView()
@@ -523,7 +538,10 @@ final class InitSource: ObservableObject {
     @Published private(set) var errors: [String] = []
     @Published var failure: String?
     private(set) var path = ""
-    private var saved = ""
+    private var saved: Data?
+    private var savedText = ""
+    private var savedTarget: URL?
+    private var bom = Data()
     private var line = 0
 
     init() {
@@ -534,9 +552,14 @@ final class InitSource: ObservableObject {
         code.onSave = { [weak self] in self?.save() }
         NotificationCenter.default.addObserver(forName: NSText.didChangeNotification, object: code, queue: .main) { [weak self] _ in
             guard let self else { return }
-            let d = self.code.string != self.saved
-            if d != self.dirty { self.dirty = d }
+            let d = !self.code.string.utf16.elementsEqual(self.savedText.utf16)
+            if d != self.dirty { self.setDirty(d) }
         }
+    }
+
+    private func setDirty(_ value: Bool) {
+        dirty = value
+        Settings.shared.markSourceEdited(value)
     }
 
     /// The file written: init.lua, or what a symlinked init.lua points at.
@@ -546,12 +569,45 @@ final class InitSource: ObservableObject {
         file.isEmpty || file == path || URL(fileURLWithPath: file).resolvingSymlinksInPath() == target
     }
 
-    func load() {
-        path = Config.paths.str("init")
-        guard !dirty else { return refreshErrors() }
-        saved = (try? String(contentsOf: target, encoding: .utf8)) ?? ""
-        code.setSource(saved)
+    func load(discarding: Bool = false) {
+        guard !dirty || discarding else { return refreshErrors() }
+        let name = Config.paths.str("init")
+        if !dirty { path = name }
+        do {
+            guard !name.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+            let url = URL(fileURLWithPath: name).resolvingSymlinksInPath()
+            let data = try read(url)
+            let bytes = data ?? Data()
+            let prefix = bytes.starts(with: [0xef, 0xbb, 0xbf]) ? Data([0xef, 0xbb, 0xbf]) : Data()
+            guard let text = String(data: bytes.dropFirst(prefix.count), encoding: .utf8) else {
+                throw CocoaError(.fileReadInapplicableStringEncoding)
+            }
+            path = name
+            saved = data
+            savedText = text
+            savedTarget = url
+            bom = prefix
+            code.setSource(text)
+            code.isEditable = true
+            setDirty(false)
+            failure = nil
+        } catch {
+            if !dirty {
+                savedTarget = nil
+                code.isEditable = false
+            }
+            failure = "Couldn’t read init.lua. \(error.localizedDescription)"
+        }
         refreshErrors()
+    }
+
+    private func read(_ url: URL) throws -> Data? {
+        do {
+            return try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil { throw error }
+            return nil
+        }
     }
 
     /// After a reload: pick up the file unless there are unsaved edits.
@@ -560,9 +616,7 @@ final class InitSource: ObservableObject {
     }
 
     func revert() {
-        dirty = false
-        failure = nil
-        load()
+        load(discarding: true)
     }
 
     private func refreshErrors() {
@@ -583,7 +637,6 @@ final class InitSource: ObservableObject {
 
     func revealPending() { reveal(line) }
 
-    /// The line an error names in init.lua, if any.
     func line(of error: String) -> Int? {
         for p in [path, target.path, (path as NSString).lastPathComponent] where !p.isEmpty {
             guard let r = error.range(of: p + ":") else { continue }
@@ -593,22 +646,22 @@ final class InitSource: ObservableObject {
         return nil
     }
 
-    /// Write atomically and reload; false when the write fails.
     @discardableResult
     func save() -> Bool {
         guard dirty else { return true }
         let url = target
         do {
-            let disk = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            guard disk == saved else {
+            guard url == savedTarget, try read(url) == saved else {
                 throw NSError(domain: "zwei", code: 1, userInfo: [NSLocalizedDescriptionKey:
                     "init.lua changed on disk. Copy your edits, choose Revert, then paste them back."])
             }
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let text = code.string
-            try Data(text.utf8).write(to: url, options: .atomic)
-            saved = text
-            dirty = false
+            let data = bom + Data(text.utf8)
+            try data.write(to: url, options: .atomic)
+            saved = data
+            savedText = text
+            setDirty(false)
             failure = nil
         } catch {
             failure = error.localizedDescription
@@ -624,6 +677,15 @@ private struct InitCodeEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack {
+                Label("init.lua", systemImage: "doc.text").font(.headline)
+                    .help(source.path)
+                Spacer()
+                Button("Save and Reload") { source.save() }.disabled(!source.dirty)
+            }
+            .padding(.horizontal, UI.Space.m)
+            .padding(.vertical, UI.Space.s)
+            Divider()
             ForEach(Array(source.errors.enumerated()), id: \.offset) { _, e in
                 bar(e, systemImage: "exclamationmark.triangle.fill", line: source.line(of: e))
             }
@@ -668,6 +730,7 @@ private struct InitCodeEditor: View {
 
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
+    @FocusState private var searching: Bool
 
     var body: some View {
         NavigationSplitView(columnVisibility: Binding(get: { model.showsOutline ? .all : .detailOnly },
@@ -697,7 +760,7 @@ struct SettingsView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if model.showsCode {
                         Button("Open in Editor", systemImage: "arrow.up.forward.app") {
-                            model.source?.save()
+                            guard model.source?.save() != false else { return }
                             Settings.openConfig(nil, line: model.codeLine())
                         }
                         .help("Open init.lua in Your Editor")
@@ -710,6 +773,8 @@ struct SettingsView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .searchable(text: $model.search, placement: .toolbar, prompt: "Search Settings")
+        .searchFocused($searching)
+        .onChange(of: model.searchRequest) { searching = true }
         .frame(minWidth: 680, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity, alignment: .topLeading)
         .alert("Couldn’t Save Setting", isPresented: Binding(get: { model.writeError != nil }, set: { if !$0 { model.writeError = nil } })) {
             Button(model.failedOption?.source.isEmpty == false ? "Open Source" : "Open init.lua") {
@@ -1117,7 +1182,6 @@ struct SearchResults: View {
     }
 }
 
-/// Aliases more than one source claims, under the aliases option.
 private struct AliasConflicts: View {
     @ObservedObject var model: SettingsModel
 
@@ -1179,7 +1243,7 @@ struct OptionRow: View {
                 Button("Reset to Default", action: reset)
                     .disabled(opt.origin != "settings" && !(opt.origin == "code" && opt.editable))
                 Button("Copy as Lua") {
-                    NSPasteboard.copy("zwei.opt.\(opt.key) = \(Lua.literal(opt.value))")
+                    NSPasteboard.copy("\(Lua.option(opt.key)) = \(Lua.literal(opt.value))")
                 }
                 Button("Copy Key") {
                     NSPasteboard.copy(opt.key)
@@ -1315,6 +1379,17 @@ struct CodeSettingNotice: View {
 }
 
 enum Lua {
+    static func option(_ key: String) -> String {
+        key.split(separator: ".").reduce("zwei.opt") { path, part in
+            let name = String(part)
+            if name.range(of: #"^[A-Za-z_][A-Za-z_0-9]*$"#, options: .regularExpression) != nil,
+               !LuaLexer.keywords.contains(name) {
+                return path + "." + name
+            }
+            return path + "[" + literal(name) + "]"
+        }
+    }
+
     static func literal(_ v: Any) -> String {
         switch v {
         case let s as String:
@@ -1853,6 +1928,10 @@ struct MapTable: View {
         var key: String
         var value: String
     }
+    struct Draft {
+        let rows: [Row]
+        let base: [String: String]
+    }
 
     let key: String
     let title: String
@@ -1987,8 +2066,11 @@ struct MapTable: View {
             .buttonStyle(.borderless)
         }
         .onAppear {
-            if let draft = model?.mapDrafts[key] { rows = draft }
-            else { load(map) }
+            if let draft = model?.mapDrafts[key], draft.base == map { rows = draft.rows }
+            else {
+                model?.mapDrafts[key] = nil
+                load(map)
+            }
         }
         .onChange(of: map) { _, m in
             if m != current {
@@ -1999,7 +2081,9 @@ struct MapTable: View {
         }
         .onDisappear {
             if work != nil { save(now: true) }
-            model?.mapDrafts[key] = current != map || rows.contains(where: { $0.key.isEmpty }) ? rows : nil
+            let value = (model?.optionValue(key) as? [String: Any])?.mapValues { "\($0)" } ?? map
+            let hasDraft = current != value || rows.contains(where: { $0.key.isEmpty })
+            model?.mapDrafts[key] = hasDraft ? Draft(rows: rows, base: value) : nil
         }
     }
 }
@@ -2122,7 +2206,6 @@ final class HotkeyButton: NSButton {
         }
     }
 
-    /// A modifier, or a function key on its own.
     static func valid(_ chord: String) -> Bool {
         let parts = chord.split(separator: "+", omittingEmptySubsequences: false)
         if parts.count > 1 { return true }
@@ -2573,7 +2656,6 @@ extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
-/// The develop package's "Open in ▸" targets (editors, terminals, coding agents).
 enum OpenIn {
     struct Target { let name: String; let icon: String; let ok: Bool }
 

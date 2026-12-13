@@ -81,7 +81,6 @@ impl Paths {
     }
 }
 
-/// The first executable named `name` on PATH.
 pub fn which(name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let runnable = |p: &PathBuf| {
@@ -116,7 +115,7 @@ pub fn relocate(
     destination: &str,
     moving: bool,
 ) -> std::io::Result<Vec<String>> {
-    use std::{collections::HashSet, fs, io, path::Path};
+    use std::{collections::HashSet, fs, io};
 
     if sources.is_empty() {
         return Ok(Vec::new());
@@ -133,6 +132,8 @@ pub fn relocate(
     }
     let sensitive = sources.len() > 1 && case_sensitive(&dest);
     let mut targets = HashSet::new();
+    let mut inputs = HashSet::new();
+    let mut directories = HashSet::new();
     let mut plan = Vec::with_capacity(sources.len());
     for source in sources {
         let from = expand(source);
@@ -169,10 +170,7 @@ pub fn relocate(
                 to.display()
             )));
         }
-        let parent = to
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        let parent = parent_dir(&to);
         if !parent.is_dir() {
             return Err(io::Error::other(format!(
                 "Choose an existing destination folder: {}",
@@ -189,18 +187,58 @@ pub fn relocate(
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(io::Error::other(format!("{}: {e}", to.display()))),
         }
-        if moving && metadata.is_dir() && parent.canonicalize()?.starts_with(from.canonicalize()?) {
-            return Err(io::Error::other(format!(
-                "Cannot move a folder into itself: {}",
-                from.display()
-            )));
+        if moving {
+            let actual = if metadata.is_dir() {
+                let actual = from.canonicalize().map_err(invalid)?;
+                if parent.canonicalize()?.starts_with(&actual) {
+                    return Err(io::Error::other(format!(
+                        "Cannot move a folder into itself: {}",
+                        from.display()
+                    )));
+                }
+                directories.insert(actual.clone());
+                actual
+            } else {
+                parent_dir(&from)
+                    .canonicalize()
+                    .map_err(invalid)?
+                    .join(name)
+            };
+            if !inputs.insert(actual) {
+                return Err(io::Error::other(format!(
+                    "Duplicate source: {}",
+                    from.display()
+                )));
+            }
         }
         plan.push((from, to));
     }
+    for path in &inputs {
+        if path
+            .ancestors()
+            .skip(1)
+            .any(|parent| directories.contains(parent))
+        {
+            return Err(io::Error::other(format!(
+                "Choose either a folder or its contents: {}",
+                path.display()
+            )));
+        }
+    }
     let mut out = Vec::with_capacity(plan.len());
+    let total = plan.len();
     for (from, to) in plan {
-        transfer(&from, &to, moving)
-            .map_err(|e| io::Error::other(format!("{} → {}: {e}", from.display(), to.display())))?;
+        if let Err(e) = transfer(&from, &to, moving) {
+            let mut detail = format!("{} → {}: {e}", from.display(), to.display());
+            if !out.is_empty() {
+                let verb = if moving { "Moved" } else { "Copied" };
+                detail = format!(
+                    "{verb} {} of {total} items before this error. {detail}",
+                    out.len()
+                );
+            }
+            return Err(io::Error::new(e.kind(), detail));
+        }
         out.push(to.to_string_lossy().into_owned());
     }
     Ok(out)
@@ -258,7 +296,6 @@ fn transfer(from: &std::path::Path, to: &std::path::Path, moving: bool) -> std::
 
 type Place = fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
 
-/// Whether no process `pid` exists any more.
 pub fn exited(pid: libc::pid_t) -> bool {
     // SAFETY: signal 0 only checks whether the process exists.
     let gone = unsafe { libc::kill(pid, 0) != 0 };
@@ -295,40 +332,160 @@ fn remove_any(p: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-/// Copy next to `to`, place it, then delete `from`.
-/// Fails before copying when `exclusive` and `to` exists, or when the temporary name is taken.
+fn parent_dir(path: &std::path::Path) -> &std::path::Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."))
+}
+
+#[cfg(unix)]
+pub(crate) fn staging(parent: &std::path::Path) -> std::io::Result<PathBuf> {
+    use std::{
+        fs::DirBuilder,
+        io,
+        os::unix::fs::DirBuilderExt,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(".zwei-move-{}-{id}", std::process::id()));
+        match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn fingerprint(path: &std::path::Path) -> std::io::Result<u64> {
+    use std::{
+        collections::hash_map::DefaultHasher,
+        fs,
+        hash::{Hash, Hasher},
+        io,
+        os::unix::fs::MetadataExt,
+        path::Path,
+    };
+    fn visit(path: &Path, hash: &mut DefaultHasher) -> io::Result<()> {
+        let m = fs::symlink_metadata(path)?;
+        (
+            path.file_name(),
+            m.dev(),
+            m.ino(),
+            m.mode(),
+            m.nlink(),
+            m.size(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        )
+            .hash(hash);
+        if m.is_dir() {
+            let mut entries = fs::read_dir(path)?
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<io::Result<Vec<_>>>()?;
+            entries.sort_unstable();
+            entries.len().hash(hash);
+            for entry in entries {
+                visit(&path.join(entry), hash)?;
+            }
+        }
+        Ok(())
+    }
+    let mut hash = DefaultHasher::new();
+    visit(path, &mut hash)?;
+    Ok(hash.finish())
+}
+
+#[cfg(unix)]
 fn move_across(
     from: &std::path::Path,
     to: &std::path::Path,
     place: Place,
     exclusive: bool,
 ) -> std::io::Result<()> {
-    use std::io;
-    let name = to
+    use std::{fs, io};
+    let name = from
         .file_name()
-        .ok_or_else(|| io::Error::other("Invalid destination"))?;
-    let mut part = std::ffi::OsString::from(".");
-    part.push(name);
-    part.push(format!(".{}.part", std::process::id()));
-    let tmp = to.with_file_name(part);
-    for taken in [exclusive.then_some(to), Some(tmp.as_path())]
-        .into_iter()
-        .flatten()
-    {
-        if taken.symlink_metadata().is_ok() {
-            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        .ok_or_else(|| io::Error::other("Invalid source"))?;
+    if exclusive {
+        match fs::symlink_metadata(to) {
+            Ok(_) => return Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
-    if let Err(e) = copy_all(from, &tmp).and_then(|_| place(&tmp, to)) {
-        let _ = remove_any(&tmp);
+    let parent = parent_dir(to);
+    if fs::symlink_metadata(from)?.is_dir()
+        && parent.canonicalize()?.starts_with(from.canonicalize()?)
+    {
+        return Err(io::Error::other("Cannot move a folder into itself"));
+    }
+    let source_dir = staging(parent_dir(from))?;
+    let source = source_dir.join(name);
+    if let Err(e) = rename_excl(from, &source) {
+        let _ = fs::remove_dir(&source_dir);
         return Err(e);
     }
-    remove_any(from).map_err(|e| {
+    let restore = |error| match rename_excl(&source, from) {
+        Ok(()) => {
+            let _ = fs::remove_dir(&source_dir);
+            error
+        }
+        Err(restore_error) => io::Error::other(format!(
+            "{error}. Source retained at {} because restoring it failed ({restore_error})",
+            source.display()
+        )),
+    };
+    let target_dir = staging(parent).map_err(restore)?;
+    let target = target_dir.join(name);
+    let mut published = false;
+    let result = (|| {
+        let before = fingerprint(&source)?;
+        copy_all(&source, &target)?;
+        if fingerprint(&source)? != before {
+            return Err(io::Error::other("Source changed while copying"));
+        }
+        place(&target, to)?;
+        published = true;
+        if fingerprint(&source)? != before {
+            return Err(io::Error::other("Source changed while copying"));
+        }
+        Ok(())
+    })();
+    if !published {
+        let _ = remove_any(&target);
+    }
+    let _ = fs::remove_dir(&target_dir);
+    if let Err(e) = result {
+        let e = if published {
+            io::Error::other(format!("Destination copied, but the source was kept ({e})"))
+        } else {
+            e
+        };
+        return Err(restore(e));
+    }
+    remove_any(&source).map_err(|e| {
         io::Error::other(format!(
-            "Copied, but could not remove {}: {e}",
-            from.display()
+            "Destination copied, but source cleanup failed. Check {} ({e})",
+            source.display()
         ))
-    })
+    })?;
+    let _ = fs::remove_dir(&source_dir);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn move_across(
+    _from: &std::path::Path,
+    _to: &std::path::Path,
+    _place: Place,
+    _exclusive: bool,
+) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(libc::EXDEV))
 }
 
 #[cfg(target_os = "macos")]
@@ -348,7 +505,7 @@ fn copy_all(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()>
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn copy_all(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::from_raw_os_error(libc::EXDEV))
 }
@@ -384,4 +541,50 @@ fn rename_excl(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Resul
         std::io::ErrorKind::Unsupported,
         "Moving without replacement is unavailable",
     ))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::{fs, io, path::Path};
+
+    #[test]
+    fn cross_volume_cleanup_keeps_recreated_source() {
+        fn place(copy: &Path, to: &Path) -> io::Result<()> {
+            fs::rename(copy, to)?;
+            fs::write(to.with_file_name("source"), b"replacement")
+        }
+
+        let root = staging(&std::env::temp_dir()).unwrap();
+        let from = root.join("source");
+        let to = root.join("destination");
+        fs::write(&from, b"original").unwrap();
+        move_across(&from, &to, place, true).unwrap();
+        assert_eq!(fs::read(&from).unwrap(), b"replacement");
+        assert_eq!(fs::read(&to).unwrap(), b"original");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cross_volume_cleanup_keeps_modified_source() {
+        fn place(copy: &Path, to: &Path) -> io::Result<()> {
+            fs::rename(copy, to)?;
+            let staged_source = fs::read_dir(parent_dir(to))?
+                .filter_map(Result::ok)
+                .map(|entry| entry.path().join("source"))
+                .find(|entry| entry.exists())
+                .unwrap();
+            fs::write(staged_source, b"updated after publication")
+        }
+
+        let root = staging(&std::env::temp_dir()).unwrap();
+        let from = root.join("source");
+        let to = root.join("destination");
+        fs::write(&from, b"original").unwrap();
+        let error = move_across(&from, &to, place, true).unwrap_err();
+        assert!(error.to_string().contains("source was kept"));
+        assert_eq!(fs::read(&from).unwrap(), b"updated after publication");
+        assert_eq!(fs::read(&to).unwrap(), b"original");
+        fs::remove_dir_all(root).unwrap();
+    }
 }

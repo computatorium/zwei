@@ -57,16 +57,18 @@ kill_tree() {
 cleanup() {
     status=$?
     set +e
-    [ -z "$child" ] || kill_tree "$child"
+    if [ -n "$child" ]; then
+        kill_tree "$child"
+        wait "$child" 2>/dev/null
+    fi
     [ -z "$tailer" ] || kill "$tailer" 2>/dev/null
     # Backups belong to whichever run holds the lock; a failed run puts them back and reopens Zwei.
     if [ "$status" -ne 0 ] && [ "$locked" = yes ]; then
+        restore_source
         restore_backups
         if [ "$was_running" = yes ] && [ -n "$reopen" ]; then open "$reopen" 2>/dev/null; fi
     fi
     [ "$locked" = no ] || rm -rf "$cache.lock"
-    # An uninstall leaves no empty cache folders behind.
-    if [ "$status" -eq 0 ] && [ "$mode" = uninstall ]; then rmdir "$cache" "$(dirname "$cache")" 2>/dev/null; fi
     [ "$tty" = no ] || printf '\r%s' "$CL" 2>/dev/null
     exit "$status"
 }
@@ -153,6 +155,9 @@ show_log_tail() {
 
 lock() {
     mkdir -p "$(dirname "$cache")"
+    exec 9>> "$cache/install.lock"
+    /usr/bin/lockf -s -t 0 9 || fail "Another Zwei install is running." "Wait for it to finish."
+    # Keep the PID lock for older installers that share this cache.
     if ! mkdir "$cache.lock" 2>/dev/null; then
         other=$(cat "$cache.lock/pid" 2>/dev/null || true)
         # A live pid counts only while it is still a shell; pids are reused after a crash or restart.
@@ -281,45 +286,75 @@ latest_tag() {
         sort -t. -k1,1n -k2,2n -k3,3n | tail -1 | sed 's/^/v/'
 }
 
-# Every step checks its result: errexit doesn't apply inside a function called from `if`.
+# Keep one fetched release and reuse the build folders across releases.
 fetch_source() (
     export GIT_ALLOW_PROTOCOL=https GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES="$cache"
     if [ ! -d "$src/.git" ]; then
         rm -rf "$src" && git init --quiet --template= "$src" || exit 1
     fi
-    rm -f "$src/.git/FETCH_HEAD"
-    git -C "$src" -c http.followRedirects=false fetch --quiet --depth=1 --no-tags "https://github.com/$repo.git" "refs/tags/$tag" || exit 1
-    commit=$(git -C "$src" rev-parse --verify 'FETCH_HEAD^{commit}') || exit 1
+    ref="refs/zwei-cache/$repo/$tag"
+    commit=$(git -C "$src" rev-parse --verify "$ref^{commit}" 2>/dev/null) || commit=''
+    cached=yes
+    if [ -z "$commit" ]; then
+        cached=no
+        git -C "$src" -c http.followRedirects=false fetch --quiet --depth=1 --no-tags "https://github.com/$repo.git" "refs/tags/$tag" || exit 1
+        commit=$(git -C "$src" rev-parse --verify 'FETCH_HEAD^{commit}') || exit 1
+    fi
     git -C "$src" -c core.hooksPath=/dev/null checkout --quiet --force --detach "$commit" || exit 1
-    git -C "$src" clean --quiet -fdx -e /app/.build
+    git -C "$src" diff --quiet HEAD -- || exit 1
+    git -C "$src" clean --quiet -ffdx -e /app/.build || exit 1
+    [ "v$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$src/Cargo.toml" | head -1)" = "$tag" ] || exit 1
+    [ "$cached" = no ] || exit 0
+    git -C "$src" update-ref "$ref" "$commit" || exit 1
+    git -C "$src" for-each-ref --format='%(refname)' refs/zwei-cache | while IFS= read -r old_ref; do
+        [ "$old_ref" = "$ref" ] || git -C "$src" update-ref -d "$old_ref" || exit 1
+    done || exit 1
+    git -C "$src" -c gc.reflogExpire=now -c gc.reflogExpireUnreachable=now gc --prune=now --quiet || exit 1
 )
+
+restore_source() {
+    old_source="$cache/source.previous"
+    if [ -d "$old_source" ]; then
+        rm -rf "$cache/source"
+        mv "$old_source" "$cache/source"
+    fi
+}
 
 get_source() {
     tag=$want_tag
     [ -n "$tag" ] || tag=$(latest_tag) || tag=''
     valid_tag "$tag" || fail "Could not find a Zwei release." "Check your connection and https://github.com/$repo/releases"
     src="$cache/source"
-    if ! run "Downloading Zwei ${tag#v}" fetch_source; then
-        warn "The cached download looks damaged. Starting fresh."
-        rm -rf "$src"
-        run "Downloading Zwei ${tag#v}" fetch_source || { show_log_tail; fail "Could not download Zwei ${tag#v} from GitHub." "Check your connection."; }
+    if ! run "Preparing Zwei ${tag#v}" fetch_source; then
+        if [ -d "$src/.git" ]; then
+            warn "Could not prepare this release. Retrying with a fresh checkout."
+            old_source="$cache/source.previous"
+            mv "$src" "$old_source"
+            if ! run "Downloading Zwei ${tag#v}" fetch_source; then
+                restore_source
+                show_log_tail
+                fail "Could not prepare Zwei ${tag#v} from GitHub." "Check your connection and release tag."
+            fi
+            rm -rf "$old_source"
+        else
+            show_log_tail
+            fail "Could not download Zwei ${tag#v} from GitHub." "Check your connection."
+        fi
     fi
-    version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$src/Cargo.toml" | head -1)
-    [ "v$version" = "$tag" ] || fail "Cargo.toml version ($version) differs from the release tag ($tag)."
+    version=${tag#v}
 }
 
 # Tags before 0.1.1 ship scripts/bundle.sh; later ones scripts/dev.
 bundle() { run "$1" sh -c 'cd "$1" && if [ -f scripts/dev ]; then sh scripts/dev bundle; else ./scripts/bundle.sh; fi' sh "$src"; }
 
-# A failed build is retried as is first (most failures are a dropped download), then from scratch.
 build() {
     export CARGO_TARGET_DIR="$cache/target"
     if bundle "Building Zwei $version (first builds take a few minutes)"; then return; fi
     warn "The build failed. Trying once more."
     if bundle "Building Zwei $version again"; then return; fi
-    warn "The build failed again. Clearing build caches and starting over."
-    rm -rf "$CARGO_TARGET_DIR" "$src/app/.build"
-    if ! bundle "Rebuilding Zwei $version from scratch"; then
+    warn "The build failed again. Clearing the Swift build cache."
+    rm -rf "$src/app/.build"
+    if ! bundle "Rebuilding Zwei $version"; then
         show_log_tail
         fail "Zwei $version did not build." "If the log names a missing tool or header, reinstall Command Line Tools:" \
             "  sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install" \
@@ -337,14 +372,22 @@ is_zwei() {
 
 quit_zwei() {
     me=$(id -u)
-    pgrep -xu "$me" Zwei >/dev/null 2>&1 || return 0
+    pid=$(pgrep -xu "$me" Zwei | head -1)
+    [ -n "$pid" ] || return 0
+    exe=$(ps -ww -o comm= -p "$pid" 2>/dev/null) || exe=''
+    case "$exe" in
+        /*/Contents/MacOS/Zwei)
+            running_app=${exe%/Contents/MacOS/Zwei}
+            if is_zwei "$running_app"; then reopen=$running_app; fi ;;
+    esac
     was_running=yes
     note "Quitting the running Zwei"
-    if [ -n "$1" ]; then "$1" eval "_zwei_native.host('app.terminate', {})" </dev/null >> "$log" 2>&1 || true; fi
+    if [ -n "$1" ]; then "$1" app stop </dev/null >> "$log" 2>&1 || true; fi
     i=0
-    while pgrep -xu "$me" Zwei >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
-    pkill -xu "$me" Zwei 2>/dev/null || true
-    sleep 0.5
+    while pgrep -xu "$me" Zwei >/dev/null 2>&1 && [ "$i" -lt 25 ]; do sleep 0.2; i=$((i + 1)); done
+    if pgrep -xu "$me" Zwei >/dev/null 2>&1; then
+        fail "Zwei is still running." "Quit it from the menu bar, then run this again."
+    fi
 }
 
 # trash <path> <name>: moves a path to the Trash under a unique name. Never deletes.
@@ -355,14 +398,6 @@ trash() {
     if mv "$1" "$HOME/.Trash/$name" 2>/dev/null; then return 0; fi
     warn "Couldn't move $1 to the Trash. Remove it yourself when you're ready."
     return 1
-}
-
-# Backups live on disk next to the path they came from, so a later run can put back what a crash left behind.
-backup() {
-    mkdir -p "$previous"
-    slot=$(mktemp -d "$previous/XXXXXX") || fail "Could not prepare a backup in $previous."
-    printf '%s' "$1" > "$slot/from"
-    mv "$1" "$slot/Zwei.app" || fail "Could not move the old $1 aside." "Quit Zwei and check you can write to $(dirname "$1")."
 }
 
 # each_backup <function>: calls function <slot> <original path> for every backup.
@@ -387,9 +422,21 @@ trash_backups() { each_backup trash_one; }
 
 # Lists the zwei command links that point into any Zwei.app, including broken ones.
 zwei_links() {
-    for link in "$HOME/.local/bin/zwei" /usr/local/bin/zwei; do
+    for link in "$HOME/.local/bin/zwei" /usr/local/bin/zwei /opt/homebrew/bin/zwei; do
         [ -L "$link" ] || continue
         case "$(readlink "$link")" in */Zwei.app/Contents/Helpers/zwei) say "$link" ;; esac
+    done
+}
+
+relink_cli() {
+    helper="$1/Contents/Helpers/zwei"
+    zwei_links | while IFS= read -r link; do
+        [ "$(readlink "$link")" != "$helper" ] || continue
+        if ln -sfn "$helper" "$link" 2>/dev/null; then
+            ok "Updated $link"
+        else
+            warn "$link still points to an old Zwei. Update that link to $helper."
+        fi
     done
 }
 
@@ -404,17 +451,7 @@ zwei_copies() {
     done
 }
 
-relink_cli() {
-    helper="$1/Contents/Helpers/zwei"
-    zwei_links | while IFS= read -r link; do
-        [ "$(readlink "$link")" != "$helper" ] || continue
-        if ln -sfn "$helper" "$link" 2>/dev/null; then ok "Updated $link"; else warn "$link points to an old Zwei. Run: sudo ln -sfn '$helper' $link"; fi
-    done
-}
-
-install_app() {
-    built="$src/dist/Zwei.app"
-    is_zwei "$built" || fail "The build did not produce Zwei.app."
+select_destination() {
     target_dir=$want_dir
     if [ -z "$target_dir" ]; then
         for candidate in /Applications "$HOME/Applications"; do
@@ -429,46 +466,47 @@ install_app() {
     if [ -e "$target_dir/Zwei.app" ] && ! is_zwei "$target_dir/Zwei.app"; then
         fail "$target_dir/Zwei.app exists but isn't Zwei." "Move it away, then run this again."
     fi
+    app="$target_dir/Zwei.app"
+    if is_zwei "$app" && /usr/bin/codesign --verify --deep --strict -R "=identifier \"$bundle_id\"" "$app" 2>/dev/null &&
+        /usr/bin/codesign -d --verbose=4 "$app" 2>&1 | grep -q '^TeamIdentifier=[A-Z0-9]'; then
+        fail "This installation is signed." "Update it with a signed release for this Mac."
+    fi
+}
+
+install_app() {
+    built="$src/dist/Zwei.app"
+    is_zwei "$built" || fail "The build did not produce Zwei.app."
     # `zwei install` stages copies beside the app; one cut off by a crash or power loss is left over.
     find "$target_dir" -maxdepth 1 -type d -name '.zwei-install.??*' -mmin +60 2>/dev/null | while IFS= read -r stale; do
-        rm -rf "$stale" && note "Removed a leftover $stale"
-    done
-    drop_cask=no
-    if cask_installed; then
-        warn "Homebrew also manages a Zwei install."
-        if confirm "Remove Homebrew's copy so it doesn't overwrite this one?"; then
-            drop_cask=yes
-        else
-            hint "Run brew uninstall --cask zwei to avoid two installs fighting."
+        if [ ! -e "$stale/previous.app" ] && rm -rf "$stale"; then
+            note "Removed a leftover $stale"
         fi
-    fi
-    quit_zwei "$built/Contents/Helpers/zwei"
-    for old in "$target_dir/Zwei.app" /Applications/Zwei.app "$HOME/Applications/Zwei.app"; do
-        if is_zwei "$old"; then backup "$old"; fi
     done
-    # Homebrew deletes the app it installed, so it goes only once that app is backed up and before the new one lands.
-    if [ "$drop_cask" = yes ]; then
-        run "Removing Homebrew's Zwei" homebrew uninstall --cask zwei || warn "Homebrew could not remove it. Run: brew uninstall --cask zwei"
+    if cask_installed; then
+        fail "Homebrew manages a Zwei installation." "Update it with brew upgrade --cask zwei."
     fi
+    if is_zwei "$app"; then reopen=$app; fi
+    quit_zwei "$built/Contents/Helpers/zwei"
     logged zwei install
     if ! "$built/Contents/Helpers/zwei" install --from-app "$built" --no-launch --dir "$target_dir" </dev/null >> "$log" 2>&1; then
-        restore_backups
         show_log_tail
-        fail "Could not install Zwei in $target_dir." "Your previous Zwei is back in place."
+        fail "Could not install Zwei in $target_dir."
     fi
-    app="$target_dir/Zwei.app"
     ok "Installed $app"
-    trash_backups
     relink_cli "$app"
     zwei_copies | while IFS= read -r other; do
-        if [ "$other" != "$app" ]; then warn "Another copy of Zwei is at $other. Move it to the Trash to avoid confusion."; fi
+        if [ "$other" != "$app" ]; then warn "Another copy of Zwei is at $other."; fi
     done
 }
 
 finish() {
     printf '\n  %s%s✨ Zwei %s is installed.%s\n\n' "$B" "$GRN" "$version" "$R"
     if [ "$launch" = yes ]; then
-        if open "$app" 2>/dev/null; then note "Zwei is starting. Look for its icon in the menu bar."; fi
+        if open "$app" 2>/dev/null; then
+            note "Zwei is starting. Look for its icon in the menu bar."
+        else
+            warn "Could not open $app. Open it from Finder."
+        fi
     fi
     say "  ${B}Next${R}"
     say "    ${CYN}⌘Space${R}   open Zwei ${D}(if Spotlight keeps ⌘Space, Zwei uses ⌥Space)${R}"
@@ -524,6 +562,13 @@ uninstall_zwei() {
         if rm -f "$link" 2>/dev/null; then ok "Removed $link"; else warn "Run: sudo rm $link"; fi
     done
     rm -rf "$cache/source" "$cache/target" "$cache/probe" "$cache/release.json"
+    downloads="$HOME/Library/Caches/Zwei/downloads"
+    if [ -d "$downloads" ] && [ ! -L "$downloads" ]; then
+        (
+            exec 8>> "$downloads/download.lock"
+            /usr/bin/lockf -s -t 0 8 && rm -f "$downloads/release.tar.gz" "$downloads/release.partial"
+        ) || warn "The download cache is busy."
+    fi
     rmdir "$previous" 2>/dev/null || true
     if [ "$purge" = yes ] && [ -d "$(dirname "$log")" ] && trash "$(dirname "$log")" "Zwei logs"; then ok "Moved $(dirname "$log") to the Trash"; fi
     printf '\n  %s%s✓ Zwei is uninstalled.%s\n' "$B" "$GRN" "$R"
@@ -560,22 +605,31 @@ main() {
                 "Uninstall: sh install.sh uninstall [--purge]" ;;
         esac
     done
+    if [ "$mode" = install ] && [ "$interactive" = no ]; then exec 1>&2; fi
     case "$want_dir" in ''|/*) ;; "~"/*) want_dir="$HOME/${want_dir#\~/}" ;; *) want_dir="$PWD/$want_dir" ;; esac
-    mkdir -p "$(dirname "$log")" "$cache"
+    mkdir -p "$(dirname "$log")"
+    [ ! -L "$cache" ] || fail "Move the installer cache symlink at $cache before continuing."
+    (umask 077; mkdir -p "$cache")
+    chmod 700 "$cache"
     printf '\n==== Zwei %s %s ====\n' "$mode" "$(date)" >> "$log"
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' HUP TERM
     printf '\n  %s%sZwei%s %s%ser%s\n' "$B" "$MAG" "$R" "$D" "$mode" "$R"
     lock
+    restore_source
     restore_backups
     if [ "$mode" = uninstall ]; then say ""; uninstall_zwei; return; fi
     printf '  %sThis builds Zwei from source on your Mac. It is safe to stop and rerun.%s\n' "$D" "$R"
+    if cask_installed; then
+        fail "Homebrew manages a Zwei installation." "Update it with brew upgrade --cask zwei."
+    fi
     trash_backups
     if [ "$clean" = yes ]; then rm -rf "$cache/target" "$cache/source"; fi
 
     step "Checking your Mac"
     check_mac
+    select_destination
     step "Checking Apple's developer tools"
     check_apple_tools
     step "Checking Rust"
@@ -586,6 +640,11 @@ main() {
     build
     step "Installing"
     install_app
+    if [ "$(du -sk "$cache/target" "$src/app/.build" 2>/dev/null | awk '{ size += $1 } END { print size + 0 }')" -gt 8388608 ]; then
+        if rm -rf "$cache/target" "$src/app/.build"; then
+            note "Cleared build caches that exceeded 8 GB"
+        fi
+    fi
     finish
 }
 

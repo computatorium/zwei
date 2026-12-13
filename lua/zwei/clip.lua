@@ -8,29 +8,24 @@ function M.get(kind)
 end
 
 function M.set(value, o)
-  if zwei.headless and type(value) == "table" and value.image then
-    local s = "set the clipboard to (read (POSIX file " .. zwei.str.applescript(N.expand(value.image)) .. ") as «class PNGf»)"
-    return N.proc_run_sync({ "osascript", "-e", s }, {}).ok
-  end
+  local clear = o and tonumber(o.clear)
   if zwei.headless then
+    if o and (o.concealed or o.transient or (clear and clear > 0)) then return false end
+    if type(value) == "table" and value.image then
+      local s = "set the clipboard to (read (POSIX file " .. zwei.str.applescript(N.expand(value.image)) .. ") as «class PNGf»)"
+      return N.proc_run_sync({ "osascript", "-e", s }, {}).ok
+    end
     return N.proc_run_sync({ "pbcopy" }, { stdin = tostring(type(value) == "table" and value.text or value) }).ok
   end
   local a = type(value) == "table" and zwei.tbl.copy(value) or { text = tostring(value) }
   a.transient = o and o.transient or false
   a.concealed = o and o.concealed or false
-  local r = N.host("clip.set", a)
-  local secs = o and tonumber(o.clear) or 0
-  if secs > 0 then
-    local n = M.count()
-    zwei.timer.after(secs, function()
-      if M.count() == n then N.host("clip.set", { text = "", transient = true }) end
-    end)
-  end
-  return r
+  a.clear = clear
+  return N.host("clip.set", a)
 end
 
 function M.paste(value, o)
-  if value ~= nil then M.set(value, o) end
+  if value ~= nil and not M.set(value, o) then return false end
   return N.host("clip.paste", {})
 end
 
@@ -39,6 +34,7 @@ end
 function M.copy(value, o)
   o = o or {}
   local ok = M.set(value, { concealed = o.concealed, transient = o.concealed, clear = o.clear })
+  if not ok then return false end
   if o.paste then
     zwei.hide()
     return N.host("clip.paste", {})

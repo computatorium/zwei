@@ -38,7 +38,8 @@ end
 
 local function event_plan(S, m)
   if calapp() == "fantastical" then
-    return { kit = "fantastical", action = "add", params = { text = S.title .. (m.raw.when and (" " .. m.raw.when) or "") } }
+    local text = zwei.str.join(" ", S.title, m.raw.when, m.raw.length and ("for " .. m.raw.length))
+    return { kit = "fantastical", action = "add", params = { text = text } }
   end
   local d = S.when
   return { kit = "calendar", action = "add", params = { title = S.title, start = d.t, allday = d.allday or false,
@@ -193,7 +194,7 @@ local intents = {
   { "(schedule|book|add event|new event|create event|event|calendar|meeting) {title} {when:date} [for {length:duration}]",
     "{title:eventish} {when:date} [for {length:duration}]",
     id = "event", score = 4,
-    check = function(S) return not S.when.rel or S.when.rel > 0 end,
+    check = function(S) return S.when.t > os.time() end,
     title = function(S) return S.title .. " · " .. S.when.label end,
     subtitle = function() return "New event in " .. (calapp() == "fantastical" and "Fantastical" or "Calendar") end,
     icon = function() return calapp() == "fantastical" and "bundle:com.flexibits.fantastical2.mac" or "bundle:com.apple.iCal" end,
@@ -347,14 +348,15 @@ local SCHED = { "{what} {when:date}", id = "later", score = -6, icon = "symbol:c
   subtitle = function(S) return S.when.recur and "Repeats · Scheduled Actions lists it" or ("Runs " .. zwei.time.ago(S.when.t)) end,
   act = function(S, m) return { later = S.inner.text, when = m.raw.when, t = S.when.t, plan = S.inner.plan } end,
   run = function(S, m)
-    nl.later(m.plan.later, m.plan.when)
+    local ok, err = nl._later(m.plan.later, S.when, S.inner.id)
+    if not ok then zwei.fail(err) end
     zwei.toast("Scheduled · " .. S.when.label)
   end }
 intents[#intents + 1] = SCHED
 
 -- launcher
 
-local corpus_ready = false
+local corpus_ready, corpus_deep = false, false
 
 local function index()
   local pkg = require("zwei.pkg")
@@ -367,7 +369,8 @@ local function index()
   table.sort(list, function(a, b) return a.id < b.id end)
   local items = {}
   for i, c in ipairs(list) do items[i] = { id = c.id, text = c.text .. " " .. c.keys } end
-  nl.index("commands", items)
+  corpus_deep = opt("semantic", true) and opt("embeddings", true)
+  nl._index("commands", items, corpus_deep)
   corpus_ready = true
 end
 
@@ -395,7 +398,7 @@ local function item(m)
 end
 
 local function query(text, ctx)
-  if not opt("enabled", true) then return {} end
+  if not opt("enabled", true) or #text > 16384 then return {} end
   local out, strong = {}, false
   local ms = nl.parse(text, { limit = 4 })
   for _, m in ipairs(ms) do
@@ -408,15 +411,15 @@ local function query(text, ctx)
   end
   local semantic = opt("semantic", true) and not strong and #text >= 3 and text:find("%a")
   if semantic then
-    if not corpus_ready then index() end
+    if not corpus_ready or corpus_deep ~= opt("embeddings", true) then index() end
     for _, h in ipairs(nl.similar(text, "commands", { k = 4 })) do
       if h.score >= 0.5 then out[#out + 1] = proxy(h, text) end
     end
   end
   ctx.set(out)
-  if zwei.headless or not semantic then return end
+  if zwei.headless or strong or #text < 3 or not text:find("%a") then return end
   zwei.wait(0.08)
-  if opt("embeddings", true) then
+  if semantic and opt("embeddings", true) then
     local hits = nl.similar(text, "commands", { k = 4, deep = true })
     local seen = {}
     for _, o in ipairs(out) do seen[o.id] = o end
@@ -455,7 +458,7 @@ local function scheduled()
         zwei.toast("Cancelled " .. e.text)
         zwei.refresh()
       end,
-      actions = { { "Run Now", key = "cmd+enter", icon = "symbol:play.fill", run = function() nl.run(e.text) end } },
+      actions = { { "Run Now", key = "cmd+enter", icon = "symbol:play.fill", run = function() nl._run_scheduled(e) end } },
     }
   end
   return items
@@ -491,6 +494,6 @@ return {
   },
   setup = function()
     nl.rearm()
-    if not zwei.headless then zwei.timer.after(3, index) end
+    if not zwei.headless and opt("semantic", true) then zwei.timer.after(3, function() if not corpus_ready then index() end end) end
   end,
 }

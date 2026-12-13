@@ -4,18 +4,26 @@ local C = K.command
 local EDITORS <const> = { "vscode", "cursor", "zed", "sublime", "textmate", "idea", "phpstorm", "webstorm", "pycharm",
                           "goland", "rubymine", "clion", "rider", "datagrip" }
 
-local function projects()
-  local out, seen = {}, {}
+local function projects(errors)
+  local jobs, titles = {}, {}
   for _, name in ipairs(EDITORS) do
     local m = K.meta(name)
     if m.available then
-      for _, it in ipairs(K.items(name, "recent")) do
-        local key = (it.file or it.title) .. (it.badge or m.title)
-        if not it.disabled and not seen[key] then
-          seen[key] = true
-          it.badge = it.badge or m.title
-          out[#out + 1] = it
-        end
+      titles[#titles + 1] = m.title
+      jobs[#jobs + 1] = function() return K.items(name, "recent") end
+    end
+  end
+  local out, seen = {}, {}
+  local rows, failures = zwei.all(jobs)
+  for i, title in ipairs(titles) do
+    local items = rows[i]
+    if not items and errors and failures and failures[i] then items = { zwei._task.error_row(failures[i], title) } end
+    for _, it in ipairs(items or {}) do
+      local key = (it.file or it.title) .. "\0" .. title
+      if (errors or not it.disabled) and not seen[key] then
+        seen[key] = true
+        it.badge = it.badge or title
+        out[#out + 1] = it
       end
     end
   end
@@ -47,7 +55,9 @@ return {
     { "App Actions", icon = "symbol:square.stack.3d.up", keywords = { "kit", "automation", "integrations" },
       view = function() return K._view { filter = function(_, _, builtin) return builtin ~= "Browsers" end } end },
     { "Recent Projects", icon = "symbol:folder.badge.gearshape", keywords = { "editor", "ide", "code" },
-      view = function() return { title = "Recent Projects", placeholder = "Search projects", items = projects } end },
+      view = function()
+        return { title = "Recent Projects", placeholder = "Search projects", items = function() return projects(true) end }
+      end },
 
     C("shortcuts", "list", { icon = "symbol:square.2.layers.3d", title = "Run Shortcut", keywords = { "automation" } }),
     C("shortcuts", "create", { icon = "symbol:square.2.layers.3d", title = "New Shortcut" }),
@@ -109,5 +119,7 @@ return {
     C("brew", "search", { title = "Homebrew Search" }),
     C("brew", "services", { title = "Homebrew Services" }),
     C("git", "repos", { title = "Git Repositories" }),
+    C("git", "changes", { title = "Git Changes", keywords = { "git status", "staged", "working tree" } }),
+    C("docker", "up", { title = "Start Docker Compose Project", keywords = { "services", "containers" } }),
   },
 }

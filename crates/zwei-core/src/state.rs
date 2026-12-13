@@ -54,6 +54,7 @@ pub enum Timer {
         client: Client,
         request: u64,
     },
+    RemoteQuery,
     Flush,
 }
 
@@ -130,6 +131,10 @@ impl ChildPid {
         Self(Arc::new(Mutex::new(Some(child.id()))))
     }
 
+    pub fn exited(&self) -> bool {
+        self.0.lock().unwrap().is_none()
+    }
+
     pub fn signal(&self, sig: i32) -> bool {
         let guard = self.0.lock().unwrap();
         // The worker retires the PID under this lock before reaping it.
@@ -162,7 +167,7 @@ impl ChildPid {
 
 pub struct Proc {
     pub pid: ChildPid,
-    pub stdin: Option<mpsc::Sender<Vec<u8>>>,
+    pub stdin: Option<mpsc::SyncSender<Vec<u8>>>,
 }
 
 pub struct Trampolines {

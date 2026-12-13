@@ -45,7 +45,6 @@ enum Drag {
         func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { Drag.ended(operation) }
     }
 
-    /// Begins dragging the file hit by the original mouse-down after the pointer moves.
     final class Handle: NSObject {
         private let source = Source()
         weak var view: NSView?

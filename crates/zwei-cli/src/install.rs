@@ -1,9 +1,9 @@
 //! Installing, updating and removing the Zwei app and this CLI.
 use serde_json::{json, Value as JV};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use zwei_core::ipc::running;
 use zwei_core::paths::Paths;
@@ -12,6 +12,8 @@ pub const BUNDLE_ID: &str = "net.computatorium.zwei";
 const DEFAULT_REPO: Option<&str> = option_env!("ZWEI_REPO");
 const HELPER: &str = "Contents/Helpers/zwei";
 const OFFICIAL_REPO: &str = "computatorium/zwei";
+const ARCHIVE_LIMIT: u64 = 256 * 1024 * 1024;
+const ARCHIVE_CACHE: &str = "Library/Caches/Zwei/downloads";
 
 pub struct Release {
     pub version: String,
@@ -39,6 +41,12 @@ impl Release {
             ReleaseAsset::Missing(why) => Some(why),
             _ => None,
         }
+    }
+
+    pub fn source_update_blocker(&self) -> Option<String> {
+        self.source_url()?;
+        let app = managed_app()?;
+        source_install_allowed(&app).err()
     }
 }
 
@@ -118,8 +126,16 @@ fn curl(url: &str, args: &[&str]) -> Result<String, String> {
 }
 
 fn fetch(url: &str) -> Result<String, String> {
-    curl(url, &["-H", "Accept: application/json"])
-        .map_err(|e| format!("could not reach {url}: {e}"))
+    curl(
+        url,
+        &[
+            "-H",
+            "Accept: application/json",
+            "--max-filesize",
+            "2097152",
+        ],
+    )
+    .map_err(|e| format!("could not reach {url}: {e}"))
 }
 
 fn nonblank(value: Option<&str>) -> Option<&str> {
@@ -552,14 +568,15 @@ fn verify(file: &Path, want: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Swaps two paths in one step, so no failure can leave `b` missing.
-fn exchange(a: &Path, b: &Path) -> bool {
+fn rename_bundle(a: &Path, b: &Path, flags: libc::c_uint) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
-    let (Ok(a), Ok(b)) = (c(a), c(b)) else {
-        return false;
-    };
-    unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) == 0 }
+    let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 struct Stage(PathBuf);
@@ -580,7 +597,7 @@ impl Drop for Stage {
     }
 }
 
-fn swap(new: &Path, target: &Path) -> Result<(), String> {
+fn swap(new: &Path, target: &Path, previous: Option<&std::fs::Metadata>) -> Result<(), String> {
     let stage = Stage::in_dir(target.parent().ok_or("invalid installation directory")?)?;
     let staged = stage.0.join("new.app");
     let origin = new.metadata().map_err(|e| e.to_string())?.dev();
@@ -594,25 +611,21 @@ fn swap(new: &Path, target: &Path) -> Result<(), String> {
     } else {
         new
     };
-    let old = stage.0.join("previous.app");
-    if target.symlink_metadata().is_ok() && exchange(new, target) {
-        let _ = std::fs::rename(new, &old);
-        return Ok(());
-    }
-    if target.exists() {
-        std::fs::rename(target, &old).map_err(|e| format!("{}: {e}", target.display()))?;
-    }
-    if let Err(e) = std::fs::rename(new, target) {
-        if old.exists() && std::fs::rename(&old, target).is_err() {
-            std::mem::forget(stage);
+    if let Some(previous) = previous {
+        if !unchanged(target, previous) {
             return Err(format!(
-                "Could not install Zwei. Your previous copy is at {}.",
-                old.display()
+                "{} changed during installation; retry the update",
+                target.display()
             ));
         }
-        return Err(format!("{}: {e}", target.display()));
+        return rename_bundle(new, target, libc::RENAME_SWAP).map_err(|e| {
+            format!(
+                "Could not replace {} atomically ({e}). Check its permissions or install in another folder.",
+                target.display()
+            )
+        });
     }
-    Ok(())
+    rename_bundle(new, target, libc::RENAME_EXCL).map_err(|e| format!("{}: {e}", target.display()))
 }
 
 fn writable(dir: &Path) -> bool {
@@ -814,6 +827,11 @@ fn verify_bundle(app: &Path, advertised: &str) -> Result<(), String> {
 /// Where a failed update leaves its reason for the app, which shows it and removes the file.
 pub const UPDATE_ERROR: &str = "update-error";
 
+pub fn report_update_error(paths: &Paths, error: &str) {
+    let _ = std::fs::create_dir_all(&paths.data);
+    let _ = zwei_core::writer::atomic(&paths.data.join(UPDATE_ERROR), error.as_bytes());
+}
+
 /// Installs `rel`. When that fails after quitting Zwei, the previous copy is opened again;
 /// `note` then receives the reason first, so the reopened app can show it.
 pub fn install(
@@ -824,16 +842,20 @@ pub fn install(
     note: Option<&Path>,
 ) -> Result<JV, String> {
     let was = running(paths);
-    let res = match &rel.asset {
-        ReleaseAsset::Archive { url, sha256 } => {
-            install_archive(paths, rel, url, sha256, dir, relaunch)
+    let res = if via_brew() {
+        Err("Homebrew manages a Zwei installation. Run brew upgrade --cask zwei.".into())
+    } else {
+        match &rel.asset {
+            ReleaseAsset::Archive { url, sha256 } => {
+                install_archive(paths, rel, url, sha256, dir, relaunch)
+            }
+            ReleaseAsset::Source(_) => build_from_source(rel, dir, relaunch),
+            ReleaseAsset::Missing(why) => Err(why.clone()),
         }
-        ReleaseAsset::Source(_) => build_from_source(rel, dir, relaunch),
-        ReleaseAsset::Missing(why) => Err(why.clone()),
     };
     res.inspect_err(|e| {
         if let Some(note) = note {
-            let _ = std::fs::write(note, e);
+            let _ = zwei_core::writer::atomic(note, e.as_bytes());
         }
         if was && !running(paths) {
             if let Some(app) = managed_app() {
@@ -849,7 +871,7 @@ pub fn update(paths: &Paths, rel: &Release, relaunch: bool, report: bool) -> Res
     let note = paths.data.join(UPDATE_ERROR);
     let _lock = lock(&paths.data.join("update.lock")).inspect_err(|e| {
         if report {
-            let _ = std::fs::write(&note, e);
+            report_update_error(paths, e);
         }
     })?;
     let _ = std::fs::remove_file(&note);
@@ -871,6 +893,79 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+fn archive_cache(create: bool) -> Option<(PathBuf, std::fs::File)> {
+    let dir = home()?.join(ARCHIVE_CACHE);
+    if create && !dir.exists() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .ok()?;
+    }
+    let meta = dir.symlink_metadata().ok()?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return None;
+    }
+    let lock = lock(&dir.join("download.lock")).ok()?;
+    Some((dir, lock))
+}
+
+fn download_archive(url: &str, sha256: &str, dest: &Path) -> Result<(), String> {
+    let size_limit = ARCHIVE_LIMIT.to_string();
+    curl(
+        url,
+        &["--max-filesize", &size_limit, "-o", &dest.to_string_lossy()],
+    )
+    .map_err(|e| format!("download failed: {e}"))?;
+    verify(dest, sha256)
+}
+
+fn unpack_archive(archive: &Path, target: &Path) -> Result<(), String> {
+    sh(
+        "/usr/bin/tar",
+        &[
+            "-xzf",
+            &archive.to_string_lossy(),
+            "-C",
+            &target.to_string_lossy(),
+        ],
+    )
+    .map(|_| ())
+}
+
+fn release_archive(url: &str, sha256: &str, target: &Path) -> Result<(), String> {
+    let archive = target.join("zwei.tar.gz");
+    if let Some((dir, _lock)) = archive_cache(true) {
+        let cached = dir.join("release.tar.gz");
+        let partial = dir.join("release.partial");
+        let _ = std::fs::remove_file(&partial);
+        if cached
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= ARCHIVE_LIMIT)
+            && verify(&cached, sha256).is_ok()
+        {
+            return unpack_archive(&cached, target);
+        }
+        download_archive(url, sha256, &archive)?;
+        if let Ok(mut out) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+        {
+            if std::fs::File::open(&archive)
+                .and_then(|mut input| std::io::copy(&mut input, &mut out))
+                .is_ok()
+            {
+                let _ = std::fs::rename(&partial, &cached);
+            }
+            let _ = std::fs::remove_file(&partial);
+        }
+    } else {
+        download_archive(url, sha256, &archive)?;
+    }
+    unpack_archive(&archive, target)
+}
+
 fn install_archive(
     paths: &Paths,
     rel: &Release,
@@ -884,20 +979,12 @@ fn install_archive(
             "refusing to download {url}: release archives must use https"
         ));
     }
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("release has an invalid SHA-256 checksum".into());
+    }
     let stage = Stage::in_dir(&std::env::temp_dir())?;
     let tmp = &stage.0;
-    let archive = tmp.join("zwei.tar.gz");
-    curl(url, &["-o", &archive.to_string_lossy()]).map_err(|e| format!("download failed: {e}"))?;
-    verify(&archive, sha256)?;
-    sh(
-        "/usr/bin/tar",
-        &[
-            "-xzf",
-            &archive.to_string_lossy(),
-            "-C",
-            &tmp.to_string_lossy(),
-        ],
-    )?;
+    release_archive(url, sha256, tmp)?;
     let new_app = tmp.join("Zwei.app");
     if !new_app.symlink_metadata().is_ok_and(|m| m.is_dir())
         || !new_app.join("Contents/MacOS/Zwei").is_file()
@@ -913,7 +1000,16 @@ fn absolute(dir: PathBuf) -> Result<PathBuf, String> {
         .join(dir))
 }
 
-/// Runs the release's own installer, which builds Zwei from source and installs it.
+fn source_install_allowed(target: &Path) -> Result<(), String> {
+    if target.file_name().is_none_or(|name| name != "Zwei.app") {
+        return Err("Rename the installed app to Zwei.app before updating from source.".into());
+    }
+    if verify_installed(target).is_ok() && signing_team(&code_details(target)?)?.is_some() {
+        return Err("This installation is signed. Wait for a signed release for this Mac.".into());
+    }
+    Ok(())
+}
+
 fn build_from_source(rel: &Release, dir: Option<PathBuf>, relaunch: bool) -> Result<JV, String> {
     let page = rel.source_url().ok_or("release has no source page")?;
     let (repo, tag) = page
@@ -930,24 +1026,37 @@ fn build_from_source(rel: &Release, dir: Option<PathBuf>, relaunch: bool) -> Res
             rel.version
         ));
     }
+    let dir = match dir {
+        Some(dir) => absolute(dir)?,
+        None => {
+            if let Some(app) = managed_app() {
+                source_install_allowed(&app)?;
+                app.parent()
+                    .ok_or("invalid installation directory")?
+                    .to_path_buf()
+            } else {
+                default_install_dir()?
+            }
+        }
+    };
+    let target = dir.join("Zwei.app");
+    source_install_allowed(&target)?;
     let stage = Stage::in_dir(&std::env::temp_dir())?;
     let script = stage.0.join("install.sh");
     let url = format!("https://raw.githubusercontent.com/{repo}/{tag}/site/install.sh");
-    curl(&url, &["-o", &script.to_string_lossy()])
-        .map_err(|e| format!("could not download the installer: {e}"))?;
-    let dir = match dir {
-        Some(dir) => Some(absolute(dir)?),
-        None => managed_app().and_then(|app| app.parent().map(Path::to_path_buf)),
-    };
+    curl(
+        &url,
+        &["--max-filesize", "1048576", "-o", &script.to_string_lossy()],
+    )
+    .map_err(|e| format!("could not download the installer: {e}"))?;
     let mut cmd = Command::new("/bin/sh");
     cmd.arg(&script)
         .arg("--non-interactive")
-        .args(["--repo", repo, "--tag", tag]);
+        .args(["--repo", repo, "--tag", tag, "--dir"])
+        .arg(&dir)
+        .stdout(Stdio::from(std::io::stderr()));
     if !relaunch {
         cmd.arg("--no-launch");
-    }
-    if let Some(dir) = dir {
-        cmd.arg("--dir").arg(dir);
     }
     let status = cmd
         .status()
@@ -955,7 +1064,8 @@ fn build_from_source(rel: &Release, dir: Option<PathBuf>, relaunch: bool) -> Res
     if !status.success() {
         return Err("The update did not finish. See ~/Library/Logs/Zwei/install.log, then run zwei update again.".into());
     }
-    Ok(json!({ "version": rel.version, "app": managed_app() }))
+    verify_bundle(&target, &rel.version)?;
+    Ok(json!({ "version": rel.version, "app": target }))
 }
 
 pub fn install_local(
@@ -974,6 +1084,17 @@ pub fn install_local(
         &[&source.to_string_lossy(), &app.to_string_lossy()],
     )?;
     install_bundle(paths, &app, zwei_core::VERSION, dir, launch, true)
+}
+
+fn default_install_dir() -> Result<PathBuf, String> {
+    let sys = PathBuf::from("/Applications");
+    if writable(&sys) {
+        Ok(sys)
+    } else {
+        home()
+            .map(|home| home.join("Applications"))
+            .ok_or_else(|| "choose an installation directory with --dir".into())
+    }
 }
 
 fn install_bundle(
@@ -999,16 +1120,20 @@ fn install_bundle(
     } else if let Some(app) = installed {
         app
     } else {
-        let sys = PathBuf::from("/Applications");
-        let dir = if writable(&sys) {
-            sys
-        } else {
-            home()
-                .ok_or("choose an installation directory with --dir")?
-                .join("Applications")
-        };
-        dir.join("Zwei.app")
+        default_install_dir()?.join("Zwei.app")
     };
+    if via_brew() && target.exists() {
+        let is_default = target.canonicalize().is_ok_and(|target| {
+            default_apps(home().as_deref())
+                .iter()
+                .any(|app| app.canonicalize().is_ok_and(|app| app == target))
+        });
+        if is_default {
+            return Err(
+                "Homebrew manages a Zwei installation. Run brew upgrade --cask zwei.".into(),
+            );
+        }
+    }
     let previous = match target.symlink_metadata() {
         Ok(meta) => {
             bundle_id(&target)
@@ -1039,19 +1164,7 @@ fn install_bundle(
     } else {
         quit(paths)?;
     }
-    let same_target = match previous {
-        Some(meta) => unchanged(&target, &meta),
-        None => target
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-    };
-    if !same_target {
-        return Err(format!(
-            "{} changed during installation; retry the update",
-            target.display()
-        ));
-    }
-    swap(new_app, &target)?;
+    swap(new_app, &target, previous.as_ref())?;
     let cli = link_cli(&target, local);
     if relaunch {
         launch(&target);
@@ -1230,6 +1343,14 @@ pub fn uninstall(paths: &Paths, purge: bool) -> Result<JV, String> {
                 std::fs::remove_file(&path)
             };
             if gone.is_ok() {
+                removed.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    if let Some((dir, _lock)) = archive_cache(false) {
+        for name in ["release.tar.gz", "release.partial"] {
+            let path = dir.join(name);
+            if std::fs::remove_file(&path).is_ok() {
                 removed.push(path.to_string_lossy().into_owned());
             }
         }

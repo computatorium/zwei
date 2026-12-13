@@ -288,8 +288,7 @@ function M.fetch_cli(cb)
     cache.cli_busy = false
     if out and out ~= "" then
       cache.cli = out:gsub("^#[^\n]*\n+", "")
-      cache.index = nil
-      cache.pages = nil
+      cache.cli_index = nil
       if cb then cb() end
     end
   end)
@@ -304,7 +303,7 @@ local GEN <const> = {
   cli = function()
     if cache.cli then return cache.cli end
     M.fetch_cli()
-    return "Run `zwei help cli` in a terminal to print this reference."
+    return "Run `zwei help cli --print` in a terminal to print this reference."
   end,
 }
 
@@ -364,24 +363,38 @@ local function entries(s)
   return out
 end
 
-function M.index()
-  if cache.index then return cache.index end
+local function index(kind)
+  local key = kind .. "_index"
+  if cache[key] then return cache[key] end
   local idx = {}
   for _, p in ipairs(M.list()) do
-    for _, s in ipairs(M.sections(p.id)) do
+    local sections
+    if kind == "guides" then
+      if p.generate then
+        sections = { { title = p.title, anchor = "", level = 1, md = p.summary, text = p.summary } }
+      else
+        sections = M.sections(p.id)
+      end
+    elseif kind == "reference" and p.generate and p.generate ~= "cli" then
+      sections = M.sections(p.id)
+    elseif kind == "cli" and p.generate == "cli" then
+      sections = M.sections(p.id)
+    end
+    for _, s in ipairs(sections or {}) do
       if s.text ~= "" or s.level > 1 then
         idx[#idx + 1] = { page = p.id, page_title = p.title, title = s.title, anchor = s.anchor, md = s.md,
-                          hay = s.text:lower(), head = s.title:lower(), icon = p.icon }
+                          hay = s.text:lower(), head = s.title:lower(), book = p.title:lower(), icon = p.icon }
       end
-      if p.generate and p.generate ~= "cli" then
+      if kind == "reference" then
         for _, e in ipairs(entries(s)) do
           idx[#idx + 1] = { page = p.id, page_title = p.title, title = e.sig, anchor = s.anchor, entry = true,
-                            md = "`" .. e.sig .. "`\n\n" .. e.desc, hay = e.desc:lower(), head = e.sig:lower(), icon = p.icon }
+                            md = "`" .. e.sig .. "`\n\n" .. e.desc, hay = e.desc:lower(), head = e.sig:lower(),
+                            book = p.title:lower(), icon = p.icon }
         end
       end
     end
   end
-  cache.index = idx
+  cache[key] = idx
   return idx
 end
 
@@ -419,18 +432,17 @@ local function wordstart(hay, w)
   return false
 end
 
-function M.search(q, limit)
+function M.search(q, limit, guides_only)
   local ws = words(q or "")
   if #ws == 0 then return {} end
   local phrase = (q or ""):lower():gsub("[?!.]+%s*$", ""):gsub("^%s+", "")
   local out = {}
-  for _, s in ipairs(M.index()) do
+  local function scan(s)
     local score, ok = 0, true
-    local pt = s.page_title:lower()
     for _, w in ipairs(ws) do
       local h = s.head:find(w, 1, true)
       local b = hits(s.hay, w)
-      local p = pt:find(w, 1, true)
+      local p = s.book:find(w, 1, true)
       if not h and b == 0 and not p then ok = false break end
       if h then score = score + (wordstart(s.head, w) and 14 or 8) end
       if p then score = score + 3 end
@@ -445,6 +457,11 @@ function M.search(q, limit)
       score = score - math.min(#s.hay, 4000) / 2000
       out[#out + 1] = { s = s, score = score }
     end
+  end
+  for _, s in ipairs(index("guides")) do scan(s) end
+  if not guides_only then
+    for _, s in ipairs(index("reference")) do scan(s) end
+    if cache.cli then for _, s in ipairs(index("cli")) do scan(s) end end
   end
   table.sort(out, function(a, b) return a.score > b.score end)
   local res = {}
@@ -466,8 +483,12 @@ function M.snippet(s, ws)
   at = at or 1
   local from = math.max(1, at - 40)
   if from > 1 then from = (text:find(" ", from, true) or from) + 1 end
-  local s2 = text:sub(from, from + 140)
-  return (from > 1 and "…" or "") .. s2:gsub("%s+%S*$", "") .. (#text > from + 140 and "…" or "")
+  while text:byte(from) and text:byte(from) & 0xc0 == 0x80 do from = from + 1 end
+  local last = math.min(#text, from + 140)
+  while text:byte(last + 1) and text:byte(last + 1) & 0xc0 == 0x80 do last = last - 1 end
+  local s2 = text:sub(from, last)
+  if last < #text then s2 = s2:gsub("%s+%S*$", "") end
+  return (from > 1 and "…" or "") .. s2 .. (last < #text and "…" or "")
 end
 
 function M.resolve(topic)

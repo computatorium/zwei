@@ -33,11 +33,26 @@ function M.source()
   return r.stdout:find("AC Power", 1, true) and "ac" or "battery"
 end
 
-function M.nosleep(on, cb)
-  local cur = N.proc_run_sync({ "pmset", "-g" }, {}).stdout:match("SleepDisabled%s+(%d)") == "1"
+function M.nosleep(on, cb, guard)
+  local r = N.proc_run_sync({ "/usr/bin/pmset", "-g" }, {})
+  if not r.ok then
+    local err = zwei.str.trim(r.stderr or "")
+    if err == "" then err = "Could not read sleep settings" end
+    if cb then cb(nil, err) return end
+    return nil, err
+  end
+  local cur = r.stdout:match("SleepDisabled%s+(%d)") == "1"
   if on == nil then return cur end
-  if on == cur then return on end
-  return zwei.sys.admin("/usr/bin/pmset -a disablesleep " .. (on and 1 or 0), cb)
+  if on == cur then
+    if cb then cb(true) return end
+    return true
+  end
+  local cmd = "/usr/bin/pmset -a disablesleep " .. (on and 1 or 0)
+  if on and guard then
+    local exists = "/bin/test -f " .. zwei.str.shell(guard)
+    cmd = exists .. " && " .. cmd .. " && (" .. exists .. " || /usr/bin/pmset -a disablesleep 0)"
+  end
+  return zwei.sys.admin(cmd, cb)
 end
 
 return M

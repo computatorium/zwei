@@ -17,6 +17,9 @@ Zwei is a keyboard launcher. Press a hotkey, type a few letters, and press Retur
 | `>git status` | Runs the command in Terminal; `>gi` also lists matching command-line tools |
 | `=os.date()` | Evaluates Lua and shows the result |
 | `cb` | Clipboard History |
+| `agenda team` | Upcoming Calendar events matching “team” |
+| `new quick note` | A Markdown editor for a new local note |
+| `window layouts` | Saved positions for groups of windows |
 | `lh`, `max` | Left Half or Maximize the front window |
 | `g lua patterns` | A Google search; `wiki`, `gh`, `yt` and others work the same way |
 | `tdm` | Toggle Dark Mode |
@@ -114,6 +117,26 @@ A keyword is a word you type, followed by a space, that switches the search to o
 | `google`, `wiki`, `github`… | `g`, `w`, `gh`… | The web |
 
 So `f invoice` searches files for "invoice", and `wiki lua` searches Wikipedia. When the whole text also names an app or command, such as `find my` for Find My, the normal results stay and the keyword search is a row below them; type the prefix itself (`'my`) to search files only. Edit the Keywords table in Settings › Search › **Aliases & Keywords**.
+
+## Quick Notes and Agenda
+
+Run **New Quick Note** to write a Markdown file. **Search Quick Notes** matches titles and the beginning of recent notes. Type `is:pinned` to narrow the list. Use ⌘K to pin, append, rename or open a note in another app. **Resume Quick Note Draft** reopens your last unfinished note during this session.
+
+Notes live in the `notes` folder inside Zwei’s data directory by default. Choose another folder in **Settings › Quick Notes** to work with existing Markdown files. If someone edits the file while you’re writing, **Save a Copy** keeps both versions.
+
+Open **Agenda** to grant Calendar access. Search event titles or calendars, press Return to show the day in Calendar, or use ⌘K to join a meeting or copy its link. **Settings › Agenda** controls the date range and whether ended or all-day events appear.
+
+## Quicklinks
+
+Run **Create Quicklink** to save a URL, file or folder. Give it an optional alias to recall it quickly, or choose an app in **Open With**. Put `{q}` in a destination to supply a value each time you open it. For example, a link to `https://docs.rs/releases/search?query={q}` with alias `rust` opens a search when you type `rust serde`.
+
+Run **Quicklinks** to browse saved links. Open a link’s action menu with ⌘K to edit or delete it.
+
+## Act on a selection
+
+Run **Selection Actions** to use text selected in the previous app or files selected in Finder. Assign a shortcut under **Zwei › Hotkeys** in Settings to open the same menu directly from other apps. Use **Clipboard Actions** to start with whatever is on the clipboard.
+
+Available actions depend on the selection. You can save a URL or single file as a quicklink, use text with a quicklink that takes input, or copy a URL with common tracking parameters removed.
 
 ## Get help
 

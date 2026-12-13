@@ -68,7 +68,12 @@ local function transform(op, input, paste)
   return true
 end
 
-local actions = {}
+local actions = {
+  { "Copy Text", accepts = { "text" }, icon = "symbol:doc.on.doc",
+    run = function(p) return zwei.clip.copy(p.text, { toast = "text" }) end },
+  { "Show in Large Type", accepts = { "text" }, icon = "symbol:textformat.size",
+    run = function(p) zwei.largetype(p.text) end },
+}
 for _, group in ipairs { CASE, URL, BASE64, INSPECT } do
   for _, op in ipairs(group) do
     actions[#actions + 1] = { op[1], accepts = { "text" }, icon = "symbol:" .. op[2],

@@ -5,7 +5,6 @@ final class HUDPanel: NSPanel {
     /// Glass draws its active look, as in the key launcher, even when shown without taking focus (⌘Tab, toasts).
     @objc func _hasActiveAppearance() -> Bool { true }
 
-    /// A borderless overlay drawn with the theme's surface, as the launcher is: toasts, Large Type, progress.
     static func overlay(level: NSWindow.Level, radius: CGFloat) -> HUDPanel {
         let p = HUDPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
         p.isOpaque = false
@@ -21,7 +20,6 @@ final class HUDPanel: NSPanel {
 
     var surface: Backdrop? { contentView as? Backdrop }
 
-    /// Follow the current theme: surface, corner and shadow.
     func restyle() {
         let t = Theme.current
         surface?.apply(t)
@@ -29,7 +27,6 @@ final class HUDPanel: NSPanel {
         invalidateShadow()
     }
 
-    /// Replace what the surface shows.
     func show(_ view: NSView) {
         guard let surface else { return }
         surface.content.subviews.forEach { $0.removeFromSuperview() }
@@ -57,7 +54,6 @@ final class Backdrop: NSView {
         apply(theme)
     }
 
-    /// The colour laid over the material; resolve inside the surface's appearance.
     static func overlay(_ t: Theme) -> NSColor? {
         let bg = t.background ?? .windowBackgroundColor
         var overlay = t.material == "solid" || t.opacity <= 0 ? nil : bg.withAlphaComponent(bg.alphaComponent * t.opacity)
@@ -133,8 +129,10 @@ final class Backdrop: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
         if material != t.material || surface == nil {
             material = t.material
-            let editor = window?.firstResponder as? NSTextView
-            let field = editor?.delegate as? NSView
+            let responder = window?.firstResponder as? NSView
+            let editor = responder as? NSTextView
+            let focus = editor?.isFieldEditor == true ? editor?.delegate as? NSView : responder
+            let restore = focus?.isDescendant(of: content) == true
             let range = editor?.selectedRange()
             content.removeFromSuperview()
             surface?.removeFromSuperview()
@@ -143,8 +141,12 @@ final class Backdrop: NSView {
             s.autoresizingMask = s is NSGlassEffectView ? [] : [.width, .height]
             addSubview(s)
             surface = s
-            if let field, field.window != nil, window?.makeFirstResponder(field) == true, let range {
-                (window?.firstResponder as? NSTextView)?.setSelectedRange(range)
+            if restore, let focus, focus.window != nil, window?.makeFirstResponder(focus) == true,
+               let editor = window?.firstResponder as? NSTextView, let range {
+                let length = editor.string.utf16.count
+                if range.location <= length {
+                    editor.setSelectedRange(NSRange(location: range.location, length: min(range.length, length - range.location)))
+                }
             }
         }
         content.wantsLayer = true
@@ -178,7 +180,7 @@ final class Backdrop: NSView {
     /// Clip to `path` in place of rounded corners. A hairline traces it only below the top `band`,
     /// where the shape leaves the menu bar, so it reads on LCDs and stays seamless against the notch.
     func outline(_ path: CGPath?, band: CGFloat = 0) {
-        guard let layer else { return }
+        guard let layer, path != nil || shape != nil else { return }
         let had = shape != nil
         shape = path
         CATransaction.begin()
@@ -215,7 +217,6 @@ final class Backdrop: NSView {
         if !had, let theme { apply(theme) }
     }
 
-    /// The largest corner radius this surface takes from the theme.
     var radiusCap: CGFloat = .infinity
 
     private func make(_ t: Theme) -> NSView {

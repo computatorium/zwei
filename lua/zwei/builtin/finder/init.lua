@@ -27,6 +27,7 @@ end
 
 local function selection_actions(paths)
   return {
+    { title = "Add Selection to File Buffer", icon = "symbol:tray.and.arrow.down", run = function() B.collect(paths) end },
     { title = "Copy Selected Paths", icon = "symbol:doc.on.doc", run = function() copy_paths(paths) end },
     { title = "Copy Selected Names", icon = "symbol:textformat", run = function() copy_as(paths, path.base, "name") end },
     { title = "Copy Selected File URLs", icon = "symbol:link", run = function() copy_as(paths, zwei.url.file, "file URL") end },
@@ -66,9 +67,7 @@ local function new_file(dir)
   if not name or name == "" then return end
   if name == "." or name == ".." or name:find("/", 1, true) then error("Enter a file name without folder components", 0) end
   local dest = path.join(dir or fd.dir(), name)
-  if zwei.fs.exists(dest) then error(name .. " already exists", 0) end
-  local ok, err = zwei.fs.write(dest, "")
-  if not ok then error(err, 0) end
+  require("zwei.builtin.files.stage").empty(dest)
   fd.reveal(dest)
 end
 
@@ -95,6 +94,8 @@ return {
     { "terminal", "auto", title = "Terminal", group = "Open With", hidden = true },
   },
   commands = {
+    { "Finder: Add Selection to File Buffer", icon = "symbol:tray.and.arrow.down", needs = "pkg:files",
+      run = function() B.collect(selection()) end, drill = selection_options, drill_title = "Selection Actions" },
     { "Finder: Copy Selected Paths", icon = "symbol:doc.on.doc", keywords = { "path" },
       run = function() copy_paths(selection()) end, drill = selection_options, drill_title = "Selection Actions" },
     { "Finder: Copy Front Folder Path", icon = "symbol:folder",

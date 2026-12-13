@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if !Settings.shared.confirmQuit() { return .terminateCancel }
         if let editor = FlowEditor.shared, !editor.windowShouldClose(editor.window) { return .terminateCancel }
         return PluginSourceEditor.confirmQuit() ? .terminateNow : .terminateCancel
     }
@@ -93,14 +94,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         sub("Zwei", [("Settings…", ",", .command, #selector(openSettings)), ("-", "", [], nil),
                      ("Hide Zwei", "h", .command, #selector(NSApplication.hide(_:))), ("Quit Zwei", "q", .command, #selector(quit))])
-        sub("File", [("Save and Reload", "s", .command, #selector(savePluginSource))])
+        sub("File", [("Save and Reload", "s", .command, #selector(saveSource))])
         sub("Edit", [("Undo", "z", .command, #selector(EditActions.undo(_:))), ("Redo", "z", [.command, .shift], #selector(EditActions.redo(_:))), ("-", "", [], nil),
                      ("Cut", "x", .command, #selector(NSText.cut(_:))), ("Copy", "c", .command, #selector(NSText.copy(_:))),
                      ("Paste", "v", .command, #selector(NSText.paste(_:))),
                      ("Paste and Match Style", "v", [.command, .option, .shift], #selector(NSTextView.pasteAsPlainText(_:))),
-                     ("Delete", "", [], #selector(NSText.delete(_:))), ("Select All", "a", .command, #selector(NSText.selectAll(_:)))])
+                     ("Delete", "", [], #selector(NSText.delete(_:))), ("Select All", "a", .command, #selector(NSText.selectAll(_:))),
+                     ("-", "", [], nil), ("Find in Settings", "f", .command, #selector(findSettings))])
         sub("Window", [("Close", "w", .command, #selector(NSWindow.performClose(_:))), ("Minimize", "m", .command, #selector(NSWindow.performMiniaturize(_:)))])
-        for item in main.items { item.submenu?.items.forEach { if $0.target == nil && [#selector(openSettings), #selector(quit), #selector(savePluginSource)].contains($0.action) { $0.target = self } } }
+        for item in main.items { item.submenu?.items.forEach { if $0.target == nil && [#selector(openSettings), #selector(quit), #selector(saveSource), #selector(findSettings)].contains($0.action) { $0.target = self } } }
         let help = NSMenuItem()
         help.submenu = Help.menu()
         main.addItem(help)
@@ -229,7 +231,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc private func openSettings() { Settings.shared.show(page: nil) }
     @objc private func openLauncherShortcut() { Settings.shared.show(page: "launcher", focus: "launcher.hotkey") }
     @objc private func editConfig() { Settings.openConfig() }
-    @objc private func savePluginSource() { PluginSourceEditor.keyEditor?.save() }
+    @objc private func saveSource() {
+        if Settings.shared.sourceIsKey { Settings.shared.model.source?.save() }
+        else { PluginSourceEditor.keyEditor?.save() }
+    }
+    @objc private func findSettings() { Settings.shared.model.searchRequest += 1 }
     @objc private func reload() { Core.call("reload") }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func grantAccess() {
@@ -242,7 +248,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action != #selector(savePluginSource) || PluginSourceEditor.keyEditor?.canSave == true
+        if menuItem.action == #selector(findSettings) { return Settings.shared.isKey }
+        guard menuItem.action == #selector(saveSource) else { return true }
+        if Settings.shared.sourceIsKey { return Settings.shared.model.source?.dirty == true }
+        return PluginSourceEditor.keyEditor?.canSave == true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

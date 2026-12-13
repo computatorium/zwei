@@ -17,7 +17,7 @@ local FAMILY <const> = {}
 for group, names in pairs {
   Search = { "zwei", "help", "apps", "files", "web", "calc", "text", "nl", "clipboard" },
   System = { "windows", "system", "media", "monitor", "caffeine" },
-  ["Time & Tasks"] = { "pomodoro", "countdown", "worldclock", "fantastical", "todoist", "games" },
+  ["Time & Tasks"] = { "agenda", "notes", "pomodoro", "countdown", "worldclock", "fantastical", "todoist", "games" },
   ["App Integrations"] = { "kits", "browsers", "passwords", "finder", "preview", "discord" },
   ["Develop & Automate"] = { "develop", "agents", "flows", "iterm", "textmate" },
 } do
@@ -133,6 +133,7 @@ local function command(pkg, c)
   else
     item.run = c.run
   end
+  item.run, item.drill = task.bind(item.run, pkg.name), task.bind(item.drill, pkg.name)
   local ok, reason, fix = gate(pkg, c.needs)
   if not ok then block(item, reason, fix) end
   local entry = { item = item, spec = c, pkg = pkg, namespace = namespace, source = source_name,
@@ -238,7 +239,7 @@ local function hotkey(pkg, h)
   local function bind()
     if bound then bound:off() end
     local chord = N.opt_get(key)
-    bound = chord ~= "" and zwei.key.bind(chord, h.run) or nil
+    bound = chord ~= "" and zwei.key.bind(chord, task.bind(h.run, pkg.name)) or nil
   end
   zwei.option.watch(key, bind)
   setups[#setups + 1] = bind
@@ -273,6 +274,7 @@ function M.add(spec)
     for _, s in ipairs(spec.sources or {}) do source(pkg, s) end
     for _, a in ipairs(spec.actions or {}) do
       a.pkg = name
+      a.run, a.when = task.bind(a.run, name), task.bind(a.when, name)
       M.actions[#M.actions + 1] = a
     end
     if spec.intents then
@@ -384,7 +386,7 @@ local function find(name)
   end
 end
 
-local function invoke(e, show, ...)
+local function invoke(e, show, wait, ...)
   if not check_command(e) then return false, e.item.disabled end
   local run = e.item.run
   if type(run) ~= "function" then
@@ -396,15 +398,29 @@ local function invoke(e, show, ...)
       if show and N.view_id() ~= id and not zwei.visible() then zwei.show() end
     end
   end
-  task.act(run, e.item, ...)
+  if wait then
+    local ok, result, err = pcall(run, e.item, ...)
+    if not ok then return nil, task.plain(result) end
+    if result == false and err then return nil, err end
+    return true
+  end
+  local t = task.act(run, e.item, ...)
+  if t.err then return false, task.plain(t.err) end
+  if t.result and t.result[1] == false and t.result[2] then return false, t.result[2] end
   return true
+end
+
+function M._run_wait(name, args, ctx)
+  local e = find(name)
+  if not e then return require("zwei.flow.commands").run(name, args, ctx) end
+  return invoke(e, true, true, args)
 end
 
 --- The command's title and a function that runs it, or nil and why not.
 function M.lookup(name, args)
   local e = find(name)
   if not e then return require("zwei.flow.commands").lookup(name, args) end
-  return e.item.title, function() return invoke(e, true, args) end
+  return e.item.title, function() return invoke(e, true, false, args) end
 end
 
 function M.run(name, args)
@@ -416,7 +432,7 @@ end
 function M.open(name)
   local e = find(name)
   if not e then return false end
-  return invoke(e, false)
+  return invoke(e, false, false)
 end
 
 function M.commands() return commands end
@@ -537,12 +553,12 @@ function M.boot(init, enable, owner)
 end
 
 zwei._rpc.teardown = function()
-  local store = package.loaded["zwei.store"]
-  if store then store.flush() end
   for _, name in ipairs(order) do
     local p = packages[name]
-    if p.enabled and p.spec.teardown then zwei._guarded(name, p.spec.teardown, p) end
+    if p.enabled and p.spec.teardown then zwei._guarded(name, task.bind(p.spec.teardown, name), p) end
   end
+  local store = package.loaded["zwei.store"]
+  if store then store.flush() end
 end
 
 zwei._rpc["packages"] = M.list
@@ -572,7 +588,9 @@ zwei._rpc["apps.changed"] = function()
     local pkg = packages[name]
     if pkg.enabled then
       for _, s in ipairs(pkg.spec.sources or {}) do
-        if needs_app(s.needs) and gate(pkg, s.needs) ~= pkg.source_allowed[s.name] then source(pkg, s) end
+        if needs_app(s.needs) and gate(pkg, s.needs) ~= pkg.source_allowed[s.name] then
+          task.bind(source, name)(pkg, s)
+        end
       end
     end
   end

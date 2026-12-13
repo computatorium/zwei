@@ -4,6 +4,8 @@ local task <const> = zwei._task
 local open <const> = {}
 local dirty <const> = {}
 local pending
+local disk <const>, memory <const> = { flights = {}, keep = 30 * 86400, limit = 256 }, { flights = {}, keep = 60, limit = 64 }
+local mem <const> = {}
 
 local function file(ns) return N.paths.store .. "/" .. ns .. ".json" end
 
@@ -13,9 +15,11 @@ local function flush(all)
   for ns, st in pairs(open) do
     if dirty[ns] or all then
       local ok, text = pcall(N.json_encode, st.data)
-      if not ok or text ~= st.saved then
-        st.saved = ok and text or nil
-        N.store_write(file(ns), st.data, "store " .. ns)
+      if not ok then
+        N.report("store " .. ns, tostring(text))
+      elseif text ~= st.saved then
+        N.store_write(file(ns), text, "store " .. ns)
+        st.saved = text
       end
     end
     dirty[ns] = nil
@@ -44,7 +48,7 @@ local function get(ns, defaults)
   end
   local raw = N.fs_read(file(ns))
   local data, err = {}, nil
-  if raw then data, err = N.json_decode(raw) end
+  if raw then data, err = zwei.json.decode(raw) end
   if err then
     N.fs_move(file(ns), file(ns) .. ".corrupt")
     N.report("store " .. ns, "unreadable data moved aside: " .. tostring(err))
@@ -80,24 +84,53 @@ function M.flush() flush(true) end
 function M.clear(ns)
   ns = ns or N.owner() or "user"
   local s = open[ns]
+  N.store_sync()
+  if N.fs_exists(file(ns)) then
+    local ok, err = N.fs_move(file(ns), file(ns) .. ".bak")
+    if not ok then error(err, 0) end
+  end
   if s then
     for k in pairs(s.data) do s.data[k] = nil end
+    s.saved, dirty[ns] = "{}", nil
   end
-  if N.fs_exists(file(ns)) then N.fs_move(file(ns), file(ns) .. ".bak") end
-  if s then s.saved = "{}" end
+  if ns == "cache" then
+    for k in pairs(mem) do mem[k] = nil end
+    disk.flights, memory.flights, disk.flushed = {}, {}, nil
+  end
 end
 
-local mem <const>, flights <const> = {}, {}
-local pruned = false
+local used <const> = setmetatable({}, { __mode = "k" })
+local sequence = 0
+local function recent(entry)
+  sequence = sequence + 1
+  used[entry] = sequence
+end
 
--- Disk entries go after 30 days unused; memory entries ten minutes after they expire.
-local function prune(box, now, keep)
+local function prune(box, policy, now)
+  local count, oldest, stamp = 0, nil, math.huge
   for k, e in pairs(box) do
-    if type(e) ~= "table" or not e.at or now - e.at > (e.ttl or 0) + keep then box[k] = nil end
+    if type(e) ~= "table" or type(e.at) ~= "number" or now - e.at > (tonumber(e.ttl) or 0) + policy.keep then
+      box[k] = nil
+    else
+      count = count + 1
+      local t = used[e] or (e.at - now)
+      if t < stamp then oldest, stamp = k, t end
+    end
   end
+  if count > policy.limit then
+    box[oldest] = nil
+    if count > policy.limit + 1 then
+      local keys = {}
+      for k in pairs(box) do keys[#keys + 1] = k end
+      table.sort(keys, function(a, b) return box[a].at > box[b].at end)
+      for i = policy.limit + 1, #keys do box[keys[i]] = nil end
+    end
+  end
+  policy.flushed = now
 end
 
-local function refill(box, key, ttl, fn)
+local function refill(box, policy, key, ttl, fn)
+  local flights = policy.flights
   local waiters = {}
   flights[key] = waiters
   local _ <close> = setmetatable({}, { __close = function()
@@ -107,7 +140,13 @@ local function refill(box, key, ttl, fn)
   end })
   local ok, v, err = pcall(fn)
   if not ok then v, err = nil, task.plain(v) end
-  if v ~= nil then box[key] = { at = os.time(), ttl = ttl, value = v } end
+  if v ~= nil and flights == policy.flights then
+    local now = os.time()
+    local e = { at = now, ttl = ttl, value = v }
+    recent(e)
+    box[key] = e
+    prune(box, policy, now)
+  end
   flights[key] = nil
   for _, w in ipairs(waiters) do w(v, err) end
   return v, err
@@ -124,23 +163,20 @@ end
 function M.cache(key, ttl, fn, o)
   o = o or {}
   local now = os.time()
-  local box = o.mem and mem or get("cache")
-  if not o.mem and not pruned then
-    pruned = true
-    prune(open.cache.data, now, 30 * 86400)
-  end
+  local box, policy = o.mem and mem or get("cache"), o.mem and memory or disk
+  if not policy.flushed or now - policy.flushed > policy.keep then prune(box, policy, now) end
   local hit = box[key]
+  if hit then recent(hit) end
   if hit and now - hit.at < ttl then return hit.value end
-  local flight = flights[key]
+  local flight = policy.flights[key]
   if hit and o.stale then
-    if not flight then task.go(refill, box, key, ttl, fn) end
+    if not flight then task.go(refill, box, policy, key, ttl, fn) end
     return hit.value
   end
   if flight and task.current() then
     return task.suspend(function(done) flight[#flight + 1] = done end)
   end
-  if o.mem then prune(mem, now, 600) end
-  return refill(box, key, ttl, fn)
+  return refill(box, policy, key, ttl, fn)
 end
 
 local function quoted(s) return '"' .. s:gsub('[\\"]', "\\%0") .. '"' end
