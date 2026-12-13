@@ -2408,13 +2408,13 @@ final class SwitcherView: DrawnView {
         CGFloat(count) * cellWidth(layout: layout, size: size, thumb: thumb) + UI.Space.m * 2 <= width
     }
 
-    /// Icon tiles widen to the longest title, up to 1.75 icons, so names like "System Settings" fit.
+    /// Icon tiles widen to the longest title, up to two icons, so names like "System Settings" fit inside the highlight.
     private func cellWidth(layout: String, size: CGFloat, thumb: CGFloat) -> CGFloat {
         let base = (layout == "previews" ? thumb : size) + UI.Space.m * 2
         guard layout != "previews", layout != "list", titles else { return base }
         let font = Theme.current.font(UI.Size.caption, .semibold)
         let widest = items.lazy.map { ($0.title(for: self.previewStyle) as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        return max(base, min(ceil(widest) + UI.Space.s + 2, (size * 1.75).rounded()))
+        return max(base, min(ceil(widest) + UI.Space.s * 2 + 2, (size * 2).rounded()))
     }
 
     func measure() -> NSSize {
@@ -2629,7 +2629,7 @@ final class SwitcherView: DrawnView {
         badge(it.badge, at: NSPoint(x: ir.maxX - 4, y: ir.minY - 4))
         if it.pinned { pinDot(NSPoint(x: ir.minX + 4, y: ir.minY + 2), selected: sel) }
         if titles {
-            text(it.title(for: previewStyle), NSRect(x: r.minX + UI.Space.xs, y: ir.maxY + 6, width: r.width - UI.Space.s, height: 16),
+            text(it.title(for: previewStyle), NSRect(x: r.minX + UI.Space.s, y: ir.maxY + 6, width: r.width - UI.Space.s * 2, height: 16),
                  t.font(UI.Size.caption, sel ? .semibold : .medium), ink(it, sel).0, center: true)
         }
     }

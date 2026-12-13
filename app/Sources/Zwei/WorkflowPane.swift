@@ -49,7 +49,23 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
             view.leadingAnchor.constraint(equalTo: host.leadingAnchor), view.trailingAnchor.constraint(equalTo: host.trailingAnchor)
         ])
         header.pane = self
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(resized), name: NSSplitView.didResizeSubviewsNotification, object: split.splitView)
+        nc.addObserver(self, selector: #selector(windowResized), name: NSWindow.didResizeNotification, object: owner)
     }
+
+    /// Docked width range: the cap follows the window, so the canvas keeps its share.
+    private static let minWidth: CGFloat = 200
+    private var maxWidth: CGFloat { max(Self.minWidth, min(420, ((owner?.frame.width ?? 0) * 0.4).rounded())) }
+    private var widthKey: String { name + ".width" }
+
+    @objc private func resized() {
+        guard let item, !item.isCollapsed else { return }
+        let w = controller.view.frame.width
+        if w >= Self.minWidth { UserDefaults.standard.set(Double(w), forKey: widthKey) }
+    }
+
+    @objc private func windowResized() { item?.maximumThickness = maxWidth }
 
     var menu: NSMenu {
         let m = NSMenu(title: title)
@@ -83,8 +99,7 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
 
     private func place() {
         if let item {
-            let w = controller.view.bounds.width
-            if w > 120 { UserDefaults.standard.set(Double(w), forKey: name + ".width") }
+            resized()
             split.removeSplitViewItem(item)
             self.item = nil
         }
@@ -122,11 +137,13 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
             p.orderFront(nil)
         case .left, .right:
             let i = NSSplitViewItem(viewController: controller)
-            i.minimumThickness = 220
-            i.maximumThickness = 280
-            i.holdingPriority = .defaultHigh
-            let saved = UserDefaults.standard.double(forKey: name + ".width")
-            i.preferredThicknessFraction = min(0.3, (saved > 0 ? saved : width) / max(480, split.splitView.bounds.width))
+            // Above the canvas (250), so the canvas gives up space first, but below a divider drag (490), which
+            // a higher holding priority pins in place.
+            i.minimumThickness = Self.minWidth
+            i.maximumThickness = maxWidth
+            i.holdingPriority = .init(255)
+            let saved = CGFloat(UserDefaults.standard.double(forKey: widthKey))
+            i.preferredThicknessFraction = min(maxWidth, max(Self.minWidth, saved > 0 ? saved : width)) / max(480, split.splitView.bounds.width)
             item = i
             let index = position == .left ? min(1, split.splitViewItems.count) : split.splitViewItems.count
             split.insertSplitViewItem(i, at: index)
@@ -166,7 +183,10 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
         }
     }
 
-    deinit { stopDrag() }
+    deinit {
+        stopDrag()
+        NotificationCenter.default.removeObserver(self)
+    }
 
     func stopDrag() {
         if let monitor { NSEvent.removeMonitor(monitor) }

@@ -148,7 +148,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let side = NSSplitViewItem(sidebarWithViewController: vc(list.view))
         side.minimumThickness = 220
         side.maximumThickness = 340
-        side.holdingPriority = .defaultHigh
+        // Keeps the sidebar's own 260: above the canvas, below a divider drag, so the divider moves.
         stage.frame = workspace.bounds
         workspace.addSubview(stage)
         stage.autoresizingMask = [.width, .height]
