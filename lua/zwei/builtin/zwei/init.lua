@@ -98,6 +98,19 @@ local function shown(ok, v)
   return s, zwei.str.truncate((s:gsub("%s+", " ")), 160)
 end
 
+-- A `launcher.keywords` word the engine kept as text, because the whole query names an item: its expansion as one row.
+local function keyword(text)
+  local word, rest = text:match("^(%S+)%s+(.-)%s*$")
+  local to = word and rest ~= "" and zwei.opt.launcher.keywords[word:lower()]
+  if type(to) ~= "string" or to == "" then return {} end
+  local tight = utf8.len(to) == 1 and not to:find("^%w$")
+  local q = tight and (to .. rest) or (to:gsub("%s+$", "") .. " " .. rest)
+  local title = require("zwei.pkg").prefix_title(to)
+  return { { title = title and ("Search " .. title .. " for “" .. rest .. "”") or ("Search “" .. q .. "”"), subtitle = q,
+             icon = "symbol:magnifyingglass", id = "keyword:" .. q, action = "Search",
+             run = function() zwei.query(q) return false end } }
+end
+
 local function console(text)
   if text == "" then return {} end
   if not compile(text) then return { { title = "Incomplete expression", icon = "symbol:ellipsis", subtitle = text } } end
@@ -182,6 +195,8 @@ return {
   name = "zwei", title = "Zwei", icon = "symbol:command.square", order = 0,
   sources = {
     { name = "console", title = "Lua", prefix = "=", root = true, query = console, frecency = false },
+    { name = "keyword", title = "Keywords", icon = "symbol:magnifyingglass", root = true, min_query = 3, query = keyword,
+      weight = 0.6, frecency = false },
   },
   commands = {
     { "Selection Actions", icon = "symbol:wand.and.stars", keywords = { "universal", "selected text", "selected files" },

@@ -39,6 +39,9 @@ impl Default for Tuning {
     }
 }
 
+/// Match quality for a one-letter typo: below most real matches, above nothing.
+const TYPO: f32 = 0.6;
+
 pub(super) fn weight(w: f64) -> Option<f32> {
     let w = w as f32;
     (w * 100.0).is_finite().then_some(w)
@@ -48,6 +51,7 @@ pub struct Pattern {
     atoms: Vec<Atom>,
     ideal: f32,
     pub(super) lower: String,
+    words: Vec<String>,
     keywords: f32,
     strictness: f32,
 }
@@ -91,6 +95,7 @@ impl Pattern {
         (!atoms.is_empty()).then_some(Pattern {
             atoms,
             ideal,
+            words: words(&lower),
             lower,
             keywords: t.keywords,
             strictness: t.strictness,
@@ -162,6 +167,36 @@ impl Pattern {
         }
     }
 
+    /// The whole text names this item outright: an exact alias, or its words start the title's words in order.
+    pub fn strong(&self, item: &Item) -> bool {
+        !item.disabled
+            && (self.alias_match(item) == AliasMatch::Exact
+                || word_match(&self.words, &words(&title(item)), true))
+    }
+
+    /// One word typed with an initial per title word, such as "fm" for Find My.
+    fn initials(&self, t: &[String]) -> bool {
+        let [w] = self.words.as_slice() else {
+            return false;
+        };
+        w.len() >= 2 && w.len() <= t.len() && t.iter().zip(w.chars()).all(|(t, c)| t.starts_with(c))
+    }
+
+    /// A single word of four or more letters one edit away from a title word or its start, first letter kept.
+    fn typo(&self, item: &Item) -> bool {
+        let [w] = self.words.as_slice() else {
+            return false;
+        };
+        let w = w.as_bytes();
+        w.len() >= 4
+            && w.is_ascii()
+            && words(&title(item)).iter().any(|t| {
+                let t = t.as_bytes();
+                t.first() == w.first()
+                    && (w.len() - 1..=w.len() + 1).any(|n| t.len() >= n && near(w, &t[..n]))
+            })
+    }
+
     fn prefix(&self, item: &Item) -> bool {
         match &item.title {
             Utf32String::Ascii(s) => s
@@ -173,6 +208,78 @@ impl Pattern {
                 .is_some_and(|s| s.to_lowercase().starts_with(&self.lower)),
         }
     }
+}
+
+fn title(item: &Item) -> std::borrow::Cow<'_, str> {
+    match (&item.title, item.display.as_deref()) {
+        (Utf32String::Ascii(s), _) => std::borrow::Cow::Borrowed(s),
+        (_, Some(d)) => std::borrow::Cow::Borrowed(d),
+        (t, None) => std::borrow::Cow::Owned(t.to_string()),
+    }
+}
+
+/// Lowercase words, split at anything not a letter or digit and where a capital follows a lowercase letter,
+/// so "FindMy" is "find my".
+fn words(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut prev: Option<char> = None;
+    for c in s.chars() {
+        if !c.is_alphanumeric() {
+            prev = None;
+            continue;
+        }
+        if prev.is_none_or(|p| p.is_lowercase() && c.is_uppercase()) {
+            out.push(String::new());
+        }
+        if let Some(w) = out.last_mut() {
+            w.extend(c.to_lowercase());
+        }
+        prev = Some(c);
+    }
+    out
+}
+
+/// Each query word starts a later title word; `anchored` pins the first to the title's first word.
+fn word_match(q: &[String], t: &[String], anchored: bool) -> bool {
+    let mut i = 0;
+    for (n, w) in q.iter().enumerate() {
+        loop {
+            let Some(tw) = t.get(i) else { return false };
+            i += 1;
+            if tw.starts_with(w.as_str()) {
+                break;
+            }
+            if anchored && n == 0 {
+                return false;
+            }
+        }
+    }
+    !q.is_empty()
+}
+
+/// At most one substitution, insertion, deletion or swap of neighbours apart.
+fn near(a: &[u8], b: &[u8]) -> bool {
+    let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if b.len() - a.len() > 1 {
+        return false;
+    }
+    let p = a
+        .iter()
+        .zip(b)
+        .take_while(|(x, y)| x.eq_ignore_ascii_case(y))
+        .count();
+    if p == a.len() {
+        return true;
+    }
+    let eq = |x: &[u8], y: &[u8]| x.eq_ignore_ascii_case(y);
+    if a.len() < b.len() {
+        return eq(&a[p..], &b[p + 1..]);
+    }
+    eq(&a[p + 1..], &b[p + 1..])
+        || (p + 1 < a.len()
+            && a[p].eq_ignore_ascii_case(&b[p + 1])
+            && a[p + 1].eq_ignore_ascii_case(&b[p])
+            && eq(&a[p + 2..], &b[p + 2..]))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -260,8 +367,16 @@ pub fn rank(
             let (score, section) = match scope.pattern {
                 Some(p) => {
                     let alias = p.alias_match(it);
-                    let Some(q) = p.quality(it, m, alias) else {
-                        continue;
+                    let (q, typo) = match p.quality(it, m, alias) {
+                        Some(q) => (q, false),
+                        None if TYPO >= t.strictness && p.typo(it) => (TYPO, true),
+                        None => continue,
+                    };
+                    let tw = words(&title(it));
+                    let shape = if typo || word_match(&p.words, &tw, false) || p.initials(&tw) {
+                        t.prefix
+                    } else {
+                        0.0
                     };
                     let usage = if s.frecency && !it.disabled {
                         (frec.score(&it.id) + Frecency::learned_bonus(scope.learned, &it.id))
@@ -281,6 +396,7 @@ pub fn rank(
                         } else {
                             0.0
                         }
+                        + shape
                         + if alias == AliasMatch::Exact {
                             t.alias
                         } else {

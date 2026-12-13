@@ -159,6 +159,35 @@ fn exact_command(
         })
 }
 
+/// Whether the whole text names a root item outright, such as "find my" for Find My. A keyword then
+/// stays a word: the normal results show, with its expansion as a row of its own.
+fn direct(lua: &Lua, st: &State, text: &str, disabled: &[String], hidden: &[String]) -> bool {
+    let Some(p) = Pattern::tuned(text.trim(), &tuning(st)) else {
+        return false;
+    };
+    let uids: Vec<u64> = {
+        let sources = st.sources.borrow();
+        sources
+            .iter()
+            .filter(|s| {
+                s.root
+                    && s.prefix.is_empty()
+                    && s.has_items
+                    && !disabled.iter().chain(hidden).any(|n| named(n, s, &sources))
+            })
+            .map(|s| s.uid)
+            .collect()
+    };
+    for &uid in &uids {
+        ensure_loaded(lua, st, uid, true);
+    }
+    st.sources
+        .borrow()
+        .iter()
+        .filter(|s| uids.contains(&s.uid))
+        .any(|s| s.items.iter().any(|it| p.strong(it)))
+}
+
 fn workflow_command(
     lua: &Lua,
     st: &State,
@@ -309,6 +338,7 @@ pub fn query(
         expand(st, raw.trim_start()).filter(|_| {
             !exact_command(lua, st, raw, &disabled, &hidden)
                 && !exact_root_alias(lua, st, raw, &disabled, &hidden)
+                && !direct(lua, st, raw, &disabled, &hidden)
         })
     } else {
         None

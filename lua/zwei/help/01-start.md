@@ -113,7 +113,7 @@ A keyword is a word you type, followed by a space, that switches the search to o
 | `lua` | `=` | Lua expressions |
 | `google`, `wiki`, `github`… | `g`, `w`, `gh`… | The web |
 
-So `f invoice` searches files for "invoice", and `wiki lua` searches Wikipedia. Edit the Keywords table in Settings › Search › **Aliases & Keywords**.
+So `f invoice` searches files for "invoice", and `wiki lua` searches Wikipedia. When the whole text also names an app or command, such as `find my` for Find My, the normal results stay and the keyword search is a row below them; type the prefix itself (`'my`) to search files only. Edit the Keywords table in Settings › Search › **Aliases & Keywords**.
 
 ## Get help
 

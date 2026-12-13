@@ -481,6 +481,8 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         let nav: CGFloat = animated && visible && depth != oldDepth ? (depth > oldDepth ? 1 : -1) : 0
         let selectedID = selectedItem.map { items[$0].str("id") }
+        // Only a row the user moved to sticks; the default follows the top row as late results arrive.
+        let stickyID = selectedItem.flatMap { $0 > 0 ? selectedID : nil }
         if header.field.stringValue != restoringParent?.text { restoringParent = nil }
         let restored = restoringParent
         if oldViewGen != viewGen || header.field.stringValue != lastText { Icons.cancelQueued() }
@@ -496,8 +498,8 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             let selection = restored.selection(in: items)
             target = selection.index.map { selectableRows[$0] }
             if selection.found { restoringParent = nil }
-        } else if animated, oldViewGen == viewGen, let selectedID, !selectedID.isEmpty, header.field.stringValue == lastText,
-                  let index = items.firstIndex(where: { $0.str("id") == selectedID }) {
+        } else if animated, oldViewGen == viewGen, let stickyID, !stickyID.isEmpty, header.field.stringValue == lastText,
+                  let index = items.firstIndex(where: { $0.str("id") == stickyID }) {
             target = selectableRows[index]
         }
         let tr = CACurrentMediaTime()

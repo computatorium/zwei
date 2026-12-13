@@ -320,6 +320,16 @@ function M.get(name)
   return packages[name] or (f and packages[f.owner])
 end
 
+---The title of the enabled source a prefix such as `'` opens.
+function M.prefix_title(prefix)
+  for _, name in ipairs(order) do
+    local p = packages[name]
+    for _, s in ipairs(p.enabled and p.spec.sources or {}) do
+      if s.prefix == prefix then return s.title end
+    end
+  end
+end
+
 function M.enabled(name)
   local f = feature(name)
   local p = M.get(name)
