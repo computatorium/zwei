@@ -18,6 +18,9 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var mainItem = NSSplitViewItem()
     private var codeItem = NSSplitViewItem()
     private let workspace = NSView()
+    private var name = "" {
+        didSet { window.subtitle = name; stage.title.stringValue = name; stage.needsLayout = true }
+    }
     private let backdrop = Backdrop(frame: .zero)
     private var designing = false
     private lazy var designer = WorkflowDesigner(
@@ -106,6 +109,9 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
         window.title = "Workflows"
+        // The native title starts after the sidebar, over a pane docked left of the canvas; the canvas shows
+        // the name in its own corner instead. `title` and `subtitle` still feed the Window menu and VoiceOver.
+        window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
@@ -149,6 +155,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         mainItem = NSSplitViewItem(viewController: vc(workspace))
         mainItem.canCollapse = true
         mainItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+        mainItem.minimumThickness = 320
         codeItem = NSSplitViewItem(viewController: vc(codePane))
         codeItem.canCollapse = true
         codeItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
@@ -218,10 +225,16 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         designer.view.isHidden = !designing
         let showMain = designing || mode.isSelected(forSegment: 0)
         let showCode = mode.isSelected(forSegment: 1)
+        mainItem.canCollapse = true
+        codeItem.canCollapse = true
         if showMain { mainItem.isCollapsed = false }
         if showCode { codeItem.isCollapsed = false }
         mainItem.isCollapsed = !showMain
         codeItem.isCollapsed = !showCode
+        // Only the Graph and Lua buttons collapse these: a divider drag past the minimum used to collapse the
+        // shown ones too, and with both gone the window shrank to the toolbox.
+        mainItem.canCollapse = !showMain
+        codeItem.canCollapse = !showCode
         updatePanes()
         if window.frame != frame { window.setFrame(frame, display: true) }
     }
@@ -279,7 +292,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             undo = []
             redo = []
             committed = doc.source
-            window.subtitle = graph.meta.str("name").isEmpty ? (p as NSString).lastPathComponent : graph.meta.str("name")
+            name = graph.meta.str("name").isEmpty ? (p as NSString).lastPathComponent : graph.meta.str("name")
             writing = true
             code.setSource(doc.source)
             writing = false
@@ -801,7 +814,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             writing = false
             undo = []
             redo = []
-            window.subtitle = graph.meta.str("name").isEmpty ? (p as NSString).lastPathComponent : graph.meta.str("name")
+            name = graph.meta.str("name").isEmpty ? (p as NSString).lastPathComponent : graph.meta.str("name")
             inspector.refresh()
             problem(savedDiagnostic)
         } catch { problem(error.localizedDescription) }
@@ -869,7 +882,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
                 self.redo.removeAll()
                 self.canvas.reload()
                 self.code.setSource("")
-                self.window.subtitle = ""
+                self.name = ""
                 self.placeholder()
             }
         }
@@ -988,7 +1001,8 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
 extension FlowEditor: NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .flexibleSpace, .init("new"), .sidebarTrackingSeparator, .flexibleSpace, .init("layout"), .init("fit"), .init("panes"), .init("mode"), .init("run")]
+        // Items before the tracking separator only get the sidebar's width, so they overflow once it collapses.
+        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, .init("new"), .init("layout"), .init("fit"), .init("panes"), .init("mode"), .init("run")]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
@@ -1058,6 +1072,14 @@ final class StageArea: NSView {
     lazy var host = StageHost(model: model)
     let banner = Banner()
     let map = MiniMap()
+    /// The workflow's name, in the canvas's top-left corner below the toolbar, so it moves with the canvas edge.
+    let title: NSTextField = {
+        let t = NSTextField(labelWithString: "")
+        t.lineBreakMode = .byTruncatingMiddle
+        t.maximumNumberOfLines = 1
+        t.setAccessibilityRole(.staticText)
+        return t
+    }()
 
     func setEmpty(_ s: StageModel.State) {
         if model.state != s { model.state = s }
@@ -1082,6 +1104,15 @@ final class StageArea: NSView {
         let m = NSRect(x: bounds.width - MiniMap.size.width - pad, y: pad, width: MiniMap.size.width, height: MiniMap.size.height)
         map.frame = m
         map.update()
+        if title.superview == nil { addSubview(title, positioned: .above, relativeTo: canvas) }
+        let t = Theme.of(window)
+        title.font = t.font(UI.Size.body, .semibold)
+        title.textColor = t.text
+        title.isHidden = canvas?.isHidden ?? true
+        let fit = title.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100)) ?? .zero
+        let h = ceil(fit.height)
+        let w = max(0, min(ceil(fit.width), bounds.width - UI.Space.l * 2))
+        title.frame = NSRect(x: UI.Space.l, y: (bounds.height - safeAreaInsets.top - UI.Space.s - h).rounded(), width: w, height: h)
     }
 }
 
@@ -1322,7 +1353,7 @@ final class FlowCanvas: DrawnView {
         let w = displayedWire(i, wires[i])
         guard let a = outPort(w.from, w.port), let b = inPort(w.to) else { return nil }
         let h = springs[Self.key(w)]?.h ?? reach(a, b, w.tension)
-        return Self.curve(toView(a), toView(b), w.points.map(toView), h * zoom, w.tension)
+        return Self.curve(toView(a), toView(b), w.points.map(toView), h * zoom, w.tension, block: Self.size.height * zoom)
     }
 
     private func displayedWire(_ i: Int, _ wire: FWire) -> FWire {
@@ -1330,7 +1361,7 @@ final class FlowCanvas: DrawnView {
         return wire
     }
 
-    static func curve(_ a: CGPoint, _ b: CGPoint, _ mid: [CGPoint], _ h: CGFloat, _ tension: CGFloat) -> CGPath {
+    static func curve(_ a: CGPoint, _ b: CGPoint, _ mid: [CGPoint], _ h: CGFloat, _ tension: CGFloat, block: CGFloat = 0) -> CGPath {
         let style = FlowPrefs.wires
         let p = CGMutablePath()
         let pts = [a] + mid + [b]
@@ -1339,6 +1370,7 @@ final class FlowCanvas: DrawnView {
             for q in pts.dropFirst() { p.addLine(to: q) }
             return p
         }
+        if mid.isEmpty, b.x < a.x { return back(p, a, b, style == "angled" ? 0 : h, block) }
         if style == "angled", mid.isEmpty {
             let x = (a.x + b.x) / 2
             p.addLine(to: CGPoint(x: x, y: a.y))
@@ -1359,6 +1391,22 @@ final class FlowCanvas: DrawnView {
             let c2 = CGPoint(x: pts[i + 1].x - t[i + 1].x / 3, y: pts[i + 1].y - t[i + 1].y / 3)
             p.addCurve(to: pts[i + 1], control1: c1, control2: c2)
         }
+        return p
+    }
+
+    /// A wire into a block to the left: out to the right, along the gap between the rows (or under both
+    /// blocks on one row), and in from the left, with rounded corners scaled to the distance.
+    private static func back(_ p: CGMutablePath, _ a: CGPoint, _ b: CGPoint, _ h: CGFloat, _ block: CGFloat) -> CGPath {
+        let gap = max(block, 24)
+        let y = abs(b.y - a.y) > gap ? (a.y + b.y) / 2 : max(a.y, b.y) + gap
+        let x1 = a.x + max(h * 0.3, 12), x2 = b.x - max(h * 0.3, 12)
+        let r = max(0, min(h * 0.3, abs(y - a.y) / 2, abs(b.y - y) / 2))
+        let corners = [CGPoint(x: x1, y: a.y), CGPoint(x: x1, y: y), CGPoint(x: x2, y: y), CGPoint(x: x2, y: b.y), b]
+        for i in 0..<corners.count - 1 {
+            if r > 0 { p.addArc(tangent1End: corners[i], tangent2End: corners[i + 1], radius: r) }
+            else { p.addLine(to: corners[i]) }
+        }
+        p.addLine(to: b)
         return p
     }
 
@@ -2231,7 +2279,7 @@ final class NodeBody: DrawnView {
             if let a = v as? [Any] {
                 s = a.map { (($0 as? [Any])?.first).map { "\($0)" } ?? "\($0)" }.joined(separator: ", ")
             } else if let d = v as? [String: Any] {
-                s = d.keys.sorted().joined(separator: ", ")
+                s = Self.design(d["design"] as? [String: Any] ?? d) ?? d.keys.sorted().joined(separator: ", ")
             } else {
                 s = "\(v)".replacingOccurrences(of: "\n", with: " ")
             }
@@ -2240,6 +2288,18 @@ final class NodeBody: DrawnView {
         let c = first.str("code")
         if c.hasPrefix("zwei.kit.") { return String(c.dropFirst(9)) }
         return c.split(separator: "\n").first.map(String.init) ?? node.id
+    }
+
+    /// A designed form's panel title, or how many inputs it has.
+    private static func design(_ tree: [String: Any]) -> String? {
+        guard tree["kind"] is String, tree["children"] is [Any] else { return nil }
+        let title = tree.dict("props").str("title")
+        if !title.isEmpty { return title }
+        func count(_ n: [String: Any]) -> Int {
+            (n.dict("props").str("bind").isEmpty ? 0 : 1) + n.list("children").map(count).reduce(0, +)
+        }
+        let n = count(tree)
+        return n == 1 ? "1 field" : "\(n) fields"
     }
 
     override func draw(_ dirtyRect: NSRect) {

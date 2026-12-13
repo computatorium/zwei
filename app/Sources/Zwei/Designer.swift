@@ -679,13 +679,27 @@ private struct DesignerPropertyField: View {
 private struct DesignerComponentPreview: View {
     let node: DesignNode
     @ObservedObject var model: DesignerModel
+    /// How the parent stretches this node, as the rendered form does: a filling column widens every
+    /// child, and `grow` (always on for spacers) takes the spare room along the parent's axis.
+    var parent: Axis? = nil
+    var fill = false
 
     private func value(_ key: String) -> DesignValue? { model.value(key, of: node) }
     private var title: String { model.title(node) }
+    private var grows: Bool { node.kind == "spacer" || value("grow")?.bool == true }
+    private var wide: Bool { parent == nil || fill || (grows && parent == .horizontal) }
+    private var tall: Bool { grows && parent == .vertical }
 
     var body: some View {
-        content.padding(4)
-            .frame(minWidth: 30, minHeight: 20, alignment: .leading)
+        VStack(alignment: .leading, spacing: 10) {
+            if parent == nil, let heading = node.props["title"]?.string, !heading.isEmpty {
+                Text(heading).font(.headline)
+            }
+            content
+        }
+            .padding(4)
+            .frame(minWidth: 30, maxWidth: wide ? .infinity : nil, minHeight: 20, maxHeight: tall ? .infinity : nil,
+                   alignment: .leading)
             .background {
                 if model.selected == node.id {
                     RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.08))
@@ -703,27 +717,38 @@ private struct DesignerComponentPreview: View {
             }
     }
 
-    @ViewBuilder private var children: some View {
+    @ViewBuilder private func children(_ axis: Axis, fill: Bool = false) -> some View {
         if node.children.isEmpty { Text("Add a component").foregroundStyle(.secondary).font(.caption) }
-        else { ForEach(node.children) { DesignerComponentPreview(node: $0, model: model) } }
+        else { ForEach(node.children) { DesignerComponentPreview(node: $0, model: model, parent: axis, fill: fill) } }
     }
+
+    private var fills: Bool { (value("align")?.string ?? "fill") == "fill" }
 
     @ViewBuilder private var content: some View {
         switch node.kind {
         case "col":
-            VStack(alignment: .leading, spacing: value("gap")?.number ?? 8) { children }.padding(value("pad")?.number ?? 0)
+            VStack(alignment: .leading, spacing: value("gap")?.number ?? 8) { children(.vertical, fill: fills) }
+                .padding(value("pad")?.number ?? 0)
         case "row":
             if value("wrap")?.bool == true {
                 DesignerWrappedRow(gap: value("gap")?.number ?? 8, equal: value("equal")?.bool ?? false,
-                                   buttons: node.children.allSatisfy { $0.kind == "button" }) { children }
+                                   buttons: node.children.allSatisfy { $0.kind == "button" }) { children(.horizontal) }
                     .padding(value("pad")?.number ?? 0)
             } else {
-                HStack(spacing: value("gap")?.number ?? 8) { children }.padding(value("pad")?.number ?? 0)
+                HStack(spacing: value("gap")?.number ?? 8) { children(.horizontal) }.padding(value("pad")?.number ?? 0)
+                    .fixedSize(horizontal: !wide, vertical: false)
             }
         case "card":
-            GroupBox { VStack(alignment: .leading, spacing: 6) { children } }
+            GroupBox {
+                if value("axis")?.string == "horizontal" {
+                    HStack(spacing: value("gap")?.number ?? 6) { children(.horizontal) }.padding(value("pad")?.number ?? 0)
+                } else {
+                    VStack(alignment: .leading, spacing: value("gap")?.number ?? 6) { children(.vertical, fill: fills) }
+                        .padding(value("pad")?.number ?? 0)
+                }
+            }
         case "scroll":
-            ScrollView { VStack(alignment: .leading, spacing: 6) { children } }.frame(minHeight: 48, maxHeight: 160)
+            ScrollView { VStack(alignment: .leading, spacing: 6) { children(.vertical) } }.frame(minHeight: 48, maxHeight: 160)
         case "button": Button(title) {}.lineLimit(1).allowsHitTesting(false)
         case "toggle": Toggle(title, isOn: .constant(value("value")?.bool ?? false)).allowsHitTesting(false)
         case "field":
@@ -744,10 +769,10 @@ private struct DesignerComponentPreview: View {
         case "stepper": Stepper(title, value: .constant(0)).allowsHitTesting(false)
         case "progress": ProgressView(value: value("value")?.number ?? 0).frame(minWidth: 90)
         case "divider": Divider().frame(minWidth: 70)
-        case "spacer": Color.clear.frame(width: 18, height: 18)
+        case "spacer": Color.clear.frame(minWidth: 18, minHeight: 18)
         case "icon": Image(systemName: value("name")?.string ?? "star")
         default:
-            if model.component(node.kind)?.container == true { VStack(alignment: .leading, spacing: 6) { children } }
+            if model.component(node.kind)?.container == true { VStack(alignment: .leading, spacing: 6) { children(.vertical) } }
             else { Text(value("text")?.string ?? title) }
         }
     }

@@ -452,6 +452,8 @@ function zwei.option.watch(key, fn) end
 ---@param values table<string, any>
 function zwei.theme(name, values) end
 
+---Settings as a tree: `launcher = { hotkey = "" }` and `["launcher.hotkey"] = ""` mean the same, at any depth.
+---When both set a key, the dotted one wins. `""` and `false` are values, not "unset".
 ---@class zwei.settings
 ---@overload fun(tree: table)
 zwei.settings = {}

@@ -224,7 +224,7 @@ enum FileInfo {
         if rv.isDirectory != true || rv.isPackage == true, let n = rv.fileSize { sub.append(bytes(Int64(n))) }
         if let m = date(rv.contentModificationDate) { sub.append(m) }
         s.subtitle = sub.joined(separator: " · ")
-        s.icon = icon(path)
+        s.icon = Icons.image("file:" + path, size: 36) ?? icon(path)
         do {
             try fill(s, path: path, url: url, ext: ext, type: type, rv: rv, archiveContents: archiveContents)
         } catch {

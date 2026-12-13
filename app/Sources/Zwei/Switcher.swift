@@ -2408,8 +2408,13 @@ final class SwitcherView: DrawnView {
         CGFloat(count) * cellWidth(layout: layout, size: size, thumb: thumb) + UI.Space.m * 2 <= width
     }
 
+    /// Icon tiles widen to the longest title, up to 1.75 icons, so names like "System Settings" fit.
     private func cellWidth(layout: String, size: CGFloat, thumb: CGFloat) -> CGFloat {
-        (layout == "previews" ? thumb : size) + UI.Space.m * 2
+        let base = (layout == "previews" ? thumb : size) + UI.Space.m * 2
+        guard layout != "previews", layout != "list", titles else { return base }
+        let font = Theme.current.font(UI.Size.caption, .semibold)
+        let widest = items.lazy.map { ($0.title(for: self.previewStyle) as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        return max(base, min(ceil(widest) + UI.Space.s + 2, (size * 1.75).rounded()))
     }
 
     func measure() -> NSSize {

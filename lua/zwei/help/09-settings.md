@@ -42,6 +42,10 @@ zwei.settings {
 -- zwei:settings end
 ```
 
+- A dotted key means the same as the nested form, at any depth: `["launcher.hotkey"] = ""` is `launcher = { hotkey = "" }`. If a key is set both ways, the dotted one wins and Problems says it is set twice.
+- `""` and `false` are real values that override the default. `["launcher.hotkey"] = ""` means no global shortcut.
+- A key that no setting claims shows in Problems and `zwei doctor`, with a suggestion when one is close.
+- When Settings changes a value, it edits it where it is, in the form you wrote it, and keeps your comments.
 - Zwei rewrites only the text between the markers. Leave the markers in place; without the end marker, Zwei refuses to save settings.
 - Values are sorted, and durations are written as text such as `"25m"`.
 - Setting something back to its default removes it from the block.

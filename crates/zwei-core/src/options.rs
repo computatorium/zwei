@@ -59,9 +59,15 @@ pub struct Options {
     pub defs: Vec<OptionDef>,
     index: HashMap<String, usize>,
     groups: HashMap<String, ()>,
+    /// The settings block and unfenced `zwei.settings` trees as written, and their nested forms.
+    user_raw: Map<String, JV>,
+    declared_raw: Vec<Map<String, JV>>,
+    dotted: bool,
     user: Map<String, JV>,
     user_loaded: bool,
     declared: Map<String, JV>,
+    /// Keys the settings block sets more than once.
+    twice: Vec<String>,
     locations: HashMap<String, Location>,
     source: String,
     disk_block: Option<String>,
@@ -151,38 +157,118 @@ impl Options {
 
     pub fn load_user(&mut self, tree: JV, managed: bool) {
         let values = tree.as_object().cloned().unwrap_or_default();
+        self.dotted |= has_dots(&values);
         if managed {
-            self.user = values;
+            self.user_raw = values;
             self.user_loaded = true;
-            self.cache.get_mut().clear();
         } else {
-            fn merge(
-                index: &HashMap<String, usize>,
-                prefix: &str,
-                to: &mut Map<String, JV>,
-                from: Map<String, JV>,
-            ) {
-                for (key, value) in from {
-                    let full = if prefix.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{prefix}.{key}")
-                    };
-                    if !index.contains_key(&full) {
-                        if let JV::Object(incoming) = value {
-                            if let Some(JV::Object(existing)) = to.get_mut(&key) {
-                                merge(index, &full, existing, incoming);
-                            } else {
-                                to.insert(key, JV::Object(incoming));
-                            }
-                            continue;
+            self.declared_raw.push(values);
+        }
+        self.normalize();
+    }
+
+    /// Expand dotted keys in the stored trees, now that more options may be defined.
+    fn normalize(&mut self) {
+        let mut twice = Vec::new();
+        self.user = self.expand(&self.user_raw, &mut twice);
+        self.twice = twice;
+        fn merge(
+            index: &HashMap<String, usize>,
+            prefix: &str,
+            to: &mut Map<String, JV>,
+            from: Map<String, JV>,
+        ) {
+            for (key, value) in from {
+                let full = join(prefix, &key);
+                if !index.contains_key(&full) {
+                    if let JV::Object(incoming) = value {
+                        if let Some(JV::Object(existing)) = to.get_mut(&key) {
+                            merge(index, &full, existing, incoming);
+                        } else {
+                            to.insert(key, JV::Object(incoming));
                         }
+                        continue;
                     }
-                    to.insert(key, value);
+                }
+                to.insert(key, value);
+            }
+        }
+        let mut declared = Map::new();
+        for raw in &self.declared_raw {
+            let tree = self.expand(raw, &mut Vec::new());
+            merge(&self.index, "", &mut declared, tree);
+        }
+        self.declared = declared;
+        self.cache.get_mut().clear();
+    }
+
+    /// A settings tree with dotted keys (`["launcher.hotkey"] = …`) nested like `launcher = { hotkey = … }`,
+    /// at any depth. A defined option's value stays whole. When both forms set a key, the more dotted one wins.
+    fn expand(&self, raw: &Map<String, JV>, twice: &mut Vec<String>) -> Map<String, JV> {
+        let mut out = Map::new();
+        self.put_all(&mut out, "", raw, twice);
+        out
+    }
+
+    fn put_all(
+        &self,
+        out: &mut Map<String, JV>,
+        prefix: &str,
+        from: &Map<String, JV>,
+        twice: &mut Vec<String>,
+    ) {
+        let mut keys: Vec<&String> = from.keys().collect();
+        keys.sort_by_key(|k| (k.matches('.').count(), k.as_str()));
+        for k in keys {
+            self.put(out, prefix, k, from[k].clone(), twice);
+        }
+    }
+
+    fn put(
+        &self,
+        out: &mut Map<String, JV>,
+        prefix: &str,
+        key: &str,
+        value: JV,
+        twice: &mut Vec<String>,
+    ) {
+        let full = join(prefix, key);
+        if let Some((head, tail)) = key.split_once('.') {
+            let at = join(prefix, head);
+            let child = out
+                .entry(head.to_string())
+                .or_insert_with(|| JV::Object(Map::new()));
+            if !child.is_object() {
+                twice.push(at.clone());
+                *child = JV::Object(Map::new());
+            }
+            let child = child.as_object_mut().unwrap();
+            if self.index.contains_key(&at) {
+                // The rest names an entry of a table option, such as `["search.reserve.files.root"]`.
+                if child.insert(tail.to_string(), value).is_some() {
+                    twice.push(full);
+                }
+            } else {
+                self.put(child, &at, tail, value, twice);
+            }
+            return;
+        }
+        match value {
+            JV::Object(m) if !self.index.contains_key(&full) => {
+                let child = out
+                    .entry(key.to_string())
+                    .or_insert_with(|| JV::Object(Map::new()));
+                if !child.is_object() {
+                    twice.push(full.clone());
+                    *child = JV::Object(Map::new());
+                }
+                self.put_all(child.as_object_mut().unwrap(), &full, &m, twice);
+            }
+            v => {
+                if out.insert(key.to_string(), v).is_some() {
+                    twice.push(full);
                 }
             }
-            merge(&self.index, "", &mut self.declared, values);
-            self.cache.get_mut().clear();
         }
     }
 
@@ -202,6 +288,9 @@ impl Options {
                 self.index.insert(def.key.clone(), self.defs.len());
                 self.defs.push(def);
             }
+        }
+        if self.dotted {
+            self.normalize();
         }
         self.cache.get_mut().clear();
     }
@@ -437,7 +526,18 @@ impl Options {
         if Self::value_at(&self.user, key) == value.as_ref() {
             return Ok(());
         }
-        let mut next = self.user.clone();
+        let mut raw = self.user_raw.clone();
+        // Remove the key in every form it was written in, then store it nested.
+        fn drop_key(node: &mut Map<String, JV>, prefix: &str, key: &str) {
+            node.retain(|k, v| {
+                let full = join(prefix, k);
+                if let (Some(_), JV::Object(child)) = (key.strip_prefix(&format!("{full}.")), v) {
+                    drop_key(child, &full, key);
+                }
+                full != key
+            });
+        }
+        drop_key(&mut raw, "", key);
         fn change(node: &mut Map<String, JV>, parts: &[&str], value: Option<JV>) {
             let key = parts[0];
             if parts.len() == 1 {
@@ -464,7 +564,8 @@ impl Options {
             (Some(d), Some(secs)) if d.kind == "duration" => JV::String(format_duration(secs)),
             _ => v.clone(),
         });
-        change(&mut next, &key.split('.').collect::<Vec<_>>(), value);
+        change(&mut raw, &key.split('.').collect::<Vec<_>>(), value);
+        let next = self.expand(&raw, &mut Vec::new());
         let block = match &self.disk_block {
             Some(old) => {
                 let base = self.block_line;
@@ -477,6 +578,8 @@ impl Options {
         if self.disk_block.as_deref() != Some(block.as_str()) {
             self.write_block(&block)?;
         }
+        self.dotted |= has_dots(&raw);
+        self.user_raw = raw;
         self.user = next;
         self.user_loaded = true;
         self.cache.get_mut().clear();
@@ -542,13 +645,20 @@ impl Options {
                             out.push(e);
                         }
                     }
-                    (None, JV::Object(child)) if o.is_group(&key) => leaves(o, &key, child, out),
+                    (None, JV::Object(child)) if o.is_group(&key) || child.len() == 1 => {
+                        leaves(o, &key, child, out)
+                    }
                     (None, _) => out.push(o.unknown(&key)),
                 }
             }
         }
-        let mut out = Vec::new();
+        let mut out: Vec<String> = self
+            .twice
+            .iter()
+            .map(|k| format!("`{k}` is set twice in the settings block. Keep one."))
+            .collect();
         leaves(self, "", &self.user, &mut out);
+        out.dedup();
         out
     }
 
@@ -856,6 +966,19 @@ impl Options {
     }
 }
 
+fn join(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() {
+        key.to_string()
+    } else {
+        format!("{prefix}.{key}")
+    }
+}
+
+fn has_dots(m: &Map<String, JV>) -> bool {
+    m.iter()
+        .any(|(k, v)| k.contains('.') || v.as_object().is_some_and(has_dots))
+}
+
 pub fn title_case(s: &str) -> String {
     s.split(['_', '-', '.'])
         .filter(|w| !w.is_empty())
@@ -1040,7 +1163,8 @@ pub fn coerce(d: &OptionDef, value: JV) -> Result<JV, String> {
         },
         "hotkey" => match &value {
             JV::String(s) => Ok(JV::String(crate::keys::normalize(s))),
-            _ => Err(bad("a key chord such as alt+space")),
+            JV::Bool(false) => Ok(JV::String(String::new())),
+            _ => Err(bad("a key chord such as alt+space, or \"\" for none")),
         },
         _ => match &value {
             JV::String(_) => Ok(value),
@@ -1496,17 +1620,39 @@ impl Block<'_> {
         v: Option<&JV>,
         line: &dyn Fn(usize) -> usize,
     ) -> Result<Change, String> {
-        let seg = segs[0];
         let unit = self.unit(t);
-        let Some(idx) = t
+        // The entry that holds the key, as `expand` resolves it: the most dotted match, then the last one.
+        let found = t
             .entries
             .iter()
-            .rposition(|e| e.key.as_deref() == Some(seg))
-        else {
-            return Ok(match v {
-                None => Change::Same,
-                Some(v) => Change::Edit(self.insert(t, seg, &nest(&segs[1..], v.clone()), &unit)),
-            });
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let k = e.key.as_deref()?;
+                let n = k.split('.').count();
+                (n <= segs.len() && segs[..n].join(".") == k).then_some((n, i))
+            })
+            .max();
+        let Some((n, idx)) = found else {
+            let Some(v) = v else {
+                return Ok(Change::Same);
+            };
+            // Follow the block's form: dotted when a sibling already spells this table that way.
+            let head = format!("{}.", segs[0]);
+            let dotted = t
+                .entries
+                .iter()
+                .any(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&head)));
+            let (key, rest) = if dotted {
+                (segs.join("."), &segs[segs.len()..])
+            } else {
+                (segs[0].to_string(), &segs[1..])
+            };
+            return Ok(Change::Edit(self.insert(
+                t,
+                &key,
+                &nest(rest, v.clone()),
+                &unit,
+            )));
         };
         let e = &t.entries[idx];
         let remove = |t: &Tbl| {
@@ -1523,15 +1669,16 @@ impl Block<'_> {
                 line(e.start)
             ))
         };
-        match (&e.val, segs.len(), v) {
+        let whole = n == segs.len();
+        match (&e.val, whole, v) {
             (Val::Code, _, _) => computed(),
-            (_, 1, None) => Ok(remove(t)),
-            (Val::Table(sub), n, _) if n > 1 => match self.set(sub, &segs[1..], v, line)? {
+            (_, true, None) => Ok(remove(t)),
+            (Val::Table(sub), false, _) => match self.set(sub, &segs[n..], v, line)? {
                 Change::Empty => Ok(remove(t)),
                 c => Ok(c),
             },
-            (_, n, Some(v)) => {
-                let v = nest(&segs[1..n], v.clone());
+            (_, _, Some(v)) => {
+                let v = nest(&segs[n..], v.clone());
                 let text = render(
                     &v,
                     self.indent(e.start),
@@ -1649,15 +1796,11 @@ fn edit_block(
             .map(|(k, v)| (k, v.map(|v| norm(&v))))
             .collect()
     };
-    let got = after
-        .iter()
-        .rev()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.clone());
+    let mut got = after.iter().filter(|(k, _)| k == key).map(|(_, v)| v);
     let ok = other(&before) == other(&after)
         && match value {
-            Some(v) => got.flatten().map(|g| norm(&g)) == Some(norm(v)),
-            None => got.is_none(),
+            Some(v) => got.any(|g| g.as_ref().map(norm) == Some(norm(v))),
+            None => got.next().is_none(),
         };
     if !ok {
         return Err(

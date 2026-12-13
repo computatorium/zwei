@@ -31,10 +31,13 @@ final class EmptyState: NSView {
         stack.setCustomSpacing(16, after: sub)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        // Below required, so the cap yields while the view is still zero wide instead of breaking the stack.
+        let cap = stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -48)
+        cap.priority = .init(999)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -48),
+            cap,
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)

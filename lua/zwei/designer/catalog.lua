@@ -20,7 +20,7 @@ end
 local common <const> = {
   string_prop("title", "Panel Title"), num("width", "Panel Width", 240, 1200), num("height", "Panel Height", 100, 1000),
   num("w", "Width", 0, 1200), num("h", "Height", 0, 1000), bool("grow", "Grow"),
-  bool("hidden", "Hidden"), num("opacity", "Opacity", 0, 1), string_prop("tip", "Tooltip"),
+  bool("hidden", "Hidden"), num("opacity", "Opacity", 0, 1, 1), string_prop("tip", "Tooltip"),
 }
 for i = 1, 3 do common[i].hint = "Applies to the root component" end
 
@@ -61,7 +61,7 @@ add("col", "Column", "Layout", "rectangle.split.1x2", true, { gap, pad, align, e
 add("row", "Row", "Layout", "rectangle.split.2x1", true, { gap, pad, align, equal, bool("wrap", "Wrap Rows") })
 add("scroll", "Scroll", "Layout", "scroll", true, { gap, pad })
 add("card", "Card", "Layout", "rectangle.roundedtop", true, { gap, pad, align,
-    num("radius", "Corner Radius", 0, 80), enum("style", "Style", "fill", "fill", "glass", "clear", "outline"),
+    num("radius", "Corner Radius", 0, 80, 12), enum("style", "Style", "fill", "fill", "glass", "clear", "outline"),
     enum("axis", "Direction", "vertical", "vertical", "horizontal"), string_prop("color", "Color") })
 add("section", "Section", "Layout", "list.bullet.rectangle", true, { label, gap })
 add("spacer", "Spacer", "Layout", "arrow.left.and.right", false, {})
@@ -72,7 +72,7 @@ add("text", "Text", "Display", "textformat", false, { string_prop("text", "Text"
     enum("align", "Alignment", "left", "left", "center", "right"), string_prop("color", "Color"),
     bool("selectable", "Selectable") }, nil, nil, "string")
 add("icon", "Icon", "Display", "star", false, { string_prop("icon", "SF Symbol", "star"),
-    num("size", "Size", 8, 128), string_prop("color", "Color") })
+    num("size", "Size", 8, 128, 18), string_prop("color", "Color") })
 add("progress", "Progress", "Display", "chart.bar", false,
     { num("value", "Fraction", 0, 1, 0), bind, bool("ring", "Show as Ring") }, nil, nil, "number")
 add("button", "Button", "Controls", "button.programmable", false, { string_prop("label", "Label", "Continue"),

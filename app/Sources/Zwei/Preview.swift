@@ -284,6 +284,8 @@ final class MediaView: NSView {
 
     override func layout() {
         super.layout()
+        // insetBy on a smaller rect gives the null rect, whose infinite origin AutoLayout rejects.
+        guard bounds.width > UI.Space.l * 2, bounds.height > UI.Space.m * 2 else { return }
         let r = bounds.insetBy(dx: UI.Space.l, dy: UI.Space.m)
         if let img = poster.image, poster.imageScaling != .scaleNone, img.size.width > 0 {
             let s = min(r.width / img.size.width, r.height / img.size.height)
@@ -395,7 +397,7 @@ final class PreviewView: DrawnView {
         prose.textContainerInset = NSSize(width: UI.Space.l - 1, height: UI.Space.m)
         prose.autoresizingMask = [.width]
         prose.textContainer?.widthTracksTextView = true
-        image.imageScaling = .scaleProportionallyUpOrDown
+        image.imageScaling = .scaleAxesIndependently
         image.animates = true
         image.wantsLayer = true
         for v in [image, grid, media, header] as [NSView] { addSubview(v) }
@@ -661,11 +663,20 @@ final class PreviewView: DrawnView {
         codeScroll.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
         proseScroll.frame = rest.insetBy(dx: 1, dy: 0)
         grid.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
-        image.frame = rest.insetBy(dx: UI.Space.l, dy: UI.Space.l)
+        image.frame = Self.fit(image.image?.size ?? .zero, in: rest.insetBy(dx: UI.Space.l, dy: UI.Space.l))
         media.frame = rest
         quick?.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
         if hh > 0 { header.needsDisplay = true }
         needsDisplay = true
+    }
+
+    /// Aspect-fit, centred and on whole points, at most twice the image's own size.
+    static func fit(_ size: NSSize, in r: NSRect) -> NSRect {
+        guard !r.isNull else { return .zero }
+        guard size.width > 0, size.height > 0, r.width > 0, r.height > 0 else { return r }
+        let s = min(r.width / size.width, r.height / size.height, 2)
+        let w = (size.width * s).rounded(), h = (size.height * s).rounded()
+        return NSRect(x: (r.midX - w / 2).rounded(), y: (r.midY - h / 2).rounded(), width: w, height: h)
     }
 
     override func draw(_ dirtyRect: NSRect) {
