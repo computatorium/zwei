@@ -43,17 +43,19 @@ local function templates()
   return out
 end
 
+local function create_file(base, src)
+  local file = zwei.fs.free(zwei.flow.dir() .. "/" .. (base ~= "" and base or "workflow") .. ".lua")
+  local revision, err = zwei.flow._save(file, src, false, function() return N.flow_create(file, src) end)
+  if not revision then return nil, err end
+  return file
+end
+
 local function create(id)
   if type(id) ~= "string" or not id:match("^[%w_-]+$") then return nil, "Choose a workflow template" end
   local src = N.runtime_read(TPL .. id .. ".lua")
   if not src then return nil, "no template " .. tostring(id) end
   local base = zwei.str.slug(src:match('name%s*=%s*"([^"]*)"') or id)
-  local file = zwei.fs.free(zwei.flow.dir() .. "/" .. base .. ".lua")
-  local ok, err = zwei.fs.write(file, src)
-  if not ok then return nil, err end
-  local loaded, problem = zwei.flow.load(file)
-  if not loaded then return nil, problem end
-  return file
+  return create_file(base, src)
 end
 
 zwei._rpc["flow.templates"] = templates
@@ -134,13 +136,8 @@ return {
     { "New Workflow", icon = "symbol:plus.square.dashed", keywords = { "flow", "automation", "create" }, run = function()
       local name = zwei.str.trim(zwei.ask("Workflow name", { placeholder = "Name" }) or "")
       if name == "" then return end
-      local base = zwei.str.slug(name)
-      if base == "" then base = "workflow" end
-      local file = zwei.fs.free(zwei.flow.dir() .. "/" .. base .. ".lua")
-      local ok, err = zwei.fs.write(file, TEMPLATE:format(name, name))
-      if not ok then zwei.fail(err or "Could not create the workflow") end
-      local _, problem = zwei.flow.load(file)
-      if problem then zwei.toast(problem, { kind = "warn" }) end
+      local file, err = create_file(zwei.str.slug(name), TEMPLATE:format(name, name))
+      if not file then zwei.fail(err or "Could not create the workflow") end
       open(file)
     end },
     { "Workflow Editor", icon = "symbol:square.grid.3x3.topleft.filled", keywords = { "flow" },

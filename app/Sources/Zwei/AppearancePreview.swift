@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 struct Look {
     let theme: Theme
+    let aliases: [String: String]
+    let shortcuts: [String: String]
 }
 
 /// Option values a preview should show: the user's own settings, then the theme, then defaults.
@@ -12,8 +14,12 @@ enum Looks {
 
     static func invalidate() { presets = [:] }
 
+    static func load(_ option: [String: Any]) {
+        presets = option["themes"] as? [String: [String: Any]] ?? [:]
+    }
+
     private static func refresh() {
-        presets = Core.dict("config.get", ["key": "appearance.theme"])["themes"] as? [String: [String: Any]] ?? [:]
+        load(Core.dict("config.get", ["key": "appearance.theme"]))
     }
 
     static func values(_ model: SettingsModel, theme: String? = nil, draft: [String: Any] = [:]) -> [String: Any] {
@@ -21,7 +27,8 @@ enum Looks {
     }
 
     static func options(_ model: SettingsModel) -> [Opt] {
-        let relevant = Set(["launcher.preview", "launcher.placeholder", "launcher.max_results"] + Theme.keyDefaults.keys.map { "keys." + $0 })
+        let relevant = Set(["launcher.aliases", "launcher.shortcuts", "launcher.preview", "launcher.placeholder", "launcher.max_results"]
+            + Theme.keyDefaults.keys.map { "keys." + $0 })
         let appearance = model.page("appearance")?.options ?? []
         let existing = Set(appearance.map(\.key))
         return appearance + model.pages.flatMap(\.options).filter { relevant.contains($0.key) && !existing.contains($0.key) }
@@ -41,13 +48,22 @@ enum Looks {
     }
 
     static func look(_ v: [String: Any]) -> Look {
-        Look(theme: Theme.make(v))
+        let aliases = v["launcher.aliases"] as? [String: String] ?? [:]
+        var names: [String: String] = [:]
+        for (alias, target) in aliases {
+            guard let id = Mini.targets[target.lowercased()] else { continue }
+            if let old = names[id], (old.count, old) <= (alias.count, alias) { continue }
+            names[id] = alias
+        }
+        return Look(theme: Theme.make(v), aliases: names, shortcuts: v["launcher.shortcuts"] as? [String: String] ?? [:])
     }
 
     static func overrides(_ model: SettingsModel) -> [String] {
         if presets.isEmpty { refresh() }
-        let keys = Set(presets.values.flatMap(\.keys))
-        return (model.page("appearance")?.options ?? []).filter { $0.origin == "settings" && keys.contains($0.key) }.map(\.key)
+        guard let theme = model.optionValue("appearance.theme") as? String, let preset = presets[theme] else { return [] }
+        return (model.page("appearance")?.options ?? []).filter {
+            $0.managed && $0.resettable && $0.key != "appearance.theme" && preset[$0.key] != nil
+        }.map(\.key)
     }
 
     static func title(_ name: String) -> String {
@@ -80,13 +96,19 @@ enum Mini {
     static let settings = "app:/System/Applications/System Settings.app"
     static let items: [[String: Any]] = [
         ["title": "Safari", "subtitle": "Application", "icon": "app:/Applications/Safari.app", "hl": [0], "mark": "running"],
-        ["title": "System Settings", "subtitle": "Application", "icon": settings, "alias": "sp", "hl": [0]],
-        ["title": "Search Files", "subtitle": "Files", "icon": "symbol:magnifyingglass", "plugin_symbol": true, "alias": "fs", "hl": [0]],
+        ["title": "System Settings", "subtitle": "Application", "icon": settings, "hl": [0]],
+        ["title": "Search Files", "id": "files.search_files", "subtitle": "Files", "icon": "symbol:magnifyingglass", "plugin_symbol": true, "hl": [0]],
         ["title": "Screenshot", "subtitle": "Utility", "icon": "app:/System/Applications/Utilities/Screenshot.app", "hl": [0]],
-        ["title": "Toggle Dark Mode", "subtitle": "System", "icon": "symbol:circle.lefthalf.filled", "plugin_symbol": true, "alias": "dark", "hl": [14]],
+        ["title": "Sleep", "id": "system.sleep", "subtitle": "System", "icon": "symbol:moon", "plugin_symbol": true, "hl": [0]],
     ]
+    static let targets = items.reduce(into: [String: String]()) { map, item in
+        let id = item.str("id").ifEmpty(String(item.str("icon").dropFirst(4)))
+        map[item.str("title").lowercased()] = id
+        map[id.lowercased()] = id
+    }
+    static let icons = Set(items.map { $0.str("icon") })
     static let actions: [String: Any] = [
-        "actions": [["name": "Open", "key": "enter"], ["name": "Show in Finder", "key": "cmd+enter"]],
+        "actions": [["name": "Open", "key": "enter"]],
     ]
 
     struct Layout {
@@ -110,16 +132,21 @@ enum Mini {
         }
     }
 
+    static func scale(_ theme: Theme, _ parts: Parts, width: CGFloat, height: CGFloat) -> CGFloat {
+        let real = size(theme, parts)
+        return min(width / real.width, height / real.height)
+    }
+
     static func size(_ t: Theme, _ p: Parts) -> CGSize { Layout(theme: t, parts: p).size }
 }
 
 private struct MiniContent: NSViewRepresentable {
-    let theme: Theme
+    let look: Look
     let parts: Mini.Parts
 
     func makeNSView(context: Context) -> MiniContentView { MiniContentView(frame: .zero) }
     func updateNSView(_ view: MiniContentView, context: Context) {
-        view.apply(theme, parts: parts)
+        view.apply(look, parts: parts)
     }
 }
 
@@ -147,12 +174,14 @@ private final class MiniContentView: DrawnView {
         spec.title = Mini.items[Mini.selectedIndex].str("title")
         spec.subtitle = "Application · 26.0"
         spec.meta = [("Kind", "Application"), ("Size", "48.2 MB"), ("Opened", "Today, 09:41")]
-        strip.items = Mini.items
         for view in [header, divider, section, selection, strip, footer, detail] as [NSView] {
             addSubview(view)
         }
-        iconObserver = NotificationCenter.default.addObserver(forName: Icons.didLoad, object: nil, queue: .main) { [weak self] _ in
-            self?.refreshIcons()
+        iconObserver = NotificationCenter.default.addObserver(forName: Icons.didLoad, object: nil, queue: .main) { [weak self] event in
+            guard let self else { return }
+            if let specs = event.userInfo?["specs"] as? Set<String>, specs.isDisjoint(with: Mini.icons),
+               !specs.contains(self.layoutSpec?.theme.searchIcon ?? "") { return }
+            self.refreshIcons()
         }
     }
 
@@ -164,7 +193,17 @@ private final class MiniContentView: DrawnView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func apply(_ theme: Theme, parts: Mini.Parts) {
+    func apply(_ look: Look, parts: Mini.Parts) {
+        let theme = look.theme
+        let items = Mini.items.map { item in
+            var row = item
+            if let id = Mini.targets[item.str("title").lowercased()] {
+                row["alias"] = look.aliases[id]
+                row["shortcut"] = look.shortcuts[id]
+            }
+            return row
+        }
+        strip.items = items
         let geometry = Mini.Layout(theme: theme, parts: parts)
         layoutSpec = geometry
         let base = theme.appearance ?? NSApp.effectiveAppearance
@@ -181,12 +220,13 @@ private final class MiniContentView: DrawnView {
         footer.update(detail: Mini.actions, item: nil, view: [:])
         while cells.count < geometry.rows {
             let item = ItemCell()
-            item.item = Mini.items[cells.count]
             cells.append(item)
             addSubview(item)
         }
         for (i, cell) in cells.enumerated() {
             cell.previewTheme = theme
+            cell.item = items[i]
+            cell.hasNextResult = i + 1 < geometry.rows
             cell.previewSelected = i == geometry.selected
             cell.isHidden = i >= geometry.rows || theme.singleLine
         }
@@ -196,6 +236,7 @@ private final class MiniContentView: DrawnView {
 
     private func refreshIcons() {
         header.updateIcon()
+        strip.needsDisplay = true
         cells.forEach { $0.needsDisplay = true }
         if let geometry = layoutSpec, geometry.split {
             let selected = Mini.items[geometry.selected]
@@ -244,7 +285,7 @@ private final class MiniContentView: DrawnView {
         selection.updateLayer()
         detailFrame = NSRect(x: t.previewLeft ? body.minX : list.maxX, y: body.minY,
                              width: body.width - list.width, height: body.height)
-        let height = min(detail.height, body.height)
+        let height = detail.height(fitting: body.height)
         detail.frame = NSRect(x: detailFrame.minX, y: body.maxY - height, width: detailFrame.width, height: height)
         detail.isHidden = !geometry.split
         needsDisplay = true
@@ -252,7 +293,7 @@ private final class MiniContentView: DrawnView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let geometry = layoutSpec, geometry.split else { return }
-        PreviewHeader.drawDivider(in: detailFrame, previewLeft: geometry.theme.previewLeft, theme: geometry.theme)
+        PreviewHeader.drawDivider(in: detailFrame, previewLeft: geometry.theme.previewLeft, theme: geometry.theme, view: self)
     }
 }
 
@@ -291,7 +332,7 @@ final class Wallpaper: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1400,
                         kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
-            let cg = CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, opts) }
+            let cg = Icons.localFile(url) ? CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, opts) } : nil
             DispatchQueue.main.async {
                 guard self.generation == request else { return }
                 if let cg {
@@ -336,7 +377,7 @@ struct MiniLauncher: View {
         t.radius = r
         return ZStack {
             MaterialSurface(theme: t)
-            MiniContent(theme: look.theme, parts: parts)
+            MiniContent(look: look, parts: parts)
                 .allowsHitTesting(false)
         }
         .frame(width: real.width * scale, height: real.height * scale)
@@ -383,7 +424,7 @@ struct MaterialSwatch: View {
         VStack(spacing: 6) {
             ZStack {
                 Image(nsImage: wall.image).resizable().aspectRatio(contentMode: .fill).frame(width: 128, height: 80).clipped()
-                MiniLauncher(look: look, parts: Mini.swatch, scale: 112 / Mini.size(look.theme, Mini.swatch).width)
+                MiniLauncher(look: look, parts: Mini.swatch, scale: Mini.scale(look.theme, Mini.swatch, width: 112, height: 66))
             }
             .frame(width: 128, height: 80)
             .clipShape(.rect(cornerRadius: 8, style: .continuous))
@@ -420,7 +461,7 @@ struct MaterialPicker: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .disabled(materialLocked)
-            if material?.origin == "code" {
+            if material?.origin == "code" || material?.computed == true {
                 CodeSettingNotice(title: materialLocked ? "Material is set by Lua" : "Material is saved in init.lua", option: material)
             }
             LabeledContent("Background Opacity") {
@@ -436,7 +477,8 @@ struct MaterialPicker: View {
                 }
             }
             .id(model.rowID("appearance.opacity"))
-            if opacityOption?.origin == "code" {
+            .settingMenu(opacityOption, reset: { model.reset("appearance.opacity") })
+            if opacityOption?.origin == "code" || opacityOption?.computed == true {
                 CodeSettingNotice(title: opacityLocked ? "Opacity is set by Lua" : "Opacity is saved in init.lua", option: opacityOption)
             }
         }
@@ -456,7 +498,7 @@ struct ThemeCard: View {
         VStack(spacing: 6) {
             ZStack(alignment: .top) {
                 Image(nsImage: wall.image).resizable().aspectRatio(contentMode: .fill).frame(width: 148, height: 92).clipped()
-                MiniLauncher(look: look, parts: Mini.card, scale: 128 / Mini.size(look.theme, Mini.card).width).padding(.top, 12)
+                MiniLauncher(look: look, parts: Mini.card, scale: Mini.scale(look.theme, Mini.card, width: 128, height: 68)).padding(.top, 12)
             }
             .frame(width: 148, height: 92)
             .clipShape(.rect(cornerRadius: 9, style: .continuous))
@@ -478,6 +520,16 @@ struct ThemePicker: View {
     @State private var firstVisible: String?
     @State private var group = "all"
 
+    private var categories: some View {
+        Picker("Theme group", selection: $group) {
+            Text("All").tag("all")
+            Text("Adaptive").tag("auto")
+            Text("Light").tag("light")
+            Text("Dark").tag("dark")
+            Text("Top Edge").tag("edge")
+        }.labelsHidden()
+    }
+
     private func category(_ name: String) -> String {
         let preset = Looks.presets[name] ?? [:]
         if Theme.topModes.contains(preset.str("appearance.layout")) { return "edge" }
@@ -495,14 +547,10 @@ struct ThemePicker: View {
         let matches = names.filter { group == "all" || category($0) == group }
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Picker("Theme group", selection: $group) {
-                    Text("All").tag("all")
-                    Text("Adaptive").tag("auto")
-                    Text("Light").tag("light")
-                    Text("Dark").tag("dark")
-                    Text("Top Edge").tag("edge")
+                ViewThatFits(in: .horizontal) {
+                    categories.pickerStyle(.segmented).fixedSize()
+                    categories.pickerStyle(.menu).frame(maxWidth: 132)
                 }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer(minLength: 4)
                 Menu {
                     ForEach(names.sorted { Looks.title($0).localizedStandardCompare(Looks.title($1)) == .orderedAscending }, id: \.self) { name in
@@ -514,9 +562,13 @@ struct ThemePicker: View {
                         }
                     }
                 } label: { Text(Looks.title(current)).lineLimit(1) }
-                .frame(maxWidth: 156)
+                .frame(minWidth: 94, maxWidth: 156)
                 .disabled(locked)
                 .accessibilityLabel("Choose theme, \(Looks.title(current))")
+            }
+            if !names.contains(current) {
+                Label("Unknown theme “\(current)”. Choose an available theme.", systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
             }
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 12) {
@@ -540,12 +592,12 @@ struct ThemePicker: View {
                 firstVisible = name
             }
             .disabled(locked)
-            if opt?.origin == "code" {
+            if opt?.origin == "code" || opt?.computed == true {
                 CodeSettingNotice(title: locked ? "Theme is set by Lua" : "Theme is saved in init.lua", option: opt)
             }
             if !custom.isEmpty {
                 HStack {
-                    Text(custom.count == 1 ? "1 setting of yours overrides the theme." : "\(custom.count) settings of yours override the theme.")
+                    Text(custom.count == 1 ? "1 editable override for this theme." : "\(custom.count) editable overrides for this theme.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button("Use Theme Settings") {
@@ -610,7 +662,7 @@ private struct SearchIconPicker: View {
                 Text("Custom").tag("custom")
             }
             .disabled(opt?.locked == true)
-            if opt?.origin == "code" {
+            if opt?.origin == "code" || opt?.computed == true {
                 CodeSettingNotice(title: opt?.locked == true ? "Search box icon is set by Lua" : "Search box icon is saved in init.lua", option: opt)
             }
             if selection == "custom" {
@@ -620,7 +672,8 @@ private struct SearchIconPicker: View {
                 }
                 .disabled(locked)
                 .id(model.rowID(customKey))
-                if custom?.origin == "code" {
+                .settingMenu(custom, reset: { model.reset(customKey) })
+                if custom?.origin == "code" || custom?.computed == true {
                     CodeSettingNotice(title: locked ? "Custom icon is set by Lua" : "Custom icon is saved in init.lua", option: custom)
                 }
             }
@@ -628,15 +681,7 @@ private struct SearchIconPicker: View {
     }
 
     private func save(_ text: String) {
-        let spec = Theme.searchIconSpec(text)
-        let value = String(spec.dropFirst(spec.hasPrefix("image:") ? "image:".count : "symbol:".count))
-        let valid = spec.hasPrefix("image:") ? NSImage(contentsOfFile: (value as NSString).expandingTildeInPath) != nil
-            : NSImage(systemSymbolName: value, accessibilityDescription: nil) != nil
-        if valid {
-            _ = model.set(customKey, text.trimmingCharacters(in: .whitespacesAndNewlines))
-        } else {
-            model.reject(customKey, "Enter an SF Symbol name or choose a valid image.")
-        }
+        model.set(customKey, text)
     }
 
     private func chooseImage() {
@@ -650,6 +695,14 @@ private struct SearchIconPicker: View {
 }
 
 extension Looks {
+    static func validIcon(_ text: String) -> Bool {
+        let spec = Theme.searchIconSpec(text)
+        let value = String(spec.dropFirst(spec.hasPrefix("image:") ? "image:".count : "symbol:".count))
+        guard spec.hasPrefix("image:") else { return NSImage(systemSymbolName: value, accessibilityDescription: nil) != nil }
+        let url = URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
+        return Icons.localFile(url) && NSImage(contentsOf: url) != nil
+    }
+
     static let replaced: Set<String> = ["appearance.theme", "appearance.material", "appearance.opacity",
                                         "appearance.search_icon", "appearance.search_icon_custom"]
 

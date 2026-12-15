@@ -24,6 +24,11 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
         text.isVerticallyResizable = true
         text.textContainer?.widthTracksTextView = false
         text.allowsUndo = true
+        text.setAccessibilityLabel("Calculator pad")
+        text.setAccessibilityCustomActions([
+            NSAccessibilityCustomAction(name: "Copy current answer") { [weak self] in self?.copyAnswer() ?? false },
+            NSAccessibilityCustomAction(name: "Copy pad with answers") { [weak self] in self?.copyPad() ?? false },
+        ])
         text.delegate = self
         text.onKey = { [weak self] e in self?.key(e) ?? false }
         documentView = text
@@ -54,6 +59,7 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
         text.answers = n["answers"] as? [[String: Any]] ?? []
         text.apply(spans: Spans.parse(n["spans"] as? [Any] ?? []))
         text.headings()
+        describeLine()
         if n.bool("focus"), !focused { focus() }
     }
 
@@ -76,7 +82,19 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
         }
     }
 
+    private func describeLine() {
+        let a = text.answer(at: text.selectedRange().location)
+        let help = a?.str("err").isEmpty == false ? a?.str("err") : a?.str("text")
+        let shortcut = "Command-Return copies the answer. Shift-Command-C copies the pad with answers."
+        text.setAccessibilityHelp(help.map { $0 + ". " + shortcut } ?? shortcut)
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        if answersAreCurrent && !text.hasMarkedText() { describeLine() }
+    }
+
     func textDidChange(_ notification: Notification) {
+        guard !text.hasMarkedText() else { return }
         guard pending == nil else { return }
         let wait = sent + gap - CACurrentMediaTime()
         guard wait > 0 else { return send() }
@@ -97,25 +115,35 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
         pending?.cancel()
         pending = nil
         let t0 = CACurrentMediaTime()
-        stage?.emit(box.id, "change", ["value": text.string])
+        stage?.emit(self, "change", ["value": text.string])
         sent = CACurrentMediaTime()
         gap = min(0.4, max(0.08, (sent - t0) * 3))
     }
 
+    private func copyAnswer() -> Bool {
+        guard !text.hasMarkedText() else { return false }
+        flush()
+        guard let a = text.answer(at: text.selectedRange().location), !a.str("text").isEmpty else { return false }
+        copy(a.str("plain").isEmpty ? a.str("text") : a.str("plain"))
+        return true
+    }
+
+    private func copyPad() -> Bool {
+        guard !text.hasMarkedText() else { return false }
+        flush()
+        copy(text.document(), toast: "Copied pad with answers")
+        return true
+    }
+
     private func key(_ e: NSEvent) -> Bool {
-        let chord = Keys.chord(e)
-        if chord == "cmd+enter" {
-            flush()
-            guard let a = text.answer(at: text.selectedRange().location) else { return true }
-            copy(a.str("plain").isEmpty ? a.str("text") : a.str("plain"))
-            return true
+        guard !text.hasMarkedText() else { return false }
+        switch Keys.chord(e) {
+        case "cmd+enter":
+            if !copyAnswer() { NSSound.beep() }
+        case "shift+cmd+c": _ = copyPad()
+        default: return false
         }
-        if chord == "shift+cmd+c" {
-            flush()
-            copy(text.document(), toast: "Copied pad with answers")
-            return true
-        }
-        return false
+        return true
     }
 
     fileprivate func copy(_ s: String, toast: String? = nil) {
@@ -133,6 +161,7 @@ final class PadTextView: SpanTextView {
     } }
     private var hits: [(NSRect, Int)] = []
     private var flash = -1
+    private var tips: [(NSRect, String)] = []
 
     private var reserve: CGFloat { min(bounds.width * 0.47, max(195, bounds.width * 0.38)) }
 
@@ -154,6 +183,7 @@ final class PadTextView: SpanTextView {
 
     override func didChangeText() {
         lineStarts = nil
+        answers = []
         super.didChangeText()
     }
 
@@ -174,7 +204,7 @@ final class PadTextView: SpanTextView {
 
     func answer(at location: Int) -> [String: Any]? {
         let line = (starts().lastIndex { $0 <= location }) ?? 0
-        guard line < answers.count, !answers[line].str("text").isEmpty else { return nil }
+        guard line < answers.count else { return nil }
         return answers[line]
     }
 
@@ -210,6 +240,8 @@ final class PadTextView: SpanTextView {
         super.draw(dirtyRect)
         NSGraphicsContext.restoreGraphicsState()
         hits.removeAll(keepingCapacity: true)
+        removeAllToolTips()
+        tips.removeAll(keepingCapacity: true)
         guard let lm = layoutManager, let tc = textContainer, let font = bodyFont else { return }
         let starts = starts()
         let n = (string as NSString).length
@@ -250,9 +282,16 @@ final class PadTextView: SpanTextView {
             if r.intersects(dirtyRect) {
                 str.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             }
-            if err.isEmpty { hits.append((r.insetBy(dx: -UI.Space.xs, dy: -UI.Space.xxs), i)) }
+            let rect = r.insetBy(dx: -UI.Space.xs, dy: -UI.Space.xxs)
+            if err.isEmpty { hits.append((rect, i)) }
+            tips.append((rect, err.isEmpty ? a.str("text") + " · Click to copy" : err))
+            addToolTip(rect, owner: self, userData: nil)
         }
         window?.invalidateCursorRects(for: self)
+    }
+
+    @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String {
+        tips.first { $0.0.contains(point) }?.1 ?? ""
     }
 
     override func resetCursorRects() {

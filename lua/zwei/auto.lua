@@ -246,12 +246,14 @@ function M.tab(app)
   return { url = t.url, title = t.title, app = a and a.name or id }
 end
 
-local names
+local names, listing
 ---Shortcut names; the first call (and one after `refresh`) lists them in the background and returns what it has.
 function M.shortcuts(refresh)
-  if names == nil or refresh then
-    names = names or {}
+  if not listing and (names == nil or refresh) then
+    listing, names = true, names or {}
     zwei.proc.run({ "shortcuts", "list" }, { timeout = 10 }, function(r)
+      listing = false
+      if not r.ok then return end
       local out = {}
       for name in (r.stdout or ""):gmatch("[^\n]+") do out[#out + 1] = name end
       names = out

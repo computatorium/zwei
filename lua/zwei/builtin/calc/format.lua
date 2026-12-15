@@ -20,6 +20,7 @@ function M.plain(x, o)
   if not finite(x) then return tostring(x) end
   local sig, places = o.sig or 15, o.places or 10
   local a = math.abs(x)
+  if a <= 2 ^ 53 and math.tointeger(x) then return string.format("%d", x) end
   if a ~= 0 and (a >= 1e15 or a < 1e-6) and not o.fixed then
     local m, e = string.format("%." .. (sig - 1) .. "e", x):match("^(.-)e(.*)$")
     return trim(m) .. "e" .. math.tointeger(tonumber(e))
@@ -59,7 +60,7 @@ function M.fraction(x)
     h0, h1 = h1, a * h1 + h0
     k0, k1 = k1, a * k1 + k0
     if k1 > 1000 then return nil end
-    if math.abs(x - h1 / k1) <= 1e-12 * math.max(1, math.abs(x)) then return string.format("%d/%d", h1, k1) end
+    if h1 ~= 0 and math.abs(x - h1 / k1) <= 1e-12 * math.abs(x) then return string.format("%d/%d", h1, k1) end
     if y == a then return nil end
     y = 1 / (y - a)
   end
@@ -73,12 +74,21 @@ function M.radix(x, base)
   if base == 10 then return tostring(n) end
   local sign, m = n < 0 and "-" or "", n < 0 and -n or n
   if base == 16 then return sign .. "0x" .. string.format("%X", m) end
-  local digits, bits = "", base == 2 and 1 or 3
+  local digits, alphabet = "", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  if m < 0 then return nil end
   repeat
-    digits = (m & (base - 1)) .. digits
-    m = m >> bits
+    local i = m % base + 1
+    digits, m = alphabet:sub(i, i) .. digits, m // base
   until m == 0
-  return sign .. PREFIX[base] .. digits
+  return sign .. (PREFIX[base] or "") .. digits
+end
+
+function M.precise(n)
+  if math.tointeger(n) then return string.format("%d", n) end
+  for i = 15, 17 do
+    local s = string.format("%." .. i .. "g", n)
+    if tonumber(s) == n then return s end
+  end
 end
 
 function M.scientific(x, o)
@@ -86,24 +96,23 @@ function M.scientific(x, o)
   return trim(m) .. "e" .. math.tointeger(tonumber(e))
 end
 
-local function opts(q, o, exact)
+local function opts(q, o)
   if q.u and #q.u == 1 and q.u[1].d.cur then
     return setmetatable({ sig = 15, places = math.abs(q.n) >= 1 and 2 or 4, fixed = true }, { __index = o })
   end
-  if q.u and not exact then return setmetatable({ sig = 6 }, { __index = o }) end
   return o
 end
 
 ---Text for a quantity: { title = "5.90551 feet", plain = "5.90551", short = "5.90551 ft" }.
-function M.quantity(q, o, exact)
-  o = opts(q, o, exact)
+function M.quantity(q, o)
+  o = opts(q, o)
   if q.pct then
     local p = M.plain(q.n * 100, o)
     return { title = M.show(q.n * 100, o) .. "%", plain = p .. "%", short = p .. "%", value = q.n * 100 }
   end
   local plain = M.plain(q.n, o)
   local shown = M.show(q.n, o)
-  if not q.u then return { title = shown, plain = plain, short = plain, value = tonumber(plain) } end
+  if not q.u then return { title = shown, plain = plain, short = plain, value = q.n } end
   local cur = #q.u == 1 and q.u[1].d.cur
   if cur and o.fixed then
     local two = math.abs(q.n) >= 1 and string.format("%.2f", q.n) or plain
@@ -111,12 +120,12 @@ function M.quantity(q, o, exact)
   end
   local one = tonumber(plain) == 1 or tonumber(plain) == -1
   local name, sym = U.name(q.u, one), U.sym(q.u, one)
-  return { title = shown .. " " .. name, plain = plain, short = plain .. " " .. sym, value = tonumber(plain), unit = sym }
+  return { title = shown .. " " .. name, plain = plain, short = plain .. " " .. sym, value = q.n, unit = sym }
 end
 
 ---Mixed units, largest first: "5 feet 10.0787 inches".
 function M.mixed(v, defs, o)
-  o = setmetatable({ sig = 6, places = math.min(o.places or 10, 2) }, { __index = o })
+  o = setmetatable({ places = math.min(o.places or 10, 2) }, { __index = o })
   local sign, rest = v < 0 and "-" or "", math.abs(v)
   local parts = {}
   for i, d in ipairs(defs) do
@@ -126,8 +135,9 @@ function M.mixed(v, defs, o)
       parts[i], rest = w, rest - w * d.f
     else
       parts[i] = tonumber(M.plain(x, o))
-      if i > 1 and parts[i] * d.f >= defs[i - 1].f * (1 - 1e-9) then
-        parts[i], parts[i - 1] = 0, parts[i - 1] + 1
+      for j = i, 2, -1 do
+        if parts[j] * defs[j].f < defs[j - 1].f * (1 - 1e-9) then break end
+        parts[j], parts[j - 1] = 0, parts[j - 1] + 1
       end
     end
   end
@@ -171,7 +181,7 @@ end
 function M.result(r, o)
   local q = r.q
   if not finite(q.n) or (r.mixed and not finite(r.v)) then return nil end
-  local src = r.src and M.quantity(r.src, o).title
+  local src = r.src and M.quantity(r.src, o).title or r.input
   if r.radix == "sci" then
     local s = M.scientific(q.n, o)
     return finish({ title = pretty(s, o), plain = s, short = s, value = q.n, subtitle = src }, q, r)
@@ -196,7 +206,7 @@ function M.result(r, o)
     rec.subtitle = src
     return finish(rec, q, r)
   end
-  local rec = M.quantity(q, o, r.conv)
+  local rec = M.quantity(q, o)
   if r.conv then
     rec.subtitle = src
     return finish(rec, q, r)
@@ -209,6 +219,14 @@ function M.result(r, o)
       return finish(other, alt, r)
     end
     rec.subtitle = other.title
+  end
+  if r.notes then
+    local parts = {}
+    if r.split then parts[1] = "Each of " .. r.split end
+    for _, note in ipairs(r.notes) do
+      parts[#parts + 1] = note[1] .. " " .. M.quantity(note[2], o).short
+    end
+    rec.subtitle = table.concat(parts, " · ")
   end
   rec.subtitle = rec.subtitle or r.input
   return finish(rec, q, r)
@@ -242,15 +260,15 @@ function M.alternatives(rec, o)
     if f then add("Fraction", f, nil, "fraction") end
     return out
   end
-  local si = P.si(q)
-  if P.dim(q.u) == U.ANGLE or U.kind(P.dim(q.u)) and U.kind(P.dim(q.u)).name == "time" then
-    local d = U.kind(P.dim(q.u)).name == "time" and duration(si, o)
+  if rec.kind == "time" then
+    local d = duration(P.si(q), o)
     if d then add("Duration", d.title, d.plain, "duration") end
   end
   local k = #q.u == 1 and q.u[1].p == 1 and q.u[1].d.kind or U.kind(P.dim(q.u))
   local current = #q.u == 1 and q.u[1].p == 1 and q.u[1].d
   for _, d in ipairs(k and k.list or {}) do
-    if d ~= current and d.f then
+    if d ~= current and (not current or d ~= current.original) and d.f then
+      local d = U.scaled(d, rec.r)
       local ok, n = pcall(P.to, q, { { d = d, p = 1 } })
       if ok and finite(n) then
         local x = M.quantity(P.Q(n, { { d = d, p = 1 } }), o)

@@ -5,13 +5,41 @@ import UniformTypeIdentifiers
 import UserNotifications
 
 extension Host {
+    private static var quickLookSession: Process?
+    private static let stopQuickLook = NotificationCenter.default.addObserver(
+        forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+    ) { _ in
+        if let p = quickLookSession, p.isRunning { p.terminate() }
+        quickLookSession = nil
+    }
+
     static func quicklook(_ path: String) {
+        guard !path.isEmpty else { return }
+        _ = stopQuickLook
+        let args = ["-p", url(path).path]
+        if let current = quickLookSession, current.isRunning {
+            quickLookSession = nil
+            current.terminate()
+            if current.arguments == args { return }
+        }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-        p.arguments = ["-p", (path as NSString).expandingTildeInPath]
+        p.arguments = args
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        try? p.run()
+        p.terminationHandler = { session in
+            DispatchQueue.main.async {
+                guard quickLookSession === session else { return }
+                quickLookSession = nil
+                if session.terminationReason == .exit, session.terminationStatus != 0 {
+                    Toast.show("Quick Look couldn't open this file", kind: "error")
+                }
+            }
+        }
+        do {
+            try p.run()
+            quickLookSession = p
+        } catch { Toast.show(error.localizedDescription, kind: "error") }
     }
 
     static func emit(_ name: String, _ data: Any? = nil) {
@@ -66,16 +94,23 @@ extension Host {
             Launcher.shared.scheduleRefresh(view: false)
             return nil
         }
+        on("ui.search") { a in Launcher.shared.restoreSearch(a.str("text")); return nil }
         on("ui.refresh") { a in
             Launcher.shared.scheduleRefresh(view: a.bool("view"))
             return nil
         }
+        on("ui.reduceMotion") { _ in NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        on("ui.fonts") { _ in Fonts.families }
         on("ui.redraw") { a in
             Redraw.request(menu: a["menu"] as? String, tree: a.bool("tree"))
             return nil
         }
         later("ui.toast") { a in Toast.show(a.str("text"), icon: a.str("icon"), kind: a.str("kind"), secs: a.num("secs", 0)) }
         later("ui.largetype") { a in LargeType.show(a.str("text")) }
+        on("emoji.list") { a in off(a, .global(qos: .userInitiated)) { EmojiCatalog.text } }
+        on("text.definition") { a in
+            off(a, .global(qos: .userInitiated)) { Preview.definition(a.str("word")) }
+        }
         on("text.measure") { a in
             let font = UI.textStyle(a.str("style"), size: CGFloat(a.num("size", 0)), weight: a.str("weight"), design: a.str("design")).font
             let s = NSAttributedString(string: a.str("text"), attributes: [.font: font])
@@ -83,7 +118,7 @@ extension Host {
             let r = s.boundingRect(with: CGSize(width: w > 0 ? w : 10_000, height: 10_000), options: [.usesLineFragmentOrigin, .usesFontLeading])
             return ["w": ceil(r.width), "h": ceil(r.height)]
         }
-        later("settings.open") { a in Settings.shared.show(page: a["page"] as? String) }
+        later("settings.open") { a in Settings.shared.show(page: a["page"] as? String, focus: a["focus"] as? String) }
         later("flows.open") { a in FlowEditor.open(a["path"] as? String) }
         later("flows.source") { a in PluginSourceEditor.open(path: a.str("path"), root: a.str("root")) }
         on("flow.trace") { a in
@@ -96,14 +131,17 @@ extension Host {
         on("bar") { a in MenuBar.shared.op(a) }
         on("reset") { _ in
             SecretPrompt.reset()
+            resetPasteTarget()
             Hotkeys.reset()
             MenuBar.shared.reset()
             Observers.reset()
             Events.reset()
+            NLKit.reset()
             Watchers.reset()
             return nil
         }
         later("config.changed") { a in AppDelegate.shared?.configChanged(a.str("key")) }
+        later("commands.changed") { _ in Commands.invalidate() }
         on("core.call") { a in Core.call(a.str("method"), a.dict("args")) }
         on("app.bundle") { _ in Bundle.main.bundleIdentifier == nil ? nil : Bundle.main.bundlePath }
         later("app.terminate") { _ in NSApp.terminate(nil) }
@@ -170,12 +208,16 @@ extension Host {
     }
 
     static func appURL(_ target: String) -> URL? {
+        guard !target.isEmpty else { return nil }
         let t = (target as NSString).expandingTildeInPath
-        if t.hasPrefix("/") { return URL(fileURLWithPath: t) }
-        if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: target) { return u }
+        if t.hasPrefix("/") { return FileManager.default.fileExists(atPath: t) ? URL(fileURLWithPath: t) : nil }
+        guard !target.contains("/") else { return nil }
+        if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: target),
+           FileManager.default.fileExists(atPath: u.path) { return u }
+        let name = t.lowercased().hasSuffix(".app") ? t : t + ".app"
         for dir in ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
                     NSHomeDirectory() + "/Applications", "/System/Library/CoreServices"] {
-            let p = "\(dir)/\(target).app"
+            let p = "\(dir)/\(name)"
             if FileManager.default.fileExists(atPath: p) { return URL(fileURLWithPath: p) }
         }
         return nil
@@ -208,6 +250,7 @@ extension Host {
         on("app.running.one") { a in running(a).map { Int($0.processIdentifier) } }
         on("app.front") { _ in NSWorkspace.shared.frontmostApplication.map(describe) }
         on("app.path") { a in NSWorkspace.shared.urlForApplication(withBundleIdentifier: a.str("id"))?.path }
+        on("app.paths") { a in NSWorkspace.shared.urlsForApplications(withBundleIdentifier: a.str("id")).map(\.path) }
         on("app.open") { a in
             let target = a.str("target")
             let files = (a["files"] as? [String] ?? []).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
@@ -235,7 +278,15 @@ extension Host {
         }
         on("app.hide") { a in running(a)?.hide() ?? false }
         on("app.show") { a in running(a)?.unhide() ?? false }
-        on("app.focus") { a in running(a)?.activate(from: NSRunningApplication.current, options: [.activateAllWindows]) ?? false }
+        on("app.focus") { a in
+            guard let app = running(a) else {
+                if a["_reply"] != nil { DispatchQueue.main.async { reply(a, false) } }
+                return false
+            }
+            let async = a["_reply"] != nil
+            WindowFocus(app, window: 0, appOnly: true) { if async { reply(a, $0) } }.start()
+            return async ? nil : true
+        }
         on("app.menu") { a in
             guard let pid = running(a)?.processIdentifier else { reply(a, []); return [] }
             let sync = a["_reply"] == nil
@@ -251,6 +302,12 @@ extension Host {
             return off(a) { pid.flatMap { pid in path.map { AX.press(pid: pid, path: $0) } } ?? false }
         }
         on("open") { a in
+            let async = a["_reply"] != nil
+            func result(_ value: Bool) -> Bool? {
+                if !async { return value }
+                DispatchQueue.main.async { reply(a, value) }
+                return nil
+            }
             let target = (a.str("target") as NSString).expandingTildeInPath
             let url: URL
             if target.hasPrefix("/") {
@@ -260,36 +317,60 @@ extension Host {
             } else if let app = appURL(target) {
                 url = app
             } else {
-                return false
+                return result(false)
             }
+            if !async && url.isFileURL && !FileManager.default.fileExists(atPath: url.path) { return result(false) }
             if a.bool("reveal") {
+                guard url.isFileURL else { return result(false) }
                 NSWorkspace.shared.activateFileViewerSelecting([url])
-                return true
+                return result(true)
             }
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = !a.bool("background")
-            if let with = a["with"] as? String, !with.isEmpty, let app = appURL(with) {
-                NSWorkspace.shared.open([url], withApplicationAt: app, configuration: cfg)
-            } else {
-                NSWorkspace.shared.open(url, configuration: cfg)
+            let done: (NSRunningApplication?, Error?) -> Void = { _, error in
+                if async { _ = result(error == nil) }
+                else if error != nil {
+                    DispatchQueue.main.async { Toast.show("Couldn’t open the destination. Check the link or app.", kind: "error") }
+                }
             }
-            return true
+            if let with = a["with"] as? String, !with.isEmpty {
+                guard let app = appURL(with) else { return result(false) }
+                NSWorkspace.shared.open([url], withApplicationAt: app, configuration: cfg, completionHandler: done)
+            } else {
+                NSWorkspace.shared.open(url, configuration: cfg, completionHandler: done)
+            }
+            return async ? nil : true
         }
         on("selection") { a in
-            let front = NSWorkspace.shared.frontmostApplication
-            if front?.bundleIdentifier == "com.apple.finder" {
-                let script = "tell application \"Finder\" to set s to selection as alias list\nset out to \"\"\nrepeat with f in s\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out"
+            guard let front = NSWorkspace.shared.frontmostApplication else { reply(a, nil); return nil }
+            func finish(_ value: Any?) {
+                DispatchQueue.main.async {
+                    reply(a, !front.isTerminated && NSWorkspace.shared.frontmostApplication == front ? value : nil)
+                }
+            }
+            if front.bundleIdentifier == "com.apple.finder" {
+                let script = """
+                    function run() {
+                      var finder = Application("Finder");
+                      return JSON.stringify(finder.running() ? finder.selection().map(function (item) { return item.url() }) : []);
+                    }
+                    """
                 let lane = OSA.lane(script)
                 lane.q.async {
-                    let out = (try? OSA.run(script, js: false, args: [], lane: lane)) ?? ""
-                    let files = out.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
-                    DispatchQueue.main.async { reply(a, files.isEmpty ? nil : ["files": files]) }
+                    guard let out = try? OSA.run(script, js: true, args: [], lane: lane),
+                          let urls = JSON.parse(out) as? [String] else {
+                        return finish(["error": "Allow Zwei to control Finder in System Settings › Privacy & Security › Automation."])
+                    }
+                    let files = urls.compactMap { URL(string: $0) }.filter(\.isFileURL).map(\.path)
+                    finish(files.isEmpty ? nil : ["files": files])
                 }
                 return nil
             }
             AX.q.async {
-                let text = AX.selectedText()
-                DispatchQueue.main.async { reply(a, text.map { ["text": $0] }) }
+                guard AXIsProcessTrusted() else {
+                    return finish(["error": "Allow Zwei in System Settings › Privacy & Security › Accessibility."])
+                }
+                finish(AX.selectedText(front.processIdentifier).map { ["text": $0] })
             }
             return nil
         }
@@ -302,7 +383,15 @@ extension Host {
             AX.windows(pid: (a["pid"] as? NSNumber).map { pid_t($0.intValue) }, layout: a.bool("layout"))
         } }
         on("win.front") { a in off(a) { AX.frontWindow() } }
-        on("win.focus") { a in off(a) { AX.focus(a) } }
+        on("win.focus") { a in
+            guard a["_reply"] != nil else { return AX.focus(a) }
+            guard let (app, wid) = AX.target(a) else {
+                DispatchQueue.main.async { reply(a, false) }
+                return nil
+            }
+            WindowFocus(app, window: wid) { reply(a, $0) }.start()
+            return nil
+        }
         on("win.close") { a in off(a) { AX.withWindow(a) { w, _ in
             guard let b = AX.element(AX.attr(w, kAXCloseButtonAttribute)) else { return false }
             return AXUIElementPerformAction(b, kAXPressAction as CFString) == .success
@@ -316,7 +405,22 @@ extension Host {
         on("win.move") { a in
             let screens = AX.screens()
             let animate = a["_reply"] != nil && a.bool("animate") && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            return off(a) { AX.withWindow(a) { w, _ in AX.move(w, a, screens, animate: animate) } }
+            return off(a) {
+                let track = a.bool("_track")
+                var before: [CGFloat]?
+                let ok = AX.withWindow(a) { w, _ in
+                    guard let cur = AX.frame(w) else { return false }
+                    let moved = AX.move(w, a, screens, from: cur, animate: animate)
+                    if track, let after = AX.frame(w), after != cur {
+                        before = [cur.minX, cur.minY, cur.width, cur.height]
+                    }
+                    return moved
+                }
+                guard track else { return ok }
+                var result: [String: Any] = ["ok": ok]
+                result["before"] = before
+                return result
+            }
         }
         on("screen.list") { _ in
             let main = NSScreen.screens.first?.frame.height ?? 0
@@ -338,13 +442,18 @@ extension Host {
 
     // MARK: input
 
-    static func post(_ code: Int, _ flags: CGEventFlags) {
+    @discardableResult
+    static func post(_ code: Int, _ flags: CGEventFlags, pid: pid_t? = nil) -> Bool {
         let src = CGEventSource(stateID: .combinedSessionState)
-        for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(code), keyDown: down)
-            e?.flags = flags
-            e?.post(tap: .cghidEventTap)
+        guard let key = CGKeyCode(exactly: code),
+              let down = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: false) else { return false }
+        for event in [down, up] {
+            event.flags = flags
+            if let pid { event.postToPid(pid) }
+            else { event.post(tap: .cghidEventTap) }
         }
+        return true
     }
 
     static func flags(_ mods: [String]) -> CGEventFlags {
@@ -361,23 +470,32 @@ extension Host {
         return f
     }
 
-    static func tap(_ chord: String) -> Bool {
+    static func tap(_ chord: String, pid: pid_t? = nil) -> Bool {
         let (mods, key) = Keys.split(chord)
         guard let code = Keys.code(key) else { return false }
-        post(code, flags(mods))
-        return true
+        return post(code, flags(mods), pid: pid)
     }
 
     private static func installInput() {
-        ClipboardExpiry.install()
+        installClipboard()
+        on("key.check") { a in Hotkeys.conflict(a.str("chord"), except: a.str("id")) }
         on("key.bind") { a in Hotkeys.bind(a.str("id"), a.str("chord")) }
         on("key.unbind") { a in Hotkeys.unbind(a.str("id")); return nil }
-        on("key.tap") { a in tap(a.str("chord")) }
+        on("key.tap") { a in
+            guard a["pid"] != nil else { return tap(a.str("chord")) }
+            guard let app = running(a),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return false }
+            return tap(a.str("chord"), pid: app.processIdentifier)
+        }
         on("key.type") { a in
             let text = Array(a.str("text").utf16)
             let src = CGEventSource(stateID: .combinedSessionState)
-            for chunk in stride(from: 0, to: text.count, by: 20) {
-                let part = Array(text[chunk..<min(chunk + 20, text.count)])
+            var chunk = 0
+            while chunk < text.count {
+                var end = min(chunk + 20, text.count)
+                if end < text.count && UTF16.isLeadSurrogate(text[end - 1]) { end -= 1 }
+                let part = Array(text[chunk..<end])
+                chunk = end
                 for down in [true, false] {
                     let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
                     e?.keyboardSetUnicodeString(stringLength: part.count, unicodeString: part)
@@ -399,14 +517,33 @@ extension Host {
             return true
         }
         on("mouse.click") { a in
-            let p = a["x"] == nil ? (CGEvent(source: nil)?.location ?? .zero) : CGPoint(x: a.num("x"), y: a.num("y"))
-            let right = a.int("button", 1) == 2
-            for n in 1...max(1, a.int("clicks", 1)) {
-                for down in [true, false] {
-                    let type: CGEventType = right ? (down ? .rightMouseDown : .rightMouseUp) : (down ? .leftMouseDown : .leftMouseUp)
-                    let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: right ? .right : .left)
-                    e?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
-                    e?.post(tap: .cghidEventTap)
+            func number(_ key: String, _ fallback: Double = .nan) -> Double {
+                guard let value = a[key] else { return fallback }
+                guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return .nan }
+                return n.doubleValue
+            }
+            guard let count = Int(exactly: number("clicks", 1)), (1...32).contains(count) else { return false }
+            let button: CGMouseButton, down: CGEventType, up: CGEventType
+            switch number("button", 1) {
+            case 1: (button, down, up) = (.left, .leftMouseDown, .leftMouseUp)
+            case 2: (button, down, up) = (.right, .rightMouseDown, .rightMouseUp)
+            case 3: (button, down, up) = (.center, .otherMouseDown, .otherMouseUp)
+            default: return false
+            }
+            let p: CGPoint
+            if a["x"] == nil && a["y"] == nil {
+                guard let point = CGEvent(source: nil)?.location else { return false }
+                p = point
+            } else {
+                p = CGPoint(x: number("x"), y: number("y"))
+                guard p.x.isFinite, p.y.isFinite else { return false }
+            }
+            for n in 1...count {
+                guard let press = CGEvent(mouseEventSource: nil, mouseType: down, mouseCursorPosition: p, mouseButton: button),
+                      let release = CGEvent(mouseEventSource: nil, mouseType: up, mouseCursorPosition: p, mouseButton: button) else { return false }
+                for event in [press, release] {
+                    event.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+                    event.post(tap: .cghidEventTap)
                 }
             }
             return true
@@ -416,79 +553,15 @@ extension Host {
                 .post(tap: .cghidEventTap)
             return true
         }
-        on("clip.get") { a in
-            let pb = NSPasteboard.general
-            switch a.str("kind") {
-            case "files":
-                return (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.map(\.path)
-            case "url": return pb.string(forType: .URL) ?? pb.string(forType: .string).flatMap { URL(string: $0)?.scheme != nil ? $0 : nil }
-            case "html": return pb.string(forType: .html)
-            case "image":
-                guard let img = NSImage(pasteboard: pb), let tiff = img.tiffRepresentation,
-                      let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return nil }
-                let path = NSTemporaryDirectory() + "zwei-clip-\(pb.changeCount).png"
-                return (try? png.write(to: URL(fileURLWithPath: path), options: .atomic)).map { path }
-            default: return pb.string(forType: .string)
-            }
-        }
-        on("clip.set") { a in setClip(a) }
-        on("clip.types") { _ in NSPasteboard.general.types?.map(\.rawValue) ?? [] }
-        on("clip.count") { _ in NSPasteboard.general.changeCount }
-        on("clip.paste") { a in
-            if a["text"] != nil || a["files"] != nil || a["image"] != nil {
-                guard setClip(a) else { return false }
-            }
-            let change = NSPasteboard.general.changeCount
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                guard NSPasteboard.general.changeCount == change else { return }
-                post(Keys.code("v") ?? 9, .maskCommand)
-            }
-            return true
-        }
         on("notify") { a in
             Notifier.post(id: a.str("id"), title: a.str("title"), subtitle: a.str("subtitle"), body: a.str("body"), sound: a.str("sound"),
                           actions: a["actions"] as? [String] ?? [])
             return a.str("id")
         }
         on("notify.clear") { a in
-            guard let c = Notifier.center else { return nil }
-            if let id = a["id"] as? String { c.removeDeliveredNotifications(withIdentifiers: [id]) } else { c.removeAllDeliveredNotifications() }
+            Notifier.clear(a["id"] as? String)
             return nil
         }
-    }
-
-    static func setClip(_ a: [String: Any]) -> Bool {
-        func item(_ value: String, _ type: NSPasteboard.PasteboardType) -> NSPasteboardItem {
-            let item = NSPasteboardItem()
-            item.setString(value, forType: type)
-            return item
-        }
-        let items: [NSPasteboardItem]
-        if let files = a["files"] as? [String] {
-            guard !files.isEmpty else { return false }
-            items = files.map { item(url($0).absoluteString, .fileURL) }
-        } else if let path = a["image"] as? String {
-            guard let data = NSImage(contentsOf: url(path))?.tiffRepresentation else { return false }
-            let image = NSPasteboardItem()
-            guard image.setData(data, forType: .tiff) else { return false }
-            items = [image]
-        } else {
-            items = [item(a.str("text"), .string)]
-        }
-        let concealed = a.bool("concealed")
-        let seconds = a.num("clear")
-        let onQuit = concealed && (a["clear"] == nil || seconds != 0)
-        let token = ClipboardExpiry.tag(items[0], seconds: seconds, onQuit: onQuit)
-        for item in items {
-            if a.bool("transient") { item.setString("", forType: .init("org.nspasteboard.TransientType")) }
-            if concealed { item.setString("", forType: .init("org.nspasteboard.ConcealedType")) }
-        }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        let ok = pb.writeObjects(items)
-        Observers.lastChange = pb.changeCount
-        ClipboardExpiry.track(pb.changeCount, token: ok ? token : nil, seconds: seconds, onQuit: onQuit)
-        return ok
     }
 
     // MARK: system
@@ -502,7 +575,7 @@ extension Host {
             switch a.str("name").split(separator: ":").first.map(String.init) ?? "" {
             case "accessibility": return AXIsProcessTrusted() ? "granted" : "denied"
             case "screen": return CGPreflightScreenCaptureAccess() ? "granted" : "denied"
-            case "notifications": return Notifier.authorized ? "granted" : "unknown"
+            case "notifications": return Notifier.permission
             case "disk":
                 return FileManager.default.isReadableFile(atPath: NSHomeDirectory() + "/Library/Safari/Bookmarks.plist") ? "granted" : "denied"
             case let n: return libPerm(n)
@@ -561,6 +634,10 @@ extension Host {
             return true
         }
         on("audio.devices") { a in AudioDevices.list(output: a.str("kind") != "input") }
+        on("audio.mic") { a in
+            guard let mute = a["mute"] as? Bool else { return false }
+            return AudioDevices.muteInput(mute)
+        }
         on("audio.device") { a in
             if let id = a["id"] as? NSNumber { return AudioDevices.setDefault(AudioDeviceID(id.uint32Value), output: a.str("kind") != "input") }
             return AudioDevices.list(output: a.str("kind") != "input").first { $0.bool("current") }
@@ -579,55 +656,15 @@ extension Host {
                 return false
             }
         }
-        on("fs.kind") { a in UTType(filenameExtension: (a.str("path") as NSString).pathExtension)?.identifier ?? "public.data" }
+        on("fs.kind") { a in
+            let type = UTType(filenameExtension: (a.str("path") as NSString).pathExtension) ?? .data
+            guard let kinds = a["matches"] as? [String] else { return type.identifier }
+            return kinds.map { kind in
+                type.identifier.hasPrefix(kind) || UTType(kind).map { type.conforms(to: $0) } == true
+            }
+        }
         on("fs.watch") { a in Watchers.add(a) }
         on("fs.unwatch") { a in Watchers.remove(a.int("id")); return nil }
-    }
-}
-
-private enum ClipboardExpiry {
-    private static let type = NSPasteboard.PasteboardType("local.zwei.clip-expiry")
-    private static var timer: Timer?
-    private static var owner: (change: Int, token: String, onQuit: Bool)?
-    private static var termination: NSObjectProtocol?
-
-    static func install() {
-        guard termination == nil else { return }
-        termination = NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
-        ) { _ in
-            if owner?.onQuit == true { expire() }
-        }
-    }
-
-    static func tag(_ item: NSPasteboardItem, seconds: Double, onQuit: Bool) -> String? {
-        guard isTimed(seconds) || onQuit else { return nil }
-        let token = UUID().uuidString
-        return item.setString(token, forType: type) ? token : nil
-    }
-
-    static func track(_ change: Int, token: String?, seconds: Double, onQuit: Bool) {
-        timer?.invalidate()
-        timer = nil
-        owner = token.map { (change, $0, onQuit) }
-        guard token != nil, isTimed(seconds) else { return }
-        let t = Timer(timeInterval: seconds, repeats: false) { _ in expire() }
-        timer = t
-        RunLoop.main.add(t, forMode: .common)
-    }
-
-    private static func isTimed(_ seconds: Double) -> Bool { seconds.isFinite && seconds > 0 }
-
-    private static func expire() {
-        let pb = NSPasteboard.general
-        if let owner, owner.change == pb.changeCount, pb.pasteboardItems?.first?.string(forType: type) == owner.token,
-           owner.change == pb.changeCount {
-            pb.clearContents()
-            Observers.lastChange = pb.changeCount
-        }
-        timer?.invalidate()
-        timer = nil
-        owner = nil
     }
 }
 
@@ -729,7 +766,7 @@ enum AX {
         return describe(w, app)
     }
 
-    private static func target(_ a: [String: Any]) -> (NSRunningApplication, CGWindowID)? {
+    static func target(_ a: [String: Any]) -> (NSRunningApplication, CGWindowID)? {
         guard let pid = a["pid"] as? NSNumber, let id = a["id"] as? NSNumber,
               let wid = CGWindowID(exactly: id.int64Value), wid != kCGNullWindowID,
               let running = Host.running(["pid": pid, "id": a.str("app_id"),
@@ -744,33 +781,50 @@ enum AX {
         return body(w, pid)
     }
 
+    static func window(_ running: NSRunningApplication, id wid: CGWindowID, cached: AXUIElement? = nil) -> AXUIElement? {
+        guard wid != 0, !running.isTerminated else { return nil }
+        let pid = running.processIdentifier
+        var owner: pid_t = 0
+        if let cached, AXUIElementGetPid(cached, &owner) == .success, owner == pid, id(cached) == wid { return cached }
+        return windows(of: pid, timeout: 0.15).first { id($0) == wid }
+    }
+
+    static func ownsWindow(_ pid: pid_t, id wid: CGWindowID) -> Bool {
+        let info = CGWindowListCopyWindowInfo([.optionIncludingWindow, .excludeDesktopElements], wid) as? [[String: Any]]
+        return info?.contains {
+            ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == wid
+                && ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid
+                && ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
+        } == true
+    }
+
     static func raise(_ window: AXUIElement, in app: AXUIElement) -> Bool {
-        _ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-        guard AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else { return false }
-        return AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
+        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, window)
+        return AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success
+    }
+
+    @discardableResult
+    static func bringForward(_ running: NSRunningApplication, id wid: CGWindowID, element: AXUIElement?, force: Bool) -> Bool {
+        guard !running.isTerminated else { return false }
+        let pid = running.processIdentifier
+        if let element { AXUIElementSetMessagingTimeout(element, 0.15) }
+        if let element, attr(element, kAXMinimizedAttribute) as? Bool == true,
+           AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) != .success { return false }
+        let front = (force || element == nil) && ownsWindow(pid, id: wid) && SLS.front(pid, wid, all: false)
+        guard let element else { return front }
+        if raise(element, in: app(pid, timeout: 0.15)) || front { return true }
+        return !force && ownsWindow(pid, id: wid) && SLS.front(pid, wid, all: false)
     }
 
     static func focus(_ a: [String: Any]) -> Bool {
         guard let (running, wid) = target(a) else { return false }
-        let pid = running.processIdentifier
-        let window = windows(of: pid).first { id($0) == wid }
-        if let window {
-            guard !running.isTerminated else { return false }
-            if attr(window, kAXMinimizedAttribute) as? Bool == true,
-               AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) != .success {
-                return false
-            }
-            if running.isHidden { _ = running.unhide() }
-            if raise(window, in: app(pid)) { return true }
-        }
-        let info = CGWindowListCopyWindowInfo([.optionIncludingWindow, .excludeDesktopElements], wid) as? [[String: Any]]
-        guard !running.isTerminated, info?.contains(where: {
-            ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == wid
-                && ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid
-                && ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
-        }) == true else { return false }
-        if running.isHidden { _ = running.unhide() }
-        return SLS.front(pid, wid, all: false)
+        let selected = window(running, id: wid)
+        guard selected != nil || ownsWindow(running.processIdentifier, id: wid) else { return false }
+        if running.isHidden { running.unhide() }
+        running.activate(options: [])
+        return bringForward(running, id: wid, element: selected, force: false)
     }
 
     private static func set(_ w: AXUIElement, _ r: CGRect, from previous: CGRect) -> Bool {
@@ -793,11 +847,12 @@ enum AX {
         }
     }
 
-    static func move(_ w: AXUIElement, _ a: [String: Any], _ screens: [CGRect], animate: Bool) -> Bool {
-        guard let cur = frame(w), !screens.isEmpty else { return false }
+    static func move(_ w: AXUIElement, _ a: [String: Any], _ screens: [CGRect], from cur: CGRect, animate: Bool) -> Bool {
+        guard !screens.isEmpty else { return false }
         let center = CGPoint(x: cur.midX, y: cur.midY)
         let here = screens.firstIndex { $0.contains(center) } ?? 0
         let gap = CGFloat(a.num("gap", 0))
+        guard gap.isFinite else { return false }
         let preset = a.str("preset")
         let target: CGRect
         switch preset {
@@ -809,13 +864,21 @@ enum AX {
             let y = to.minY + (cur.minY - from.minY) / from.height * to.height
             target = CGRect(x: max(to.minX, min(x, to.maxX - size.width)), y: max(to.minY, min(y, to.maxY - size.height)),
                             width: size.width, height: size.height)
+        case "max-width":
+            let v = screens[here]
+            guard gap < v.width else { return false }
+            target = CGRect(x: v.minX + gap / 2, y: cur.minY, width: v.width - gap, height: cur.height)
+        case "max-height":
+            let v = screens[here]
+            guard gap < v.height else { return false }
+            target = CGRect(x: cur.minX, y: v.minY + gap / 2, width: cur.width, height: v.height - gap)
         case "center":
             let v = screens[here]
             target = CGRect(x: v.midX - cur.width / 2, y: v.midY - cur.height / 2, width: cur.width, height: cur.height)
         default:
             guard let f = a["frame"] as? [NSNumber], f.count == 4 else { return false }
             let n = f.map { CGFloat($0.doubleValue) }
-            guard n.allSatisfy(\.isFinite), n[2] > 0, n[3] > 0, gap.isFinite else { return false }
+            guard n.allSatisfy(\.isFinite), n[2] > 0, n[3] > 0 else { return false }
             let v = screens[here]
             let r = a.bool("unit")
                 ? CGRect(x: v.minX + v.width * n[0], y: v.minY + v.height * n[1], width: v.width * n[2], height: v.height * n[3]).insetBy(dx: gap / 2, dy: gap / 2)
@@ -840,10 +903,19 @@ enum AX {
         return set(w, target, from: previous)
     }
 
-    static func selectedText() -> String? {
+    static func focused(_ pid: pid_t) -> AXUIElement? {
         let sys = AXUIElementCreateSystemWide()
-        guard let focused = element(attr(sys, kAXFocusedUIElementAttribute)) else { return nil }
-        let s = attr(focused, kAXSelectedTextAttribute) as? String
+        var owner: pid_t = 0
+        guard let field = element(attr(sys, kAXFocusedUIElementAttribute)),
+              AXUIElementGetPid(field, &owner) == .success, owner == pid else { return nil }
+        return field
+    }
+
+    static func selectedText(_ pid: pid_t) -> String? {
+        guard let field = focused(pid),
+              attr(field, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole as String,
+              attr(field, "AXProtectedContent") as? Bool != true else { return nil }
+        let s = attr(field, kAXSelectedTextAttribute) as? String
         return (s?.isEmpty ?? true) ? nil : s
     }
 
@@ -945,56 +1017,109 @@ enum MenuCache {
 }
 
 enum Notifier {
-    nonisolated(unsafe) static var authorized = false
+    private final class Delivery {
+        let id: String
+        let content: UNMutableNotificationContent
+        let actions: [String]
+        var cancelled = false
+
+        init(id: String, content: UNMutableNotificationContent, actions: [String]) {
+            self.id = id
+            self.content = content
+            self.actions = actions
+        }
+
+        func fallback() {
+            guard !cancelled else { return }
+            let message = [content.title, content.subtitle, content.body].filter { !$0.isEmpty }.joined(separator: " · ")
+            Toast.show(message, icon: "symbol:bell", secs: 3)
+        }
+    }
+
     private static let delegate = NotificationDelegate()
+    private static var waiting: [Delivery] = []
+    private static var current: Delivery?
+    private(set) static var permission = "unknown"
 
     /// Routes clicks on notifications from earlier runs and reads the current permission, at launch.
     static func start() {
         guard let c = center else { return }
         c.delegate = delegate
-        c.getNotificationSettings { s in
-            let ok = [.authorized, .provisional].contains(s.authorizationStatus)
-            DispatchQueue.main.async { authorized = ok }
-        }
+        Task { @MainActor in _ = await allowed(c, ask: false) }
     }
 
     /// The notification center; nil in an unbundled dev run, where asking for it throws.
-    static var center: UNUserNotificationCenter? { Bundle.main.bundleIdentifier == nil ? nil : .current() }
+    private static var center: UNUserNotificationCenter? { Bundle.main.bundleIdentifier == nil ? nil : .current() }
+
+    @MainActor private static func allowed(_ c: UNUserNotificationCenter, ask: Bool) async -> Bool {
+        var status = await c.notificationSettings().authorizationStatus
+        if ask && status == .notDetermined {
+            do { _ = try await c.requestAuthorization(options: [.alert, .sound]) }
+            catch { return false }
+            status = await c.notificationSettings().authorizationStatus
+        }
+        let ok = status == .authorized || status == .provisional
+        permission = ok ? "granted" : status == .denied ? "denied" : "unknown"
+        return ok
+    }
 
     static func request() {
         guard let c = center else { return }
-        c.delegate = delegate
-        c.requestAuthorization(options: [.alert, .sound]) { ok, _ in authorized = ok }
+        Task { @MainActor in _ = await allowed(c, ask: true) }
     }
 
-    private static var registered: Set<String> = []
+    static func clear(_ id: String?) {
+        if let id {
+            waiting.removeAll { $0.id == id }
+            if current?.id == id { current?.cancelled = true }
+            center?.removePendingNotificationRequests(withIdentifiers: [id])
+            center?.removeDeliveredNotifications(withIdentifiers: [id])
+        } else {
+            waiting.removeAll()
+            current?.cancelled = true
+            center?.removeAllPendingNotificationRequests()
+            center?.removeAllDeliveredNotifications()
+        }
+    }
 
-    /// Adds a category, keeping every other one registered.
-    static func register(_ cat: UNNotificationCategory) {
-        guard let c = center, registered.insert(cat.identifier).inserted else { return }
-        c.getNotificationCategories { have in
-            c.setNotificationCategories(have.filter { $0.identifier != cat.identifier }.union([cat]))
+    private static func deliver() {
+        guard current == nil, !waiting.isEmpty else { return }
+        let item = waiting.removeFirst()
+        current = item
+        Task { @MainActor in
+            defer { current = nil; deliver() }
+            guard !item.cancelled, let c = center, await allowed(c, ask: true) else { return item.fallback() }
+            if !item.actions.isEmpty && !item.cancelled {
+                let cat = "zwei.actions." + item.actions.joined(separator: "\u{1f}")
+                let categories = await c.notificationCategories()
+                if !categories.contains(where: { $0.identifier == cat }) {
+                    let actions = item.actions.map { UNNotificationAction(identifier: $0, title: $0) }
+                    let new = UNNotificationCategory(identifier: cat, actions: actions, intentIdentifiers: [], options: [.customDismissAction])
+                    c.setNotificationCategories(categories.union([new]))
+                }
+                item.content.categoryIdentifier = cat
+            }
+            guard !item.cancelled else { return }
+            do {
+                try await c.add(UNNotificationRequest(identifier: item.id, content: item.content, trigger: nil))
+                if item.cancelled {
+                    c.removePendingNotificationRequests(withIdentifiers: [item.id])
+                    c.removeDeliveredNotifications(withIdentifiers: [item.id])
+                }
+            } catch { item.fallback() }
         }
     }
 
     static func post(id: String, title: String, subtitle: String, body: String, sound: String, actions: [String] = []) {
-        guard center != nil else {
-            Toast.show([title, body].filter { !$0.isEmpty }.joined(separator: " · "), icon: "symbol:bell", kind: "", secs: 3)
-            return
-        }
-        if !authorized { request() }
         let content = UNMutableNotificationContent()
         content.title = title
         content.subtitle = subtitle
         content.body = body
         if !sound.isEmpty { content.sound = .default }
-        if !actions.isEmpty {
-            let cat = "zwei.actions." + actions.joined(separator: "\u{1f}")
-            register(UNNotificationCategory(identifier: cat, actions: actions.map { UNNotificationAction(identifier: $0, title: $0) },
-                                            intentIdentifiers: []))
-            content.categoryIdentifier = cat
-        }
-        center?.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        if current?.id == id { current?.cancelled = true }
+        waiting.removeAll { $0.id == id }
+        waiting.append(Delivery(id: id, content: content, actions: actions))
+        deliver()
     }
 }
 
@@ -1010,7 +1135,8 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         let action = [UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier].contains(response.actionIdentifier)
             ? "" : response.actionIdentifier
         let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
-        DispatchQueue.main.async { Core.call("notify.click", ["id": id, "action": action, "text": text]) }
+        let dismissed = response.actionIdentifier == UNNotificationDismissActionIdentifier
+        DispatchQueue.main.async { Core.call("notify.click", ["id": id, "action": action, "text": text, "dismissed": dismissed]) }
         completionHandler()
     }
 }
@@ -1022,6 +1148,27 @@ enum AudioDevices {
         return AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr
     }
 
+    private static func current(output: Bool) -> AudioDeviceID {
+        var device: AudioDeviceID = 0
+        _ = prop(AudioObjectID(kAudioObjectSystemObject), output ? kAudioHardwarePropertyDefaultOutputDevice : kAudioHardwarePropertyDefaultInputDevice,
+                 kAudioObjectPropertyScopeGlobal, &device)
+        return device
+    }
+
+    static func muteInput(_ muted: Bool) -> Bool {
+        let device = current(output: false)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: kAudioDevicePropertyScopeInput,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        guard device != 0, prop(device, addr.mSelector, addr.mScope, &value) else { return false }
+        if (value != 0) != muted {
+            value = muted ? 1 : 0
+            guard AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout.size(ofValue: value)), &value) == noErr,
+                  prop(device, addr.mSelector, addr.mScope, &value) else { return false }
+        }
+        return (value != 0) == muted && current(output: false) == device
+    }
+
     static func list(output: Bool) -> [[String: Any]] {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
@@ -1029,9 +1176,7 @@ enum AudioDevices {
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return [] }
         var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
         AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids)
-        var current: AudioDeviceID = 0
-        _ = prop(AudioObjectID(kAudioObjectSystemObject), output ? kAudioHardwarePropertyDefaultOutputDevice : kAudioHardwarePropertyDefaultInputDevice,
-                 kAudioObjectPropertyScopeGlobal, &current)
+        let current = current(output: output)
         return ids.compactMap { id in
             var saddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
                                                    mScope: output ? kAudioDevicePropertyScopeOutput : kAudioDevicePropertyScopeInput,
@@ -1065,6 +1210,7 @@ enum Watchers {
         let names: Bool
         let files: Bool
         let hidden: Bool
+        let index: Bool
         let skipNames: Set<String>
         let skipPaths: [String]
         static let noise = [".git", "node_modules", "target", ".build", "DerivedData", "Caches", ".Trash"]
@@ -1073,13 +1219,14 @@ enum Watchers {
             self.id = id
             // realpath, not resolvingSymlinksInPath: FSEvents reports /private/tmp, which the latter strips to /tmp.
             let raw = (a.str("path") as NSString).expandingTildeInPath
-            root = realpath(raw, nil).map { p in defer { free(p) }; return String(cString: p) } ?? raw
+            index = a.bool("index")
+            root = index ? raw : (realpath(raw, nil).map { p in defer { free(p) }; return String(cString: p) } ?? raw)
             recursive = a.bool("recursive")
             names = a.bool("names")
             files = names || a.bool("files", true)
             hidden = a.bool("hidden", true)
             var skip = a["skip"] as? [String] ?? []
-            if recursive {
+            if recursive && !index {
                 skip += Self.noise
                 let lib = NSHomeDirectory() + "/Library"
                 if root != lib, !root.hasPrefix(lib + "/") { skip.append(lib) }
@@ -1111,9 +1258,17 @@ enum Watchers {
             var seen = Set<String>()
             var list: [String] = []
             for i in 0..<count {
+                if w.index, flags[i] & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged) != 0 {
+                    list = [w.root]
+                    break
+                }
                 var p = String(cString: raw[i])
                 if p.count > 1, p.hasSuffix("/") { p.removeLast() }
                 if w.allows(p, flags[i]), seen.insert(p).inserted { list.append(p) }
+                if w.index && list.count >= 10_000 {
+                    list = [w.root]
+                    break
+                }
             }
             guard !list.isEmpty else { return }
             let id = w.id
@@ -1123,7 +1278,7 @@ enum Watchers {
         }
         let watch = w.takeUnretainedValue()
         let latency: CFTimeInterval = watch.recursive ? 1 : 0.5
-        let flags = (watch.files ? kFSEventStreamCreateFlagFileEvents : 0) | (watch.recursive ? 0 : kFSEventStreamCreateFlagNoDefer)
+        let flags = (watch.index ? kFSEventStreamCreateFlagWatchRoot : 0) | (watch.files ? kFSEventStreamCreateFlagFileEvents : 0) | (watch.recursive ? 0 : kFSEventStreamCreateFlagNoDefer)
         guard let s = FSEventStreamCreate(nil, cb, &ctx, [watch.root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency,
                                           FSEventStreamCreateFlags(flags)) else {
             w.release()
@@ -1237,87 +1392,11 @@ enum Observers {
         case "screen.change": observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { _ in nil }
         case "space.change": observe(ws, NSWorkspace.activeSpaceDidChangeNotification) { _ in nil }
         case "clip.change":
-            lastChange = NSPasteboard.general.changeCount
-            clipTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in
-                let pb = NSPasteboard.general
-                let change = pb.changeCount
-                guard change != lastChange else { return }
-                lastChange = change
-                guard !SecretPrompt.active else { return }
-                let options = Core.dict("config.get", ["prefix": "clipboard."])
-                let workspace = NSWorkspace.shared
-                let front = workspace.frontmostApplication
-                guard let payload = clipboardPayload(pb, change: change, options: options,
-                    front: (front?.localizedName ?? "", front?.bundleIdentifier ?? ""), sourceName: { id in
-                        if id.caseInsensitiveCompare(front?.bundleIdentifier ?? "") == .orderedSame {
-                            return front?.localizedName
-                        }
-                        if let name = NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName {
-                            return name
-                        }
-                        guard let url = workspace.urlForApplication(withBundleIdentifier: id) else { return nil }
-                        let bundle = Bundle(url: url)
-                        return (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-                            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
-                            ?? url.deletingPathExtension().lastPathComponent
-                    }) else { return }
-                Host.emit("clip.change", payload)
-            }
+            let (timer, token) = observeClipboard(ws)
+            clipTimer = timer
+            tokens.append((ws, token))
         default: Sensors.start(name)
         }
-    }
-
-    static func clipboardPayload(_ pb: NSPasteboard, change: Int, options: [String: Any],
-                                 front: (name: String, id: String), sourceName: (String) -> String?) -> [String: Any]? {
-        guard let ignored = options["clipboard.ignore_apps"] as? [String],
-              let maxLength = options["clipboard.max_length"] as? Int else { return nil }
-        let types = Set(pb.types ?? [])
-        let concealed = types.contains(.init("org.nspasteboard.ConcealedType"))
-        guard !types.contains(.init("org.nspasteboard.TransientType")),
-              !concealed || options["clipboard.concealed"] as? Bool == true else { return nil }
-        let allowsFiles = options["clipboard.files"] as? Bool == true
-        let hasFiles = types.contains(.fileURL) || types.contains(.init("NSFilenamesPboardType"))
-        guard allowsFiles || !hasFiles, pb.changeCount == change else { return nil }
-
-        let blocked = Set(ignored.filter { !$0.isEmpty }.map { $0.lowercased() })
-        let source = NSPasteboard.PasteboardType("org.nspasteboard.source")
-        let hint = types.contains(source) ? pb.string(forType: source) : nil
-        var app = front
-        if let hint, !hint.isEmpty {
-            guard !blocked.contains(hint.lowercased()) else { return nil }
-            app = (sourceName(hint) ?? hint, hint)
-        }
-        guard !blocked.contains(app.name.lowercased()), !blocked.contains(app.id.lowercased()),
-              pb.changeCount == change else { return nil }
-
-        var payload: [String: Any] = ["kind": "text", "app": app.name, "app_id": app.id]
-        if concealed { payload["concealed"] = true }
-        var urls: [URL] = []
-        if hasFiles || types.contains(.URL) {
-            urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        }
-        if urls.isEmpty, types.contains(.URL), pb.changeCount == change {
-            urls = (pb.pasteboardItems ?? []).compactMap { item in
-                guard let value = item.string(forType: .URL), let url = URL(string: value), url.isFileURL else { return nil }
-                return url
-            }
-        }
-        let text: String
-        if let first = urls.first {
-            guard allowsFiles else { return nil }
-            let paths = urls.map(\.path)
-            payload["kind"] = "file"
-            payload["file"] = first.path
-            payload["files"] = paths
-            text = paths.joined(separator: "\n")
-        } else {
-            guard types.contains(.string), pb.changeCount == change,
-                  let value = pb.string(forType: .string) else { return nil }
-            text = value
-        }
-        guard !text.isEmpty, text.utf8.count <= maxLength, pb.changeCount == change else { return nil }
-        payload["text"] = text
-        return payload
     }
 }
 

@@ -119,7 +119,7 @@ extension Theme {
     /// The launcher in a notch layout: true black, so it joins the housing without a seam. The theme keeps its
     /// type, accent and selection; colours that wouldn't read on black fall back to the system's.
     var joinedNotch: Theme {
-        func reads(_ c: NSColor, _ k: CGFloat) -> Bool { Self.contrast(c, .black) >= k }
+        func reads(_ c: NSColor, _ k: CGFloat) -> Bool { Self.contrast(c.over(.black), .black) >= k }
         var t = self
         t.material = "solid"
         t.scheme = "dark"
@@ -127,21 +127,29 @@ extension Theme {
         t.opacity = 1
         t.tint = nil
         t.shadow = false
-        if !reads(text, 4.5) { t.text = .labelColor; t.faint = .tertiaryLabelColor }
-        if !reads(dim, 3) { t.dim = Self.dimDefault }
-        if !reads(line, 1.4) { t.line = Self.hairline; t.hair = t.line }
-        if let c = custom, !reads(c, 3) { t.custom = nil; t.accent = .controlAccentColor }
-        if let c = selectionColor, !reads(c, 1.6) { t.selectionColor = nil }
-        t.onAccent = selectionText ?? t.accentInk
+        t.appearance?.performAsCurrentDrawingAppearance {
+            if !reads(text, 4.5) { t.text = .labelColor; t.faint = .tertiaryLabelColor }
+            if !reads(dim, 4.5) { t.dim = Self.dimDefault }
+            if !reads(line, 1.4) { t.line = Self.hairline; t.hair = t.line }
+            if let c = custom, !reads(c, 3) { t.custom = nil; t.accent = .controlAccentColor }
+            if let c = selectionColor, !reads(c, 1.6) { t.selectionColor = nil }
+            let fill = Self.accentPair(t.selectionColor ?? t.custom).0.over(.black)
+            if let c = t.selectionText, Self.contrast(c.over(fill), fill) < 4.5 { t.selectionText = nil }
+        }
+        t.onAccent = t.selectionText ?? t.accentInk
         return t
     }
 
     func fitted(to band: CGFloat) -> Theme {
         var t = self
-        t.querySize = min(querySize, max(13, (band * 0.45).rounded()))
-        t.fontSize = min(fontSize, max(13, (band * 0.4).rounded()))
-        t.subtitleSize = min(subtitleSize, max(11, t.fontSize - 2))
-        t.iconSize = min(iconSize, max(14, (band * 0.55).rounded()))
+        func fit(_ size: CGFloat) -> CGFloat {
+            let height = UI.lineHeight(font(size))
+            return height > band - 2 ? max(8, floor(size * (band - 2) / height)) : size
+        }
+        t.querySize = fit(min(querySize, max(13, (band * 0.45).rounded())))
+        t.fontSize = fit(min(fontSize, max(13, (band * 0.4).rounded())))
+        t.subtitleSize = fit(min(subtitleSize, max(11, t.fontSize - 2)))
+        t.iconSize = min(iconSize, max(1, band - 2), max(14, (band * 0.55).rounded()))
         t.padding = min(padding, 12)
         t.rowHeight = band
         return t

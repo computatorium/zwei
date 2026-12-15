@@ -280,9 +280,10 @@ end
 -- CLI reference ----------------------------------------------------------------
 
 function M.fetch_cli(cb)
-  if cache.cli or cache.cli_busy then return end
+  if cache.cli or cache.cli_busy or cache.cli_error then return end
+  if zwei.headless then return end
   local bin = zwei.sys.cli()
-  if not bin then return end
+  if not bin then cache.cli_error = "Install the zwei command to view the CLI reference." return end
   cache.cli_busy = true
   zwei.sh({ bin, "help", "cli", "--print" }, { timeout = 10 }, function(out)
     cache.cli_busy = false
@@ -290,6 +291,12 @@ function M.fetch_cli(cb)
       cache.cli = out:gsub("^#[^\n]*\n+", "")
       cache.cli_index = nil
       if cb then cb() end
+    else
+      cache.cli_error = "The CLI reference didn’t load. Try again or run `zwei help cli --print` in Terminal."
+    end
+    if not zwei.headless then
+      N.host("help.updated", {})
+      zwei.refresh("help")
     end
   end)
 end
@@ -302,8 +309,9 @@ local GEN <const> = {
   blocks = function() return M.blocks() end,
   cli = function()
     if cache.cli then return cache.cli end
+    if zwei.headless then return "Run `zwei help cli --print` to see every command." end
     M.fetch_cli()
-    return "Run `zwei help cli --print` in a terminal to print this reference."
+    return cache.cli_error or "Loading the CLI reference…"
   end,
 }
 
@@ -315,9 +323,9 @@ function M.page(id)
   local _, body = front(N.runtime_read(p.file) or "")
   if p.generate and GEN[p.generate] then
     local ok, gen = pcall(GEN[p.generate])
-    body = body:gsub("%s+$", "") .. "\n\n" .. (ok and gen or ("The reference could not be generated: " .. tostring(gen)))
+    body = zwei.str.trim(body) .. "\n\n" .. (ok and gen or ("The reference could not be generated: " .. tostring(gen)))
   end
-  body = body:gsub("%s+$", "") .. "\n"
+  body = zwei.str.trim(body) .. "\n"
   if p.generate ~= "cli" or cache.cli then cache.pages[id] = body end
   return body
 end
@@ -331,6 +339,7 @@ end
 function M.sections(id)
   local text = M.page(id) or ""
   local p = find(id)
+  if not p then return {} end
   local out = {}
   local cur = { page = id, page_title = p.title, title = p.title, anchor = "", level = 1, lines = {} }
   out[1] = cur
@@ -347,7 +356,7 @@ function M.sections(id)
     end
   end
   for _, s in ipairs(out) do
-    s.md = table.concat(s.lines, "\n"):gsub("^%s+", ""):gsub("%s+$", "")
+    s.md = zwei.str.trim(table.concat(s.lines, "\n"))
     s.lines = nil
     s.text = plain(s.md)
   end
@@ -403,11 +412,14 @@ for w in ([[a an and are as at be by can do does for from how i if in into is it
   there this to use using what when where which who why will with you your zwei]]):gmatch("%a+") do STOP[w] = true end
 
 local function words(q)
-  local out = {}
+  local out, seen = {}, {}
   for w in q:lower():gmatch("[%w_.:]+") do
     if not STOP[w] then
-      local word = #w > 4 and w:gsub("ies$", "y"):gsub("([^s])s$", "%1"):gsub("ing$", "") or w
-      if #word >= 1 then out[#out + 1] = word end
+      local word = #w > 4 and not w:find("[_.:]") and w:gsub("ies$", "y"):gsub("([^s])s$", "%1"):gsub("ing$", "") or w
+      if #word >= 1 and not seen[word] then
+        seen[word] = true
+        out[#out + 1] = word
+      end
     end
   end
   return out
@@ -432,11 +444,29 @@ local function wordstart(hay, w)
   return false
 end
 
-function M.search(q, limit, guides_only)
-  local ws = words(q or "")
-  if #ws == 0 then return {} end
-  local phrase = (q or ""):lower():gsub("[?!.]+%s*$", ""):gsub("^%s+", "")
+function M.search(q, limit, guides_only, compact)
+  local phrase = zwei.str.trim(q or ""):lower()
+  phrase = phrase:sub(1, phrase:match("^.*()[^?!.%s]") or 0)
+  local ws = words(phrase)
+  limit = math.floor(tonumber(limit) or 20)
+  if limit <= 0 then return {} end
+  if #ws == 0 then
+    if phrase ~= "zwei" then return {} end
+    local p = M.list()[1]
+    return { { page = p.id, page_title = p.title, title = p.title, anchor = "", icon = p.icon,
+               score = 50, snippet = p.summary, md = not compact and p.summary or nil } }
+  end
   local out = {}
+  local function add(s, score)
+    if #out == limit and score <= out[limit].score then return end
+    local lo, hi = 1, #out + 1
+    while lo < hi do
+      local mid = (lo + hi) // 2
+      if out[mid].score >= score then lo = mid + 1 else hi = mid end
+    end
+    table.insert(out, lo, { s = s, score = score })
+    if #out > limit then out[limit + 1] = nil end
+  end
   local function scan(s)
     local score, ok = 0, true
     for _, w in ipairs(ws) do
@@ -452,37 +482,43 @@ function M.search(q, limit, guides_only)
       if #phrase > 3 and s.head:find(phrase, 1, true) then score = score + 20 end
       if #ws > 1 and #phrase > 3 and s.hay:find(phrase, 1, true) then score = score + 8 end
       if s.head == phrase then score = score + 30 end
+      if s.head == "zwei " .. phrase then score = score + 30 end
+      if s.anchor == "" and (s.page == phrase or s.book == phrase) then score = score + 24 end
       if s.entry then score = score - 2 end
       if s.page == "kits" or s.page == "blocks" then score = score - 1 end
       score = score - math.min(#s.hay, 4000) / 2000
-      out[#out + 1] = { s = s, score = score }
+      add(s, score)
     end
   end
   for _, s in ipairs(index("guides")) do scan(s) end
   if not guides_only then
+    M.fetch_cli()
     for _, s in ipairs(index("reference")) do scan(s) end
     if cache.cli then for _, s in ipairs(index("cli")) do scan(s) end end
   end
-  table.sort(out, function(a, b) return a.score > b.score end)
   local res = {}
-  for i = 1, math.min(#out, limit or 20) do
+  for i = 1, #out do
     local s = out[i].s
     res[i] = { page = s.page, page_title = s.page_title, title = s.title, anchor = s.anchor, score = out[i].score,
-               snippet = M.snippet(s, ws), md = s.md, icon = s.icon }
+               snippet = M.snippet(s, ws), md = not compact and s.md or nil, icon = s.icon }
   end
   return res
 end
 
 function M.snippet(s, ws)
   local text = plain(s.md)
+  local lower = text:lower()
   local at
   for _, w in ipairs(ws or {}) do
-    at = text:lower():find(w, 1, true)
+    at = lower:find(w, 1, true)
     if at then break end
   end
   at = at or 1
   local from = math.max(1, at - 40)
-  if from > 1 then from = (text:find(" ", from, true) or from) + 1 end
+  if from > 1 then
+    local space = text:find(" ", from, true)
+    if space and space < at then from = space + 1 end
+  end
   while text:byte(from) and text:byte(from) & 0xc0 == 0x80 do from = from + 1 end
   local last = math.min(#text, from + 140)
   while text:byte(last + 1) and text:byte(last + 1) & 0xc0 == 0x80 do last = last - 1 end
@@ -491,15 +527,25 @@ function M.snippet(s, ws)
   return (from > 1 and "…" or "") .. s2 .. (last < #text and "…" or "")
 end
 
+local function has_anchor(list, anchor)
+  for _, h in ipairs(list) do if h.anchor == anchor then return true end end
+  return false
+end
+
 function M.resolve(topic)
-  topic = (topic or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  topic = zwei.str.trim(topic or "")
   if topic == "" then
     local first = M.list()[1]
     return first and { page = first.id }
   end
-  local page, anchor = topic:match("^([%w-]+)#([%w-]+)$")
-  if page and find(page) then return { page = page, anchor = anchor } end
   local t = topic:lower()
+  local page, anchor = t:match("^([%w-]+)#([%w-]+)$")
+  if page then
+    if find(page) and (page == "cli" or has_anchor(headings(M.page(page)), anchor)) then
+      return { page = page, anchor = anchor }
+    end
+    return nil
+  end
   for _, p in ipairs(M.list()) do
     if p.id == t or p.title:lower() == t then return { page = p.id } end
   end
@@ -553,11 +599,15 @@ zwei._rpc["help.page"] = function(a)
   local id = a and a.id or ""
   local p = find(id)
   if not p then return nil end
+  if id == "cli" and a.retry then cache.cli_error = nil end
   local text = M.page(id)
-  return { id = id, title = p.title, icon = p.icon, text = text, headings = headings(text),
+  local outline = headings(text)
+  if id ~= "cli" and type(a.anchor) == "string" and a.anchor ~= "" and not has_anchor(outline, a.anchor) then return nil end
+  return { id = id, title = p.title, icon = p.icon, text = text, headings = outline,
+           retry = p.generate == "cli" and cache.cli_error ~= nil or nil,
            loading = p.generate == "cli" and cache.cli_busy or nil }
 end
-zwei._rpc["help.search"] = function(a) return M.search(a and a.query or "", a and a.limit or 30) end
+zwei._rpc["help.search"] = function(a) return M.search(a and a.query or "", a and a.limit or 30, false, a and a.compact) end
 zwei._rpc["help.resolve"] = function(a) return M.resolve(a and a.topic) end
 zwei._rpc["help.open"] = function(a) M.open(a and (a.topic or a.page), a and a.anchor) return true end
 zwei._rpc["help.agents"] = function() return M.agents() end

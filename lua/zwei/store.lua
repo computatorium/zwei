@@ -4,8 +4,16 @@ local task <const> = zwei._task
 local open <const> = {}
 local dirty <const> = {}
 local pending
-local disk <const>, memory <const> = { flights = {}, keep = 30 * 86400, limit = 256 }, { flights = {}, keep = 60, limit = 64 }
+local disk <const> = { flights = {}, keep = 30 * 86400, limit = 256, bytes = 8 << 20 }
+local memory <const> = { flights = {}, keep = 60, limit = 64 }
 local mem <const> = {}
+
+local function namespace(ns)
+  ns = ns or N.owner() or "user"
+  assert(type(ns) == "string" and ns ~= "" and ns ~= "." and ns ~= ".." and not ns:find("[/%z]"),
+         "A store namespace must be a file name")
+  return ns
+end
 
 local function file(ns) return N.paths.store .. "/" .. ns .. ".json" end
 
@@ -13,16 +21,16 @@ local function flush(all)
   if pending then N.timer_cancel(pending) end
   pending = nil
   for ns, st in pairs(open) do
-    if dirty[ns] or all then
-      local ok, text = pcall(N.json_encode, st.data)
+    local retry = st.failed and st.failed()
+    if dirty[ns] or all or retry then
+      local ok, stamp, failed = pcall(N.store_snapshot, st.data, ns, not retry and st.saved or nil)
       if not ok then
-        N.report("store " .. ns, tostring(text))
-      elseif text ~= st.saved then
-        N.store_write(file(ns), text, "store " .. ns)
-        st.saved = text
+        N.report("store " .. ns, tostring(stamp))
+      else
+        st.saved, st.failed = stamp, failed or st.failed
+        dirty[ns] = nil
       end
     end
-    dirty[ns] = nil
   end
 end
 
@@ -40,31 +48,29 @@ local function fill(data, defaults)
 end
 
 local function get(ns, defaults)
-  ns = ns or N.owner() or "user"
+  ns = namespace(ns)
   local s = open[ns]
   if s then
     fill(s.data, defaults)
     return s.proxy
   end
-  local raw = N.fs_read(file(ns))
-  local data, err = {}, nil
-  if raw then data, err = zwei.json.decode(raw) end
-  if err then
-    N.fs_move(file(ns), file(ns) .. ".corrupt")
-    N.report("store " .. ns, "unreadable data moved aside: " .. tostring(err))
-    data = {}
+  local data, stamp = N.store_load(file(ns))
+  if not data then
+    local ok, why = N.fs_move(file(ns), file(ns) .. ".corrupt")
+    if not ok then error("Could not move unreadable store " .. ns .. ": " .. why, 0) end
+    N.report("store " .. ns, "Unreadable data moved aside: " .. stamp)
+    data, stamp = {}, N.store_snapshot({})
   end
-  s = { data = type(data) == "table" and data or {} }
-  s.saved = raw and not err and N.json_encode(s.data) or nil
-  fill(s.data, defaults)
+  s = { data = data, saved = stamp }
+  fill(data, defaults)
   s.proxy = setmetatable({}, {
-    __index = s.data,
+    __index = data,
     __newindex = function(_, k, v)
-      s.data[k] = v
+      data[k] = v
       touch(ns)
     end,
-    __pairs = function() return next, s.data end,
-    __len = function() return #s.data end,
+    __pairs = function() return next, data end,
+    __len = function() return #data end,
     __name = ns,
   })
   open[ns] = s
@@ -78,20 +84,21 @@ function M.save(proxy)
 end
 
 ---Writes every open namespace that changed, nested changes included.
-function M.flush() flush(true) end
-
----Empty a namespace, keeping a copy of the old file as `<ns>.json.bak`.
-function M.clear(ns)
-  ns = ns or N.owner() or "user"
-  local s = open[ns]
-  N.store_sync()
-  if N.fs_exists(file(ns)) then
-    local ok, err = N.fs_move(file(ns), file(ns) .. ".bak")
-    if not ok then error(err, 0) end
+function M.flush(final)
+  flush(true)
+  if final then
+    N.store_sync()
+    flush(false)
   end
+end
+
+local function reset(ns, keep, stamp)
+  local s = open[ns]
   if s then
     for k in pairs(s.data) do s.data[k] = nil end
-    s.saved, dirty[ns] = "{}", nil
+    setmetatable(s.data, keep and getmetatable(keep) or nil)
+    for k, v in pairs(keep or {}) do s.data[k] = v end
+    s.saved, s.failed, dirty[ns] = stamp or N.store_snapshot(s.data), nil, nil
   end
   if ns == "cache" then
     for k in pairs(mem) do mem[k] = nil end
@@ -99,56 +106,108 @@ function M.clear(ns)
   end
 end
 
+---Empty a namespace, keeping a copy of the old file as `<ns>.json.bak`.
+function M.clear(ns)
+  ns = namespace(ns)
+  N.store_sync()
+  if N.fs_exists(file(ns)) then
+    local ok, err = N.fs_move(file(ns), file(ns) .. ".bak")
+    if not ok then error(err, 0) end
+  end
+  reset(ns)
+end
+
+function M._erase(ns, keep)
+  ns = namespace(ns)
+  N.store_sync()
+  for _, suffix in ipairs { ".bak", ".corrupt" } do
+    local ok, err = N.store_remove(file(ns) .. suffix)
+    if not ok then return nil, err end
+  end
+  if keep then
+    local ok, stamp, failed = pcall(N.store_snapshot, keep, ns)
+    if not ok then return nil, tostring(stamp) end
+    N.store_sync()
+    if failed() then return nil, "Could not save store " .. ns end
+    reset(ns, keep, stamp)
+  else
+    local ok, err = N.store_remove(file(ns))
+    if not ok then return nil, err end
+    reset(ns)
+  end
+  return true
+end
+
 local used <const> = setmetatable({}, { __mode = "k" })
+local sizes <const> = setmetatable({}, { __mode = "k" })
 local sequence = 0
 local function recent(entry)
   sequence = sequence + 1
   used[entry] = sequence
 end
 
+local function size(e, k)
+  if not sizes[e] then
+    local ok, text = pcall(N.json_encode, e)
+    if not ok then return math.huge end
+    sizes[e] = #text + #N.json_encode(k) + 2
+  end
+  return sizes[e]
+end
+
 local function prune(box, policy, now)
-  local count, oldest, stamp = 0, nil, math.huge
+  local count, bytes, cap = 0, 2, policy.bytes or math.huge
   for k, e in pairs(box) do
     if type(e) ~= "table" or type(e.at) ~= "number" or now - e.at > (tonumber(e.ttl) or 0) + policy.keep then
       box[k] = nil
     else
-      count = count + 1
-      local t = used[e] or (e.at - now)
-      if t < stamp then oldest, stamp = k, t end
+      local n = policy.bytes and size(e, k) or 0
+      if n + 2 > cap then
+        box[k] = nil
+      else
+        count, bytes = count + 1, bytes + n
+      end
     end
   end
-  if count > policy.limit then
-    box[oldest] = nil
-    if count > policy.limit + 1 then
-      local keys = {}
-      for k in pairs(box) do keys[#keys + 1] = k end
-      table.sort(keys, function(a, b) return box[a].at > box[b].at end)
-      for i = policy.limit + 1, #keys do box[keys[i]] = nil end
+  if count > policy.limit or bytes > cap then
+    local keys = {}
+    for k in pairs(box) do keys[#keys + 1] = k end
+    local function age(e) return used[e] or (e.at - now) end
+    table.sort(keys, function(a, b) return age(box[a]) < age(box[b]) end)
+    for _, k in ipairs(keys) do
+      if count <= policy.limit and bytes <= cap then break end
+      count, bytes = count - 1, bytes - (sizes[box[k]] or 0)
+      box[k] = nil
     end
   end
   policy.flushed = now
 end
 
-local function refill(box, policy, key, ttl, fn)
+local function refill(box, policy, key, ttl, fn, on_refresh)
   local flights = policy.flights
-  local waiters = {}
+  local waiters = { owner = task.current() }
   flights[key] = waiters
   local _ <close> = setmetatable({}, { __close = function()
     if flights[key] ~= waiters then return end
     flights[key] = nil
-    for _, w in ipairs(waiters) do w(nil, "cancelled") end
+    task.notify(waiters, nil, "cancelled")
   end })
   local ok, v, err = pcall(fn)
   if not ok then v, err = nil, task.plain(v) end
-  if v ~= nil and flights == policy.flights then
+  if v ~= nil and flights == policy.flights and flights[key] == waiters then
     local now = os.time()
     local e = { at = now, ttl = ttl, value = v }
-    recent(e)
-    box[key] = e
-    prune(box, policy, now)
+    if not policy.bytes or size(e, key) + 2 <= policy.bytes then
+      recent(e)
+      box[key] = e
+      prune(box, policy, now)
+    elseif box[key] then
+      box[key] = nil
+    end
   end
   flights[key] = nil
-  for _, w in ipairs(waiters) do w(v, err) end
+  task.notify(waiters, v, err)
+  if on_refresh and flights == policy.flights then on_refresh(v, err) end
   return v, err
 end
 
@@ -162,6 +221,7 @@ end
 ---at once and refreshes it in the background; `mem` keeps it out of the disk cache. Errors return nil, err.
 function M.cache(key, ttl, fn, o)
   o = o or {}
+  if not o.mem and type(key) ~= "string" then return nil, "Disk cache keys must be strings" end
   local now = os.time()
   local box, policy = o.mem and mem or get("cache"), o.mem and memory or disk
   if not policy.flushed or now - policy.flushed > policy.keep then prune(box, policy, now) end
@@ -170,11 +230,13 @@ function M.cache(key, ttl, fn, o)
   if hit and now - hit.at < ttl then return hit.value end
   local flight = policy.flights[key]
   if hit and o.stale then
-    if not flight then task.go(refill, box, policy, key, ttl, fn) end
+    if not flight then task.go(refill, box, policy, key, ttl, fn, o.on_refresh) end
     return hit.value
   end
-  if flight and task.current() then
-    return task.suspend(function(done) flight[#flight + 1] = done end)
+  if flight then
+    local current = task.current()
+    if not current or current == flight.owner then return nil, "Cache refresh already in progress" end
+    return task.suspend(function(done) return task.subscribe(flight, done) end)
   end
   return refill(box, policy, key, ttl, fn)
 end

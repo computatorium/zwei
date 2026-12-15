@@ -93,6 +93,20 @@ function Ch.notation(s, m)
   return i.pos:san(i.map[m], i.legal)
 end
 
+function Ch.actions(s, log)
+  local moves = {}
+  for i, move in ipairs(log) do
+    if i % 2 == 1 then moves[#moves + 1] = (i + 1) // 2 .. "." end
+    moves[#moves + 1] = move
+  end
+  return {
+    { "Copy Moves", icon = "symbol:list.number", disabled = #log == 0,
+      run = function() zwei.clip.copy(table.concat(moves, " "), { toast = "Chess moves" }) end },
+    { "Copy Position as FEN", icon = "symbol:square.grid.3x3",
+      run = function() zwei.clip.copy(s.fen, { toast = "Chess position" }) end },
+  }
+end
+
 function Ch.pick(s, i, sel)
   if sel then
     local found = {}

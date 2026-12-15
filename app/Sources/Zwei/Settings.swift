@@ -23,6 +23,9 @@ struct Opt: Identifiable {
     let source: String
     let line: Int
     let editable: Bool
+    let managed: Bool
+    let resettable: Bool
+    let computed: Bool
     let swatches: [String: [String]]
     var locked: Bool { !editable }
 
@@ -46,6 +49,9 @@ struct Opt: Identifiable {
         origin = d.str("origin")
         source = d.str("source")
         line = d.int("line")
+        managed = d.bool("managed")
+        resettable = d.bool("resettable")
+        computed = d.bool("computed")
         editable = d.bool("editable", origin != "code")
     }
 }
@@ -136,7 +142,11 @@ final class SettingsModel: ObservableObject {
     @Published var expandedOutline = Set<String>()
     @Published var packages: [[String: Any]] = [] { didSet { families = Self.group(packages) } }
     private(set) var families: [(name: String, packages: [[String: Any]])] = []
-    @Published var search = ""
+    @Published var search = "" {
+        didSet { terms = search.lowercased().split(whereSeparator: \.isWhitespace).map(String.init) }
+    }
+    private var terms: [String] = []
+    private var searchIndex: [String: String] = [:]
     @Published var searchRequest = 0
     @Published var writeError: String?
     @Published var showsCode = false
@@ -148,7 +158,36 @@ final class SettingsModel: ObservableObject {
     private var queuedOptions = Set<String>()
     private var confirmedValues: [String: Any] = [:]
     private var checkedAliases: Int?
-    private var aliasesEdited = false
+    private var pendingMaps: [String: (work: DispatchWorkItem, save: () -> Bool)] = [:]
+
+    func cancelMap(_ key: String) {
+        pendingMaps.removeValue(forKey: key)?.work.cancel()
+    }
+
+    func queueMap(_ key: String, base: [String: String], value: [String: String]) {
+        cancelMap(key)
+        let work = DispatchWorkItem { [weak self] in _ = self?.flushMap(key) }
+        pendingMaps[key] = (work, { [weak self] in
+            guard let self else { return false }
+            let current = (Core.option(key) as? [String: Any])?.mapValues { "\($0)" }
+            if current == value { return true }
+            guard current == base else {
+                self.reject(key, "This table changed while you were editing. Review the latest values before trying again.")
+                return false
+            }
+            return self.set(key, value)
+        })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+
+    @discardableResult
+    func flushMap(_ key: String) -> Bool {
+        guard let pending = pendingMaps.removeValue(forKey: key) else { return true }
+        pending.work.cancel()
+        return pending.save()
+    }
+
+    func flushMaps() -> Bool { Array(pendingMaps.keys).allSatisfy(flushMap) }
 
     var tabs: [Page] { pages.filter { $0.group == "Zwei" && $0.id != "packages" && !$0.options.isEmpty } }
     static let familyOrder = ["Search", "System", "Time & Tasks", "App Integrations", "Develop & Automate"]
@@ -176,8 +215,7 @@ final class SettingsModel: ObservableObject {
     func refreshAliasConflicts(allSources: Bool = false) {
         guard allSources || checkedAliases != aliasRevision else { return }
         checkedAliases = aliasRevision
-        let rows = Core.call("alias.conflicts", ["cached_only": !(allSources || aliasesEdited)]) as? [[String: Any]] ?? []
-        aliasesEdited = false
+        let rows = Core.call("alias.conflicts", ["cached_only": !allSources]) as? [[String: Any]] ?? []
         let conflicts = rows.compactMap(AliasConflict.init)
         if aliasConflicts != conflicts { aliasConflicts = conflicts }
     }
@@ -260,6 +298,7 @@ final class SettingsModel: ObservableObject {
             guard source?.save() != false else { return }
             showsCode = false
         } else {
+            guard flushMaps() else { return }
             let s = source ?? InitSource()
             source = s
             s.load()
@@ -294,7 +333,7 @@ final class SettingsModel: ObservableObject {
     func reload() {
         source?.refresh()
         sources = nil
-        Commands.cached = nil
+        Commands.invalidate()
         OpenIn.cached = nil
         Looks.invalidate()
         Trace.span("Settings schema") { reloadOptions() }
@@ -306,25 +345,61 @@ final class SettingsModel: ObservableObject {
     private func reloadOptions() {
         let schema = Core.dict("config.schema")
         guard schema["pages"] != nil else { return }
-        pages = schema.list("pages").map { p in
+        let rows = schema.list("pages")
+        if let appearance = rows.first(where: { $0.str("id") == "appearance" }),
+           let theme = appearance.list("options").first(where: { $0.str("key") == "appearance.theme" }) {
+            Looks.load(theme)
+        }
+        pages = rows.map { p in
             Page(id: p.str("id"), title: p.str("title"), icon: p.str("icon"), group: p.str("group"),
                  options: p.list("options").map(Opt.init).filter { $0.key != "packages.disabled" }, line: p.int("line"))
+        }
+        searchIndex.removeAll(keepingCapacity: true)
+        for page in pages {
+            for option in page.options {
+                var words = [page.title, option.title, option.key, option.group, option.subgroup, option.tab]
+                words += option.choices + option.choiceTitles.values
+                if option.type == "hotkey" || option.key == "launcher.shortcuts" { words.append("keyboard shortcut shortcuts hotkeys") }
+                if option.key == "windows.switcher.enabled" { words.append("permissions accessibility privacy window access screen recording cmd tab") }
+                if option.key == "windows.switcher.layout" { words.append("permissions screen recording previews") }
+                if option.key == "launcher.history" { words.append("recent queries clear forget privacy") }
+                if option.key == "launcher.searches" { words.append("bookmarks saved queries") }
+                if option.key == "launcher.favorites" { words.append("favourites pins pin starred") }
+                if option.key == "appearance.motion_style" { words.append("reduce movement transitions fade only") }
+                if option.key == "appearance.shortcut_style" { words.append("keyboard keycaps symbols") }
+                if option.key == "launcher.login" { words.append("start launch automatically startup") }
+                if option.key == "launcher.editor" { words.append("backup config folder init.lua") }
+                if option.key == "appearance.theme" { words += option.choices.map(Looks.title) }
+                searchIndex[option.key] = words.joined(separator: " ").lowercased()
+            }
         }
         aliasRevision += 1
     }
 
     @discardableResult
     func set(_ key: String, _ value: Any) -> Bool {
-        commit("config.set", key, ["key": key, "value": value])
+        if key == "appearance.search_icon_custom", let text = value as? String {
+            guard Looks.validIcon(text) else {
+                reject(key, "Enter an SF Symbol name or choose a valid image.")
+                return false
+            }
+            return commit("config.set", key, ["key": key, "value": text.trimmingCharacters(in: .whitespacesAndNewlines)])
+        }
+        return commit("config.set", key, ["key": key, "value": value])
     }
 
     func reset(_ key: String) {
+        cancelMap(key)
         _ = commit("config.unset", key, ["key": key])
     }
 
     func reset(_ keys: [String]) {
-        for key in keys {
-            if !commit("config.unset", key, ["key": key]) { break }
+        do {
+            try Core.checked("config.reset_managed", ["keys": keys])
+            reloadOptions()
+        } catch {
+            failedOption = nil
+            writeError = error.localizedDescription
         }
     }
 
@@ -388,7 +463,7 @@ final class SettingsModel: ObservableObject {
         }
         let d = Core.dict("config.get", ["key": key])
         guard d.str("key") == key else { return }
-        if key == "launcher.aliases" { aliasesEdited = true; aliasRevision += 1 }
+        if key == "launcher.aliases" { aliasRevision += 1 }
         if key == "search.disabled" || key == "search.hidden" { aliasRevision += 1 }
         for (pi, p) in pages.enumerated() {
             if let oi = p.options.firstIndex(where: { $0.key == key }) {
@@ -400,8 +475,8 @@ final class SettingsModel: ObservableObject {
     }
 
     func matches(_ o: Opt) -> Bool {
-        let q = search.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty || [o.title, o.key, o.group, o.subgroup, o.tab].contains { $0.localizedCaseInsensitiveContains(q) }
+        guard let text = searchIndex[o.key] else { return false }
+        return terms.allSatisfy { text.contains($0) }
     }
 }
 
@@ -509,7 +584,8 @@ final class Settings: NSObject, NSWindowDelegate {
     }
 
     func confirmQuit() -> Bool {
-        guard model.source?.save() == false else { return true }
+        if window?.isKeyWindow == true { window?.makeFirstResponder(nil) }
+        guard !model.flushMaps() || model.source?.save() == false else { return true }
         clearSearch()
         show(page: nil)
         return false
@@ -521,7 +597,8 @@ final class Settings: NSObject, NSWindowDelegate {
     func markSourceEdited(_ edited: Bool) { window?.isDocumentEdited = edited }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard model.source?.save() == false else { return true }
+        sender.makeFirstResponder(nil)
+        guard !model.flushMaps() || model.source?.save() == false else { return true }
         clearSearch()
         return false
     }
@@ -651,14 +728,15 @@ final class InitSource: ObservableObject {
         guard dirty else { return true }
         let url = target
         do {
-            guard url == savedTarget, try read(url) == saved else {
+            guard url == savedTarget else {
                 throw NSError(domain: "zwei", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                    "init.lua changed on disk. Copy your edits, choose Revert, then paste them back."])
+                    "The init.lua link changed. Copy your edits, choose Revert, then paste them back."])
             }
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let text = code.string
             let data = bom + Data(text.utf8)
-            try data.write(to: url, options: .atomic)
+            var args: [String: Any] = ["target": url.path, "text": String(decoding: data, as: UTF8.self)]
+            if let saved { args["expected"] = String(decoding: saved, as: UTF8.self) }
+            try Core.checked("config.source", args)
             saved = data
             savedText = text
             setDirty(false)
@@ -667,8 +745,8 @@ final class InitSource: ObservableObject {
             failure = error.localizedDescription
             return false
         }
-        do { try Core.checked("reload") } catch { failure = "Saved, but Zwei couldn’t reload. \(error.localizedDescription)" }
-        return true
+        refreshErrors()
+        return errors.isEmpty
     }
 }
 
@@ -772,7 +850,13 @@ struct SettingsView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .searchable(text: $model.search, placement: .toolbar, prompt: "Search Settings")
+        .searchable(text: Binding(get: { model.search }, set: { text in
+            if model.showsCode, !text.isEmpty {
+                model.toggleCode()
+                guard !model.showsCode else { searching = false; return }
+            }
+            model.search = text
+        }), placement: .toolbar, prompt: "Search Settings")
         .searchFocused($searching)
         .onChange(of: model.searchRequest) { searching = true }
         .frame(minWidth: 680, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity, alignment: .topLeading)
@@ -1008,6 +1092,7 @@ private struct CategoryForm: View {
             card(row) {
                 if Looks.replaced.contains(option.key) {
                     Looks.picker(model, key: option.key).padding(.vertical, UI.Space.xs)
+                        .settingMenu(option, reset: { model.reset(option.key) })
                 } else {
                     OptionRow(opt: option, set: { [weak model] in _ = model?.set(option.key, $0) },
                               reset: { [weak model] in model?.reset(option.key) }, drafts: model)
@@ -1050,29 +1135,16 @@ struct OptionsForm: View {
 
     var reveal: ((Opt) -> Void)?
 
-    private var large: Bool {
-        sections.reduce(0) { total, section in
-            total + section.subs.reduce(0) { $0 + $1.opts.count }
-        } > 50
-    }
-
     private var showsAliases: Bool {
         sections.contains { $0.subs.contains { $0.opts.contains { $0.key == "launcher.aliases" } } }
     }
 
     var body: some View {
         ScrollViewReader { proxy in
-            Group {
-                if large {
-                    List { rows }
-                        .listStyle(.plain)
-                        .contentMargins(.horizontal, 0, for: .scrollContent)
-                        .padding(.top, 21)
-                        .settingsColumn()
-                } else {
-                    Form { rows }.formStyle(.grouped)
-                }
-            }
+            List { rows }
+                .listStyle(.plain)
+                .contentMargins(.horizontal, 0, for: .scrollContent)
+                .settingsColumn()
             .onAppear {
                 if showsAliases { model.refreshAliasConflicts() }
                 scroll(proxy)
@@ -1085,7 +1157,7 @@ struct OptionsForm: View {
     }
 
     @ViewBuilder private var rows: some View {
-        let insets = large ? EdgeInsets(top: 7, leading: 0, bottom: 7, trailing: 0) : nil
+        let insets = EdgeInsets(top: UI.Space.s, leading: 0, bottom: UI.Space.s, trailing: 0)
         ForEach(sections, id: \.group) { s in
             Section {
                 ForEach(s.subs, id: \.sub) { sub in
@@ -1198,6 +1270,21 @@ private struct AliasConflicts: View {
     }
 }
 
+extension View {
+    @ViewBuilder func settingMenu(_ opt: Opt?, reset: @escaping () -> Void, reveal: (() -> Void)? = nil) -> some View {
+        if let opt {
+            contextMenu {
+                if let reveal { Button("Show in Settings", action: reveal); Divider() }
+                Button("Reset to Inherited Value", action: reset).disabled(!opt.resettable)
+                Button("Copy as Lua") {
+                    NSPasteboard.copy("\(Lua.option(opt.key)) = \(Lua.literal(opt.value))")
+                }
+                Button("Copy Key") { NSPasteboard.copy(opt.key) }
+            }
+        } else { self }
+    }
+}
+
 struct OptionRow: View {
     let opt: Opt
     let set: (Any) -> Void
@@ -1221,7 +1308,16 @@ struct OptionRow: View {
 
     private var editable: some View {
         VStack(alignment: .leading, spacing: 6) {
-            control.disabled(opt.locked && opt.key != "launcher.hotkey")
+            control.disabled((opt.locked && opt.key != "launcher.hotkey")
+                || (opt.key == "appearance.opacity" && drafts?.optionValue("appearance.material") as? String == "solid"))
+            if opt.key == "launcher.editor" {
+                HStack {
+                    Button("Open Config Folder") { Config.openFolder() }
+                    Button("Reveal Backup") { Config.revealBackup() }
+                        .help("Show the copy made before the first edit of this session.")
+                }
+                .controlSize(.small)
+            }
             if opt.key == "windows.switcher.enabled" { SwitcherSetup() }
             if opt.key == "windows.switcher.layout", opt.value as? String == "previews", previewNeedsScreenRecording {
                 SwitcherPreviewSetup()
@@ -1234,21 +1330,13 @@ struct OptionRow: View {
                 Button("Check All Sources for Shared Aliases") { drafts.refreshAliasConflicts(allSources: true) }
                     .controlSize(.small)
             }
-            if opt.origin == "code" {
-                CodeSettingNotice(title: opt.locked ? "Set by Lua" : "Saved in init.lua", option: opt)
+            if opt.origin == "code" || opt.computed {
+                CodeSettingNotice(title: opt.locked ? "Edit in Lua" : "Saved in init.lua", option: opt)
+            } else if opt.origin == "settings" && !opt.managed {
+                CodeSettingNotice(title: "Inherited from zwei.settings", option: opt)
             }
         }
-            .contextMenu {
-                if let reveal { Button("Show in Settings", action: reveal); Divider() }
-                Button("Reset to Default", action: reset)
-                    .disabled(opt.origin != "settings" && !(opt.origin == "code" && opt.editable))
-                Button("Copy as Lua") {
-                    NSPasteboard.copy("\(Lua.option(opt.key)) = \(Lua.literal(opt.value))")
-                }
-                Button("Copy Key") {
-                    NSPasteboard.copy(opt.key)
-                }
-            }
+        .settingMenu(opt, reset: reset, reveal: reveal)
     }
 
     private func label(_ s: String) -> String {
@@ -1324,12 +1412,18 @@ struct OptionRow: View {
             }
         case "list" where ["search.order", "search.hidden", "search.disabled"].contains(opt.key):
             SourceRuleField(key: opt.key, title: opt.title, values: opt.value as? [String] ?? [], commit: { set($0) })
+        case "map" where opt.key == "launcher.searches" && !structured:
+            SavedSearchTable(opt: opt, model: drafts)
+        case "map" where opt.key == "launcher.shortcuts" && !structured:
+            ShortcutTable(opt: opt, commit: set)
         case "map" where ["search.weights", "search.reserve", "search.min_query"].contains(opt.key):
             SourceNumberRules(key: opt.key, title: opt.title, values: opt.value as? [String: Any] ?? [:],
                               commit: { set($0) }, choices: { drafts?.sourceChoices() ?? SourceChoice.load() })
         case "list" where structured, "map" where structured:
             StructuredOptionField(key: opt.key, title: opt.title, value: opt.value, isList: opt.type == "list",
                                   model: drafts, commit: set)
+        case "list" where opt.key == "launcher.favorites":
+            ProviderListField(title: opt.title, items: opt.value as? [String] ?? [], provider: "launcher", commit: { set($0) })
         case "list" where !opt.provider.isEmpty:
             ProviderListField(title: opt.title, items: opt.value as? [String] ?? [], provider: opt.provider, commit: { set($0) })
         case "list":
@@ -1440,7 +1534,7 @@ enum Swatch {
 }
 
 enum Fonts {
-    static let families: [String] = NSFontManager.shared.availableFontFamilies.sorted()
+    static var families: [String] { NSFontManager.shared.availableFontFamilies.sorted() }
 }
 
 struct LazyPopUp: NSViewRepresentable {
@@ -1468,6 +1562,7 @@ final class LazyPopUpButton: NSPopUpButton, NSMenuDelegate {
     var empty = "None"
     var onPick: (String) -> Void = { _ in }
     private var filled = false
+    private var updating = false
     private var current = ""
 
     init() {
@@ -1481,7 +1576,7 @@ final class LazyPopUpButton: NSPopUpButton, NSMenuDelegate {
 
     func show(_ value: String) {
         current = value
-        if !filled {
+        if !filled || !itemArray.contains(where: { ($0.representedObject as? String) == value }) {
             removeAllItems()
             addItem(withTitle: value.isEmpty ? empty : value)
             lastItem?.representedObject = value
@@ -1490,14 +1585,18 @@ final class LazyPopUpButton: NSPopUpButton, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        guard !filled else { return }
+        guard !updating else { return }
+        updating = true
+        defer { updating = false }
         filled = true
         menu.removeAllItems()
         let none = NSMenuItem(title: empty, action: nil, keyEquivalent: "")
         none.representedObject = ""
         menu.addItem(none)
         menu.addItem(.separator())
-        for name in source() {
+        let available = source()
+        let missing = current.isEmpty || available.contains(current) ? [] : [current]
+        for name in missing + available {
             let i = NSMenuItem(title: name, action: nil, keyEquivalent: "")
             i.representedObject = name
             menu.addItem(i)
@@ -1591,19 +1690,19 @@ enum Sounds {
     }
 
     static let all: [String] = {
-        ["/System/Library/Sounds", NSHomeDirectory() + "/Library/Sounds"].flatMap {
+        let files = ["/System/Library/Sounds", "/Library/Sounds", NSHomeDirectory() + "/Library/Sounds"].flatMap {
             (try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []
-        }.map { ($0 as NSString).deletingPathExtension }.sorted()
+        }
+        return Set(files.filter {
+            !$0.hasPrefix(".") && ["aiff", "aif", "caf", "wav", "m4a", "mp3"].contains(($0 as NSString).pathExtension.lowercased())
+        }.map { ($0 as NSString).deletingPathExtension }).sorted()
     }()
 }
 
 enum Apps {
-    static let names: [String] = load()
-
-    private static func load() -> [String] {
-        let dirs = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
-        return Array(Set(dirs.flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? [] }
-            .filter { $0.hasSuffix(".app") }.map { ($0 as NSString).deletingPathExtension })).sorted()
+    static var names: [String] {
+        let rows = Core.call("config.choices", ["provider": "apps"]) as? [[String: Any]] ?? []
+        return Set(rows.map { $0.str("value") }.filter { !$0.isEmpty }).sorted()
     }
 }
 
@@ -1744,42 +1843,57 @@ struct ListField: View {
 }
 
 struct ProviderListField: View {
-    struct Choice: Identifiable, Sendable {
-        let id: String
-        let title: String
-    }
-
     let title: String
     let items: [String]
     let provider: String
     let commit: ([String]) -> Void
     @State private var picking = false
-    @State private var search = ""
-    @State private var choices: [Choice] = []
+    @State private var choices: [SourceChoice] = []
+    @State private var loading = true
 
     @MainActor private func load() async {
+        loading = true
+        if provider == "launcher" { loading = false; return }
         let source = provider == "app_names" ? "apps" : provider
         let rows = (Core.call("config.choices", ["provider": source]) as? [[String: Any]] ?? [])
             .map { ($0.str("value"), $0.str("title"), $0.str("path")) }
         let identifyApps = provider == "apps"
-        let result = await Task.detached(priority: .userInitiated) { () -> [Choice] in
+        let result = await Task.detached(priority: .userInitiated) { () -> [SourceChoice] in
             var seen: Set<String> = []
             return rows.compactMap { value, title, path in
                 let bundle = path.isEmpty ? nil : Bundle(url: URL(fileURLWithPath: path))
-                let id = identifyApps ? bundle?.bundleIdentifier ?? value : value
+                let id = identifyApps ? bundle?.bundleIdentifier ?? "" : value
                 guard !id.isEmpty, seen.insert(id).inserted else { return nil }
                 let label = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ?? title
-                return Choice(id: id, title: label.isEmpty ? id : label)
+                return SourceChoice(id: id, title: label.isEmpty ? id : label)
             }.sorted {
                 if $0.title == $1.title { return $0.id < $1.id }
                 return $0.title.localizedStandardCompare($1.title) == .orderedAscending
             }
         }.value
-        if !Task.isCancelled { choices = result }
+        if !Task.isCancelled { choices = result; loading = false }
     }
 
     private func display(_ id: String) -> String {
-        choices.first { $0.id == id }?.title ?? id
+        if provider != "launcher" { return choices.first(where: { $0.id == id })?.title ?? id }
+        return Commands.title(id) ?? (id.hasPrefix("/") ? URL(fileURLWithPath: id).lastPathComponent : id)
+    }
+
+    private func chooseFiles() {
+        guard let window = NSApp.keyWindow else { return }
+        let panel = NSOpenPanel()
+        panel.prompt = "Add to Favorites"
+        panel.message = "Favorite files and folders appear in the launcher when file search is enabled."
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, var latest = Core.option("launcher.favorites") as? [String] else { return }
+            var used = Set(latest)
+            let count = latest.count
+            for url in panel.urls where used.insert(url.path).inserted { latest.append(url.path) }
+            if latest.count > count { commit(latest) }
+        }
     }
 
     private func add(_ id: String) {
@@ -1799,17 +1913,21 @@ struct ProviderListField: View {
             HStack {
                 Text(title)
                 Spacer()
-                Button {
-                    search = ""
-                    picking = true
-                } label: {
+                if provider == "launcher" {
+                    Button("Files…", action: chooseFiles).help("Add files and folders to Favorites")
+                }
+                Button { picking = true } label: {
                     Label("Add", systemImage: "plus")
                 }
-                .popover(isPresented: $picking, arrowEdge: .bottom) { picker }
+                .popover(isPresented: $picking, arrowEdge: .bottom) {
+                    ChoicePicker(title: title, items: items, choices: provider == "launcher" ? Commands.choices : choices,
+                                 provider: provider, loading: loading, add: add)
+                }
             }
             ForEach(Array(items.enumerated()), id: \.offset) { index, id in
                 HStack {
-                    Text(display(id)).help(id)
+                    if provider == "launcher" { Commands.symbol(id) }
+                    Text(display(id)).lineLimit(1).truncationMode(.middle).help(id)
                     Spacer()
                     Button { move(index, by: -1) } label: { Image(systemName: "chevron.up") }
                         .disabled(index == 0).accessibilityLabel("Move \(display(id)) up")
@@ -1828,15 +1946,33 @@ struct ProviderListField: View {
         .task(id: provider) { await load() }
     }
 
-    private var picker: some View {
+}
+
+struct ChoicePicker: View {
+    let title: String
+    let items: [String]
+    let choices: [SourceChoice]
+    let provider: String
+    var loading = false
+    var allowCustom = true
+    let add: (String) -> Void
+    @State private var search = ""
+    @FocusState private var searching: Bool
+
+    var body: some View {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let used = Set(items)
         let matches = choices.filter {
-            !items.contains($0.id) && (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term) ||
+            !used.contains($0.id) && (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term) ||
                                       $0.id.localizedCaseInsensitiveContains(term))
         }
         return VStack(alignment: .leading, spacing: 8) {
             TextField("Search \(title)", text: $search)
-                .onSubmit { if let first = matches.first { add(first.id) } else { add(term) } }
+                .focused($searching)
+                .onAppear { searching = true }
+                .onSubmit {
+                    if !loading, let choice = matches.preferred(term) { add(choice.id) }
+                }
             List(matches) { choice in
                 Button { add(choice.id) } label: {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1851,8 +1987,13 @@ struct ProviderListField: View {
                 .buttonStyle(.plain)
             }
             .frame(height: 220)
-            if !term.isEmpty, !choices.contains(where: { $0.id == term }), !items.contains(term) {
-                Button("Add “\(term)”") { add(term) }
+            .overlay {
+                if loading { ProgressView().controlSize(.small) }
+                else if matches.isEmpty { Text("No Matches").foregroundStyle(.secondary) }
+            }
+            if allowCustom, !loading, !term.isEmpty, !choices.contains(where: { $0.id.caseInsensitiveCompare(term) == .orderedSame }), !items.contains(term) {
+                Button("Add Custom \(provider == "apps" ? "Bundle ID" : "Value") “\(term)”") { add(term) }
+                    .disabled(provider == "apps" && (!term.contains(".") || term.contains(where: \.isWhitespace)))
             }
         }
         .padding(12)
@@ -1912,16 +2053,6 @@ struct StructuredOptionField: View {
     }
 }
 
-enum Commands {
-    nonisolated(unsafe) static var cached: [String]?
-    static var titles: [String] {
-        if let cached { return cached }
-        let t = Core.call("commands.titles") as? [String] ?? []
-        cached = t
-        return t
-    }
-}
-
 struct MapTable: View {
     struct Row: Identifiable, Equatable {
         let id = UUID()
@@ -1942,11 +2073,11 @@ struct MapTable: View {
     @State private var rows: [Row] = []
     @State private var order = [KeyPathComparator(\Row.key, comparator: .localizedStandard)]
     @State private var picked = Set<Row.ID>()
-    @State private var work: DispatchWorkItem?
+    @FocusState private var aliasTarget: Row.ID?
 
     private var columns: (String, String) {
         switch key {
-        case "launcher.aliases": ("Alias", "Command")
+        case "launcher.aliases": ("Alias", "Target")
         case "launcher.keywords": ("Keyword", "Prefix")
         case "search.weights": ("Source", "Weight")
         case "search.reserve": ("Source", "Results")
@@ -1983,15 +2114,13 @@ struct MapTable: View {
     }
 
     private func save(now: Bool = false) {
-        work?.cancel()
-        work = nil
+        model?.cancelMap(key)
         guard duplicates.isEmpty else { return }
         let out = current
         guard out != map else { return }
-        if now { return commit(out) }
-        let w = DispatchWorkItem { work = nil; commit(out) }
-        work = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: w)
+        guard let model else { return commit(out) }
+        model.queueMap(key, base: map, value: out)
+        if now { model.flushMap(key) }
     }
 
     private func bind(_ id: Row.ID, _ kp: WritableKeyPath<Row, String>) -> Binding<String> {
@@ -2006,9 +2135,11 @@ struct MapTable: View {
         let field = TextField(columns.1, text: bind(row.id, \.value)).labelsHidden().onSubmit { save(now: true) }
         if key == "launcher.aliases" {
             let q = row.value
-            field.textInputSuggestions {
-                ForEach(Commands.titles.filter { q.isEmpty || $0.localizedCaseInsensitiveContains(q) }.prefix(40), id: \.self) {
-                    Text($0).textInputCompletion($0)
+            field.focused($aliasTarget, equals: row.id).textInputSuggestions {
+                if aliasTarget == row.id {
+                    ForEach(Commands.matching(q)) { choice in
+                        Text("\(choice.title) · \(choice.id)").textInputCompletion(choice.id)
+                    }
                 }
             }
         } else {
@@ -2074,13 +2205,12 @@ struct MapTable: View {
         }
         .onChange(of: map) { _, m in
             if m != current {
-                work?.cancel()
-                work = nil
+                model?.flushMap(key)
                 load(m)
             }
         }
         .onDisappear {
-            if work != nil { save(now: true) }
+            model?.flushMap(key)
             let value = (model?.optionValue(key) as? [String: Any])?.mapValues { "\($0)" } ?? map
             let hasDraft = current != value || rows.contains(where: { $0.key.isEmpty })
             model?.mapDrafts[key] = hasDraft ? Draft(rows: rows, base: value) : nil
@@ -2103,7 +2233,7 @@ private struct LauncherShortcutControl: View {
             }
             .disabled(opt.locked)
             if let conflict = shortcut.status.conflict {
-                let active = shortcut.status.active.map { "Zwei still opens with \(label($0))." } ?? "Open Zwei from the menu bar."
+                let active = shortcut.status.active.map { "Zwei still opens with \(label($0))." } ?? "Choose another shortcut or open Zwei from Applications."
                 Text("\(label(shortcut.status.requested)) \(conflict == .system ? "is in use by macOS." : "could not be registered.") \(active)")
                     .font(.callout)
                 if conflict == .system {
@@ -2153,12 +2283,14 @@ struct HotkeyField: NSViewRepresentable {
     func updateNSView(_ v: HotkeyButton, context: Context) {
         v.chord = chord
         v.onChange = commit
+        if let label { v.setAccessibilityLabel(label) }
     }
 }
 
 final class HotkeyButton: NSButton {
     var chord = "" { didSet { if !recording { refresh() } } }
     var onChange: ((String) -> Void)?
+    private static weak var owner: HotkeyButton?
     private var recording = false
     private var monitor: Any?
     private var resign: NSObjectProtocol?
@@ -2180,9 +2312,11 @@ final class HotkeyButton: NSButton {
     }
 
     @objc private func toggle() {
-        recording.toggle()
+        if recording { return stop() }
+        Self.owner?.stop()
+        Self.owner = self
+        recording = true
         refresh()
-        guard recording else { return stop() }
         Hotkeys.suspended = true
         if let window {
             resign = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
@@ -2191,7 +2325,7 @@ final class HotkeyButton: NSButton {
         }
         Switcher.shared.suspendCapture(true)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, e.window === self.window else { return e }
+            guard let self, Self.owner === self, e.window === self.window else { return e }
             let c = Keys.chord(e)
             if !["escape", "delete"].contains(c), !Self.valid(c) {
                 NSSound.beep()
@@ -2200,24 +2334,25 @@ final class HotkeyButton: NSButton {
             }
             self.stop()
             if c == "escape" { return nil }
-            self.chord = c == "delete" ? "" : c
-            self.onChange?(self.chord)
+            self.onChange?(c == "delete" ? "" : c)
             return nil
         }
     }
 
     static func valid(_ chord: String) -> Bool {
-        let parts = chord.split(separator: "+", omittingEmptySubsequences: false)
-        if parts.count > 1 { return true }
-        return chord.count > 1 && chord.first == "f" && chord.dropFirst().allSatisfy(\.isNumber)
+        let (mods, key) = Keys.split(chord)
+        guard Keys.code(key) != nil else { return false }
+        return !mods.isEmpty || (key.count > 1 && key.first == "f" && key.dropFirst().allSatisfy(\.isNumber))
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil, recording { stop() }
+        if newWindow !== window, recording { stop() }
     }
 
     private func stop() {
+        guard Self.owner === self else { return }
+        Self.owner = nil
         recording = false
         Hotkeys.suspended = false
         Switcher.shared.suspendCapture(false)
@@ -2491,7 +2626,7 @@ private struct SettingsSidebar: View {
                     Button { Settings.openConfig() } label: { packageActionIcon("doc.text") }
                         .help("Open init.lua")
                         .accessibilityLabel("Open init.lua")
-                    Button { NSWorkspace.shared.open(URL(fileURLWithPath: Config.paths.str("config"))) } label: {
+                    Button { Config.openFolder() } label: {
                         packageActionIcon("folder")
                     }
                     .help("Open Config Folder")
@@ -2688,6 +2823,20 @@ enum OpenIn {
 
 enum Config {
     static var paths: [String: Any] { Core.dict("status").dict("paths") }
+
+    static func openFolder() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: paths.str("config")))
+    }
+
+    static func revealBackup() {
+        let file = URL(fileURLWithPath: paths.str("init")).resolvingSymlinksInPath()
+        let backup = file.deletingPathExtension().appendingPathExtension("lua.bak")
+        guard FileManager.default.fileExists(atPath: backup.path) else {
+            Toast.show("No backup yet. Zwei makes one before the first edit.", kind: "info")
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([backup])
+    }
 
     static func newPackage(in window: NSWindow?) {
         let alert = NSAlert()

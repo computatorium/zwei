@@ -21,8 +21,19 @@ local function row(id, title, subtitle, plain, icon)
            run = copy(plain), actions = { paste(plain) } }
 end
 
-local OFFLINE <const> = { title = "Exchange rates are unavailable", subtitle = "Check your internet connection, then try again",
-                          icon = CURRENCY_ICON, disabled = "No exchange rates" }
+local function retry()
+  local rates = require("zwei.builtin.calc.rates").refresh(true):join()
+  if not rates then zwei.toast("Couldn’t refresh exchange rates", { kind = "error" }) end
+  zwei.refresh()
+  return false
+end
+
+local function unavailable(code)
+  return { title = code and ("No ECB rate for " .. code) or "Exchange rates are unavailable",
+           subtitle = code and "Try another currency or refresh the rates" or "Check your internet connection and retry",
+           icon = CURRENCY_ICON, action = "Retry", keep_open = true, run = retry }
+end
+
 local LOADING <const> = { title = "Getting exchange rates…", subtitle = "European Central Bank rates from api.frankfurter.dev",
                           icon = CURRENCY_ICON, disabled = "Loading" }
 
@@ -37,7 +48,8 @@ local function others(rec, o, ctx)
   if rec.kind == "currency" then
     local Rates = require "zwei.builtin.calc.rates"
     if not rec.q.u[1].d.f then
-      if not get_rates(ctx) or not rec.q.u[1].d.f then return { OFFLINE } end
+      local r = get_rates(ctx) or Rates.current
+      if not rec.q.u[1].d.f then return { unavailable(r and rec.q.u[1].d.cur) } end
     else
       Rates.refresh()
     end
@@ -45,7 +57,12 @@ local function others(rec, o, ctx)
   local _, F = engine()
   local items = {}
   for _, a in ipairs(F.alternatives(rec, o)) do
-    local it = row(a.id, a.title, a.name, a.plain, rec.q.u and CONVERT_ICON or NUMBER_ICON)
+    local sub = a.name
+    if rec.kind == "currency" then
+      local rates = require "zwei.builtin.calc.rates"
+      if rates.current then sub = sub .. " · " .. rates.label(rates.current) end
+    end
+    local it = row(a.id, a.title, sub, a.plain, rec.q.u and CONVERT_ICON or NUMBER_ICON)
     it.keywords = { a.name }
     items[#items + 1] = it
   end
@@ -65,8 +82,23 @@ end
 
 local unsaved <const> = {}
 local function flush()
-  for name, text in pairs(unsaved) do
-    if write(name, text) then unsaved[name] = nil end
+  for name, state in pairs(unsaved) do
+    local path = file(name)
+    local current_text, err
+    if zwei.fs.exists(path) then current_text, err = zwei.fs.read(path) end
+    if err then
+      zwei.toast("Can't check the saved pad: " .. tostring(err), { kind = "error" })
+    elseif current_text ~= state.saved and current_text ~= state.text then
+      local recovery = zwei.fs.free(file(name .. " (Recovered)"))
+      local recovered = zwei.path.stem(recovery)
+      if write(recovered, state.text) then
+        state.name, state.saved, unsaved[name] = recovered, state.text, nil
+        if current() == name then zwei.store("calc").pad = recovered end
+        zwei.toast("Pad changed on disk. Saved edits to " .. recovered, { icon = PAD_ICON })
+      end
+    elseif current_text == state.text or write(name, state.text) then
+      state.saved, unsaved[name] = state.text, nil
+    end
   end
 end
 local save_soon <const> = zwei.timer.debounce(1, flush)
@@ -76,14 +108,17 @@ local function open_pad(name, line)
   flush()
   name = name or current()
   local p = file(name)
-  local text, err = unsaved[name], nil
+  local pending = unsaved[name]
+  local text, err = pending and pending.text, nil
   if text == nil and zwei.fs.exists(p) then text, err = zwei.fs.read(p) end
   if err then return zwei.toast("Can't open the pad: " .. tostring(err), { kind = "error" }) end
   zwei.store("calc").pad = name
-  local state = { text = text or "" }
+  local state = { name = name, text = text or "", saved = text }
+  if pending then state.saved = pending.saved end
   if line then
     state.text = state.text .. ((state.text == "" or state.text:sub(-1) == "\n") and "" or "\n") .. line
-    if write(name, state.text) then unsaved[name] = nil else unsaved[name] = state.text end
+    unsaved[name] = state
+    flush()
   end
   local Pad <const> = require "zwei.builtin.calc.pad"
   local Rates <const> = require "zwei.builtin.calc.rates"
@@ -91,8 +126,8 @@ local function open_pad(name, line)
   local function calculate(force)
     local o = calc.options()
     state.rates = o.money and Rates.load()
-    local due = o.money and Rates.due(force)
-    state.r, state.fx = Pad.eval(state.text, o, due and "…" or Rates.due(true) and "—" or "Rate unavailable")
+    local due = o.money and (force or Rates.due())
+    state.r, state.fx, state.missing = Pad.eval(state.text, o, due and "…" or Rates.due(true) and "—" or "Rate unavailable")
     return state.fx and due
   end
   local function update(force)
@@ -103,7 +138,7 @@ local function open_pad(name, line)
     if not state.closed then calculate() end
   end
   local function edit(text)
-    state.text, unsaved[name] = text, text
+    state.text, unsaved[state.name] = text, state
     save_soon()
     update()
   end
@@ -117,9 +152,10 @@ local function open_pad(name, line)
       update()
     end,
     ui = function()
-      local retry = state.fx and not state.waiting and Rates.due(true)
-      local status = state.rates and ("ECB rates · " .. state.rates.date) or "Getting exchange rates…"
-      if retry then status = state.rates and ("Using saved " .. status) or "Couldn’t get exchange rates" end
+      local status, old
+      if state.rates then status, old = Rates.label(state.rates) end
+      local retry = state.fx and not state.waiting and (old or not state.rates or state.missing)
+      status = status or (retry and "Couldn’t get exchange rates" or "Getting exchange rates…")
       return ui.col { gap = 0, align = "fill",
         ui.pad { value = state.text, answers = state.r.lines, spans = state.r.spans, focus = true, grow = true, on = edit },
         ui.row { hidden = not state.fx, align = "center", pad = { 4, 16, 10, 16 },
@@ -141,7 +177,7 @@ local function pads()
   for _, e in ipairs(zwei.fs.list(dir()) or {}) do
     local name = e.name:match("^(.+)%.txt$")
     if name and not e.dir then
-      local sample = unsaved[name] or zwei.fs.read(e.path, { max = 4096 }) or ""
+      local sample = unsaved[name] and unsaved[name].text or zwei.fs.read(e.path, { max = 4096 }) or ""
       local first = zwei.str.oneline(sample:match("[^\n]*%S[^\n]*") or "", 100)
       items[#items + 1] = {
         title = name, subtitle = first ~= "" and first or "Empty", icon = PAD_ICON, action = "Open",
@@ -153,6 +189,7 @@ local function pads()
               if to == "" or to == name then return end
               local moved, err = zwei.fs.move(file(name), file(to), { exclusive = true })
               if not moved then return zwei.toast(err and ("Can't rename: " .. err) or ("A pad named " .. to .. " exists"), { kind = "error" }) end
+              if unsaved[name] then unsaved[name].name = to end
               unsaved[to], unsaved[name] = unsaved[name], nil
               if current() == name then zwei.store("calc").pad = to end
               zwei.refresh()
@@ -193,9 +230,40 @@ local function uses_money(rec) return rec.kind == "currency" or (rec.r.src and r
 local function item(rec, o, rates)
   local money = uses_money(rec)
   local sub = rec.subtitle
-  if money and rates then sub = (sub and sub .. " · " or "") .. "ECB rate of " .. tostring(rates.date) end
+  local stale
+  if rec.r.rates and rates then
+    local label, old = require("zwei.builtin.calc.rates").label(rates)
+    sub, stale = (sub and sub .. " · " or "") .. label, old
+  end
   local it = row("calc", rec.title, sub, rec.plain, money and CURRENCY_ICON or rec.q.u and CONVERT_ICON or ICON)
   it.score = 90
+  local _, F = engine()
+  local q = rec.q
+  local value = q.pct and q.n * 100 or q.n
+  local precise = F.precise(value)
+  if precise then
+    if q.pct then precise = precise .. "%" end
+    local shown = tonumber((rec.plain:gsub("%%$", "")))
+    if shown and not rec.r.mixed and not rec.r.radix and shown ~= value then
+      if math.abs(shown - value) > math.abs(value) * 1e-14 then it.badge = "Rounded" end
+      it.actions[#it.actions + 1] = { "Copy Full Precision · " .. precise, icon = NUMBER_ICON, run = copy(precise) }
+    end
+    local unit = rec.unit or q.u and require("zwei.builtin.calc.units").sym(q.u, q.n == 1)
+    local answer = (o.dec == "," and precise:gsub("%.", ",") or precise) .. (unit and " " .. unit or "")
+    if rec.r.em and unit and unit:find("em") or rec.r.ppi and unit == "px" then
+      local meters = F.precise(require("zwei.builtin.calc.parse").si(q))
+      answer = (o.dec == "," and meters:gsub("%.", ",") or meters) .. " m"
+    end
+    it.actions[#it.actions + 1] = { "Continue with Answer", key = "cmd+right", icon = ICON, keep_open = true,
+      run = function() zwei.query(answer .. " ") return false end }
+  end
+  if stale then
+    it.actions[#it.actions + 1] = { "Refresh Exchange Rates", icon = "symbol:arrow.clockwise", keep_open = true, run = retry }
+  end
+  for _, note in ipairs(rec.r.notes or {}) do
+    local x = F.quantity(note[2], o)
+    it.actions[#it.actions + 1] = { "Copy " .. note[1] .. " · " .. x.short, icon = NUMBER_ICON, run = copy(x.plain) }
+  end
   it.actions[#it.actions + 1] = { "Open in Calculator", icon = PAD_ICON, run = function() open_pad(nil, rec.r.input) end }
   if rec.short ~= rec.plain then
     table.insert(it.actions, 1, { "Copy with Unit", icon = "symbol:doc.on.doc", run = copy(rec.short) })
@@ -227,25 +295,36 @@ end
 local function evaluate(text, ctx, o)
   local P, F = engine()
   local Rates = require "zwei.builtin.calc.rates"
-  local X = require "zwei.builtin.calc.qty"
   local rates = o.money and Rates.load()
-  local reads = X.rate_reads
   local ok, r, err = pcall(P.run, text, o)
   if not ok then
     zwei.log.warn("calc: " .. tostring(r))
     return nil
   end
   if o.money and err and err.rates then
-    rates = get_rates(ctx)
-    if not rates then return nil, OFFLINE end
+    rates = get_rates(ctx) or rates
+    if not rates then return nil, unavailable() end
     ok, r, err = pcall(P.run, text, o)
     if not ok then return nil end
-    if err and err.rates then return nil, OFFLINE end
-  elseif o.money and reads ~= X.rate_reads then
-    Rates.refresh()
+    if err and err.rates then return nil, unavailable(err.code) end
+  elseif o.money and r and r.rates and Rates.due() then
+    local task = Rates.refresh()
+    if task then
+      if ctx and not task:done() then
+        local old = F.result(r, o)
+        if old then ctx.set { item(old, o, rates) } end
+      end
+      local fresh = task:join()
+      if fresh then
+        rates = fresh
+        ok, r, err = pcall(P.run, text, o)
+        if not ok then return nil end
+        if err and err.rates then return nil, unavailable(err.code) end
+      end
+    end
   end
   if not r then
-    if err and err.dim then return nil, { title = err.title, subtitle = err.subtitle, icon = ICON, disabled = "Incompatible units" } end
+    if err and err.dim then return nil, { title = err.title, subtitle = err.subtitle, icon = ICON, disabled = err.title } end
     return nil
   end
   local fine, rec = pcall(F.result, r, o)
@@ -253,6 +332,7 @@ local function evaluate(text, ctx, o)
     zwei.log.warn("calc: " .. tostring(rec))
     return nil
   end
+  if not rec then return nil, { title = "Choose another number format", icon = ICON, disabled = "Unsupported format" } end
   return rec, nil, rates
 end
 
@@ -308,7 +388,7 @@ return {
   options = {
     { "precision", 10, min = 0, max = 15, title = "Decimal Places", group = "Format" },
     { "grouping", true, title = "Thousands Separators", group = "Format" },
-    { "decimal", "dot", choices = { { value = "dot", title = "1,234.5" }, { value = "comma", title = "1.234,5" } },
+    { "decimal", "system", choices = { { value = "system", title = "System" }, { value = "dot", title = "1,234.5" }, { value = "comma", title = "1.234,5" } },
       title = "Decimal Separator", group = "Format" },
     { "currency", true, title = "Convert Currencies (rates from api.frankfurter.dev)", group = "Currency" },
   },

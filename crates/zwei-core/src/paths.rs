@@ -1,6 +1,8 @@
 //! Filesystem layout. XDG-style, overridable for tests and portable installs.
 use std::path::PathBuf;
 
+mod migration;
+
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub config: PathBuf,
@@ -40,6 +42,10 @@ fn dir(var: &str, xdg: &str, fallback: &str) -> PathBuf {
     if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
         return PathBuf::from(v);
     }
+    xdg_dir(xdg, fallback)
+}
+
+fn xdg_dir(xdg: &str, fallback: &str) -> PathBuf {
     if let Some(v) = std::env::var_os(xdg).filter(|v| !v.is_empty()) {
         return PathBuf::from(v).join("zwei");
     }
@@ -50,6 +56,10 @@ impl Paths {
     pub fn discover() -> Paths {
         let config = dir("ZWEI_CONFIG_DIR", "XDG_CONFIG_HOME", ".config");
         let data = dir("ZWEI_DATA_DIR", "XDG_DATA_HOME", ".local/share");
+        Self::in_dirs(config, data)
+    }
+
+    pub(crate) fn in_dirs(config: PathBuf, data: PathBuf) -> Paths {
         Paths {
             plugins: data.join("plugins"),
             state: data.join("state"),
@@ -104,7 +114,7 @@ pub fn expand(p: &str) -> PathBuf {
     if p == "~" {
         home()
     } else if let Some(rest) = p.strip_prefix("~/") {
-        home().join(rest)
+        home().join(rest.trim_start_matches('/'))
     } else {
         PathBuf::from(p)
     }
@@ -547,6 +557,13 @@ fn rename_excl(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Resul
 mod tests {
     use super::*;
     use std::{fs, io, path::Path};
+
+    #[test]
+    fn extra_home_separators_are_relative() {
+        assert_eq!(expand("~//"), home());
+        assert_eq!(expand("~///Downloads"), home().join("Downloads"));
+        assert_eq!(expand("/Documents"), Path::new("/Documents"));
+    }
 
     #[test]
     fn cross_volume_cleanup_keeps_recreated_source() {

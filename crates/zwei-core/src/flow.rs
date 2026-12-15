@@ -220,6 +220,24 @@ fn statements(src: &str, toks: &[Tok]) -> Vec<(usize, usize, usize)> {
 }
 
 pub(crate) fn decode_string(raw: &str) -> Option<String> {
+    // Lua treats each CR, LF, CRLF or LFCR in the source as a single newline.
+    let normalized;
+    let raw = if raw.contains('\r') {
+        let mut out = String::with_capacity(raw.len());
+        let mut chars = raw.chars().peekable();
+        while let Some(c) = chars.next() {
+            if matches!(c, '\r' | '\n') {
+                chars.next_if(|&d| matches!(d, '\r' | '\n') && c != d);
+                out.push('\n');
+            } else {
+                out.push(c);
+            }
+        }
+        normalized = out;
+        &normalized
+    } else {
+        raw
+    };
     let b = raw.as_bytes();
     if let Some(level) = long_level(b, 0) {
         let bracket = level + 2;
@@ -933,24 +951,42 @@ pub fn parse(src: &str) -> JV {
     scan(src).graph
 }
 
-const LEGACY_DESIGN: &str = "zwei:designer v1";
-
-/// The form tree stored as `design = {…}` in the first Designed Form block.
-pub fn design(src: &str) -> Option<JV> {
-    parse(src)["nodes"]
-        .as_array()?
-        .iter()
-        .find(|n| n["kind"] == "designer_form")?["args"]
-        .as_array()?
-        .iter()
-        .find(|a| a["key"] == "design")?
-        .get("value")
-        .cloned()
+fn design_node(graph: &JV) -> Result<Option<&JV>, String> {
+    let mut forms = graph["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["kind"] == "designer_form");
+    let Some(node) = forms.next() else {
+        return Ok(None);
+    };
+    if forms.next().is_some() {
+        return Err("Use one Designed Form per workflow.".into());
+    }
+    let mut args = node["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["key"] == "design");
+    if let Some(arg) = args.next() {
+        if arg.get("value").is_none() || args.next().is_some() {
+            return Err(
+                "Edit this form in Lua. Use a single literal design table for visual editing."
+                    .into(),
+            );
+        }
+        return Ok(Some(&arg["value"]));
+    }
+    Ok(Some(&JV::Null))
 }
 
-/// Stores `tree` as Lua in the first Designed Form block and drops the old `zwei:designer v1` comment.
+pub fn design(src: &str) -> Result<Option<JV>, String> {
+    Ok(design_node(&parse(src))?.cloned())
+}
+
 pub fn set_design(src: &str, tree: &JV) -> Result<String, String> {
     let mut g = parse(src);
+    design_node(&g)?;
     let node = g["nodes"]
         .as_array_mut()
         .and_then(|ns| ns.iter_mut().find(|n| n["kind"] == "designer_form"))
@@ -962,9 +998,6 @@ pub fn set_design(src: &str, tree: &JV) -> Result<String, String> {
             None => args.push(arg),
         },
         None => node["args"] = json!([arg]),
-    }
-    if let Some(code) = g["code"].as_array_mut() {
-        code.retain(|c| !c["code"].as_str().unwrap_or("").contains(LEGACY_DESIGN));
     }
     render_edit(&g, Some(src))
 }
@@ -1731,6 +1764,30 @@ fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
                 }
             }
         };
+        if matches!(st.part, Part::Wire(_) | Part::Ctor | Part::Node(_))
+            && (act.is_some() || matches!(st.part, Part::Wire(_)))
+        {
+            let before = &src[st.start..st.end];
+            let after = act.as_deref().unwrap_or_default();
+            if before.contains("--") && !after.ends_with(before) {
+                let comments = |s: &str| {
+                    lex(s)
+                        .into_iter()
+                        .filter(|t| t.kind == Tk::Comment)
+                        .map(|t| text(s, &t).trim_end().to_string())
+                        .collect::<Vec<_>>()
+                };
+                let mut kept = comments(after);
+                for comment in comments(before) {
+                    let Some(i) = kept.iter().position(|c| c == &comment) else {
+                        return Some(Err(
+                            "This edit would remove a comment. Move it in Lua first.".into(),
+                        ));
+                    };
+                    kept.swap_remove(i);
+                }
+            }
+        }
         acts.push(act);
     }
     let mut after = vec![String::new(); d.stmts.len()];
@@ -1829,6 +1886,34 @@ mod tests {
     use super::*;
 
     const PREFIX: &str = "local flow = require 'zwei.flow'\nlocal f = flow.new {}\n";
+
+    #[test]
+    fn lua_line_endings() {
+        let lua = mlua::Lua::new();
+        for raw in ["[[\r\na\r\nb]]", "[=[\n\ra\rb\r\n\r]=]", "\"a\\\r\nb\""] {
+            let value: String = lua.load(raw).eval().unwrap();
+            assert_eq!(decode_string(raw).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn graph_protects_comments_and_computed_forms() {
+        let src = format!("{PREFIX}local a = f:command {{ -- title\n 'A' }}\nreturn f\n");
+        let mut graph = parse(&src);
+        graph["nodes"][0]["args"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key":"alias","value":"go"}));
+        assert!(render_edit(&graph, Some(&src)).is_err());
+        let src = format!("{PREFIX}local a = f:designer_form {{design=make()}}\nreturn f\n");
+        assert!(set_design(&src, &json!({})).is_err());
+        let src = format!(
+            "{PREFIX}local note = 'zwei:designer v1'\nlocal a = f:designer_form {{}}\nreturn f\n"
+        );
+        assert!(set_design(&src, &json!({}))
+            .unwrap()
+            .contains("local note = 'zwei:designer v1'"));
+    }
 
     #[test]
     fn formatter_keeps_executable_statements_in_order() {

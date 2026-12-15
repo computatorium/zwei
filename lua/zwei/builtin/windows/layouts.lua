@@ -40,7 +40,7 @@ local function display(f, screens)
 end
 
 local function usable(w)
-  return w.id and not w.minimized and not w.fullscreen and w.onscreen ~= false and frame(w.frame) and app_key(w)
+  return w.id and not w.minimized and w.fullscreen ~= true and w.onscreen ~= false and frame(w.frame) and app_key(w)
 end
 
 local function snapshot()
@@ -88,7 +88,7 @@ local function target(row, screens, missing)
   return { v.x + x, v.y + y, w, h }, screen.name
 end
 
-local function plan(rows, windows, screens, opts)
+local function plan(rows, windows, screens, opts, choices)
   local out, used, groups, saved = {}, {}, {}, {}
   for _, w in ipairs(windows) do
     local key = app_key(w)
@@ -99,7 +99,7 @@ local function plan(rows, windows, screens, opts)
       if usable(w) then g.eligible[#g.eligible + 1] = w end
     end
   end
-  for _, row in ipairs(rows) do
+  for i, row in ipairs(rows) do
     saved[row.key] = saved[row.key] or {}
     table.insert(saved[row.key], row)
     local dest, name = target(row, screens, opts.missing_display)
@@ -107,10 +107,15 @@ local function plan(rows, windows, screens, opts)
     out[#out + 1] = { row = row, frame = dest, display = name, candidates = g and g.eligible or {} }
     if dest and g then
       local e = out[#out]
-      e.original = unique(g.all, function(w) return same_window(row, w) end)
-      if e.original and usable(e.original) then e.window, used[e.original] = e.original, true end
+      local selected = row
+      if choices then selected = choices[i] end
+      if selected then
+        e.original = unique(g.all, function(w) return same_window(selected, w) end)
+        if e.original and usable(e.original) and not used[e.original] then e.window, used[e.original] = e.original, true end
+      end
     end
   end
+  if choices then return out, used end
   for _, e in ipairs(out) do
     local row = e.row
     if e.frame and not e.original and #e.candidates > 0 then
@@ -126,12 +131,38 @@ local function plan(rows, windows, screens, opts)
   return out, used
 end
 
-local function bounds(f) return { f.x, f.y, f.w, f.h } end
-
 local function remember(changes)
   if #changes == 0 or zwei.opt.windows.saved.undo == false then return end
   history[#history + 1] = changes
   if #history > 10 then table.remove(history, 1) end
+end
+
+local function move(w, position, changes, gap)
+  local track = w._started and zwei.opt.windows.saved.undo ~= false
+  local ok, before = w:move(position, { animate = gap ~= nil and zwei.opt.windows.animate, gap = gap, _track = track })
+  if before then changes[#changes + 1] = { window = w, frame = before } end
+  return ok
+end
+
+local function single(w, position, gap)
+  local changes = {}
+  local ok = move(w, position, changes, gap)
+  remember(changes)
+  if not ok then zwei.fail("Couldn’t move this window") end
+end
+
+local function cycle(w, side, gap)
+  if not zwei.opt.windows.cycle or side ~= "left" and side ~= "right" or not frame(w.frame) then return side end
+  local screen = display(w.frame, zwei.screen.list())
+  if not screen then return side end
+  local v, f = screen.visible, w.frame
+  local function near(a, b) return math.abs(a - b) <= 1 end
+  local edge = side == "left" and near(f.x, v.x + gap / 2) or side == "right" and near(f.x + f.w, v.x + v.w - gap / 2)
+  if edge and near(f.y, v.y + gap / 2) and near(f.h, v.h - gap) then
+    if near(f.w, v.w / 2 - gap) then return side .. "-two-thirds" end
+    if near(f.w, 2 * v.w / 3 - gap) then return side .. "-third" end
+  end
+  return side
 end
 
 function M.move(position)
@@ -139,10 +170,36 @@ function M.move(position)
   if not zwei.has("perm:accessibility") then zwei.fail("Allow Accessibility access to move windows") end
   local w = win.front()
   if not w then zwei.fail("Focus a window to move it") end
-  local before = frame(w.frame) and bounds(w.frame)
-  local moved = w:move(position, { animate = zwei.opt.windows.animate, gap = zwei.opt.windows.gap })
-  if w._started and before then remember { { window = w, frame = before } } end
-  if not moved then zwei.fail("Couldn’t move this window") end
+  local gap = zwei.opt.windows.gap or 0
+  single(w, cycle(w, position, gap), gap)
+end
+
+local function window_icon(w)
+  return w.path and ("app:" .. w.path) or "symbol:macwindow"
+end
+
+function M.resize(selected)
+  if not selected then zwei.hide() end
+  local w = selected or win.front()
+  if not w or not usable(w) or not w._started then zwei.fail("Choose a visible window to resize") end
+  local size = zwei.form({
+    { "Width (pt)", w.frame.w, key = "w", type = "number" },
+    { "Height (pt)", w.frame.h, key = "h", type = "number" },
+  }, { title = "Resize Window", prompt = w.app, icon = window_icon(w), ok = "Resize" })
+  if not size then return end
+  local _ <close> = lock()
+  local open = win.list { pid = w.pid, layout = true }
+  local current = unique(open, function(c) return same_window(w, c) end)
+  local screen = current and usable(current) and display(current.frame, zwei.screen.list())
+  if not screen or not frame(screen.visible) then zwei.fail("This window is no longer available") end
+  local v, f = screen.visible, current.frame
+  if not (size.w >= 1 and size.h >= 1 and size.w <= v.w and size.h <= v.h) then
+    zwei.fail(("Enter a size from 1 × 1 to %g × %g points"):format(v.w, v.h))
+  end
+  local x = math.max(v.x, math.min(f.x, v.x + v.w - size.w))
+  local y = math.max(v.y, math.min(f.y, v.y + v.h - size.h))
+  zwei.hide()
+  single(current, { x, y, size.w, size.h }, 0)
 end
 
 function M.undo()
@@ -171,21 +228,16 @@ end
 
 local function restore(rows, choices)
   local _ <close> = lock()
-  local pending, used = plan(rows, windows(), zwei.screen.list(), zwei.opt.windows.saved)
+  local pending = plan(rows, windows(), zwei.screen.list(), zwei.opt.windows.saved, choices)
   local changes, moved, skipped, failed = {}, 0, 0, 0
-  for i, e in ipairs(pending) do
+  for _, e in ipairs(pending) do
     local w = e.window
-    if not w and choices and choices[i] then
-      local chosen = unique(e.candidates, function(c) return same_window(choices[i], c) end)
-      if chosen and not used[chosen] then w, used[chosen] = chosen, true end
-    end
     if not e.frame or not w then
       skipped = skipped + 1
     elseif alike(w.frame, { x = e.frame[1], y = e.frame[2], w = e.frame[3], h = e.frame[4] }) then
       moved = moved + 1
     else
-      if w._started then changes[#changes + 1] = { window = w, frame = bounds(w.frame) } end
-      if w:move(e.frame) then moved = moved + 1 else failed = failed + 1 end
+      if move(w, e.frame, changes) then moved = moved + 1 else failed = failed + 1 end
     end
   end
   remember(changes)
@@ -197,39 +249,42 @@ end
 
 local function label(w) return w.title and w.title ~= "" and w.title or w.app end
 
-local function window_icon(w)
-  return w.path and ("app:" .. w.path) or "symbol:macwindow"
+local function geometry(w)
+  local f = w.frame
+  return ("%d × %d at %d, %d"):format(math.floor(f.w), math.floor(f.h), math.floor(f.x), math.floor(f.y))
 end
 
 local function review(name, rows)
   local pending, used = plan(rows, windows(), zwei.screen.list(), zwei.opt.windows.saved)
   local choices = {}
+  for i, e in ipairs(pending) do choices[i] = e.window end
   local function items()
     local out = { { title = "Restore Layout", icon = icon, run = function() zwei.hide(); restore(rows, choices) end } }
     for i, e in ipairs(pending) do
-      local w = e.window or choices[i]
+      local w = choices[i]
       local subtitle = e.row.app .. " · " .. (e.display or "Display unavailable")
       local entry = { title = label(e.row), subtitle = subtitle, icon = window_icon(e.row), keep_open = true }
       if w then
-        entry.badge = e.window and "Ready" or "Selected"
+        entry.badge = e.window == w and "Ready" or "Selected"
+        entry.subtitle = subtitle .. " · " .. label(w) .. " · " .. geometry(w)
+      elseif choices[i] == false then
+        entry.badge = "Skipped"
       elseif #e.candidates == 0 then
         entry.badge = "Window unavailable"
       end
-      if e.frame and not e.window and #e.candidates > 0 then
+      if e.frame and #e.candidates > 0 then
         entry.run = function()
           local candidates = { { title = "Skip Window", icon = "symbol:minus" } }
           for _, c in ipairs(e.candidates) do
             if not used[c] or choices[i] == c then
-              local f = c.frame
-              candidates[#candidates + 1] = { title = label(c), subtitle = ("%d × %d at %d, %d"):format(
-                math.floor(f.w), math.floor(f.h), math.floor(f.x), math.floor(f.y)), icon = window_icon(c), window = c }
+              candidates[#candidates + 1] = { title = label(c), subtitle = geometry(c), icon = window_icon(c), window = c }
             end
           end
           local picked = zwei.pick(candidates, { title = label(e.row), placeholder = "Choose an open window" })
           if picked then
             if choices[i] then used[choices[i]] = nil end
             if picked.window then used[picked.window] = true end
-            choices[i] = picked.window
+            choices[i] = picked.window or false
             zwei.refresh()
           end
         end

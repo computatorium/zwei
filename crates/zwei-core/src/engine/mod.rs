@@ -5,16 +5,26 @@ pub mod rank;
 mod view;
 
 pub(crate) use act::ActionSnapshot;
-pub use act::{activate, activate_action, close_actions, detail, open_actions};
+pub use act::{activate, activate_action, close_actions, detail, open_actions, preview};
 pub use query::{alias_conflicts, query};
+pub(crate) use query::{query_prefix, source_eligible, Policy};
 pub use view::{pop_view, push_view, reset_views, view_info, View};
 
 use crate::conv::{bool_field, num_field, str_field};
 use crate::state::{Client, State, Timer};
 use mlua::{Function, Lua, RegistryKey, Table, Value as LV};
 use nucleo_matcher::Utf32String;
+use std::cell::{Ref, RefMut};
 use std::collections::BTreeMap;
 use std::time::Instant;
+
+#[cfg(test)]
+pub(crate) fn test_state() -> std::rc::Rc<State> {
+    let dir = std::env::temp_dir().join(format!("zwei-query-test-{}", std::process::id()));
+    let paths = crate::paths::Paths::in_dirs(dir.clone(), dir);
+    let (tx, _) = std::sync::mpsc::channel();
+    State::new(paths, None, crate::state::Spawner { tx, host: None })
+}
 
 #[derive(Default)]
 pub struct Item {
@@ -26,6 +36,12 @@ pub struct Item {
     pub aliases: Box<[Box<str>]>,
     pub boost: f32,
     pub disabled: bool,
+}
+
+impl Item {
+    fn identity(&self) -> &str {
+        self.key.as_deref().unwrap_or(&self.id)
+    }
 }
 
 pub(crate) fn alias_key(text: &str) -> String {
@@ -57,10 +73,22 @@ fn alias_index(items: &[Item]) -> AliasIndex {
 pub struct Dynamic {
     aliases: AliasIndex,
     request: u64,
+    timer: Option<u64>,
     pub revision: u64,
     pub text: String,
     pub items: Vec<Item>,
     pub table: Option<RegistryKey>,
+}
+
+impl Dynamic {
+    fn clear(&mut self, st: &State) {
+        if let Some(id) = self.timer {
+            if st.timers.borrow_mut().remove(&id).is_some() {
+                st.timer_queue.cancel(id);
+            }
+        }
+        *self = Self::default();
+    }
 }
 
 #[derive(Default)]
@@ -71,7 +99,10 @@ pub(crate) struct QueryActivity {
 
 pub(crate) fn query_activity(st: &State, client: Client) -> QueryActivity {
     let mut activity = QueryActivity::default();
+    let results = st.results.borrow();
+    let loading = &results[client as usize].loading;
     for s in st.sources.borrow().iter() {
+        activity.pending |= s.loading && loading.contains(&s.uid);
         let query = &s.dynamic[client as usize];
         if query.request != 0 {
             activity.active += 1;
@@ -107,6 +138,17 @@ pub struct Source {
     pub dynamic: [Dynamic; 2],
 }
 
+impl Source {
+    fn needs_load(&self) -> bool {
+        self.has_items
+            && !self.loading
+            && (self.dirty
+                || self
+                    .loaded
+                    .is_none_or(|t| self.ttl > 0.0 && t.elapsed().as_secs_f64() > self.ttl))
+    }
+}
+
 struct Owner<'a>(&'a State, String);
 
 impl Drop for Owner<'_> {
@@ -115,9 +157,20 @@ impl Drop for Owner<'_> {
     }
 }
 
+fn source(st: &State, uid: u64) -> Option<Ref<'_, Source>> {
+    let i = *query::policy(st).by_uid.get(&uid)?;
+    Some(Ref::map(st.sources.borrow(), |sources| &sources[i]))
+}
+
+fn source_mut(st: &State, uid: u64) -> Option<RefMut<'_, Source>> {
+    let i = *query::policy(st).by_uid.get(&uid)?;
+    Some(RefMut::map(st.sources.borrow_mut(), |sources| {
+        &mut sources[i]
+    }))
+}
+
 fn source_owner(st: &State, uid: u64) -> Option<Owner<'_>> {
-    let sources = st.sources.borrow();
-    let source = sources.iter().find(|s| s.uid == uid)?;
+    let source = source(st, uid)?;
     if source.owner == *st.owner.borrow() {
         return None;
     }
@@ -153,7 +206,6 @@ fn extract(source: &str, v: &LV) -> Item {
         title: Utf32String::from(title.as_str()),
         ..Default::default()
     };
-    let mut key = String::new();
     if let Some(t) = t {
         item.extra = match t.raw_get::<LV>("keywords") {
             Ok(LV::String(s)) => Some(s.to_string_lossy()),
@@ -186,7 +238,7 @@ fn extract(source: &str, v: &LV) -> Item {
             t.raw_get::<LV>("disabled"),
             Ok(LV::Nil | LV::Boolean(false))
         );
-        key = str_field(t, "id");
+        let key = str_field(t, "id");
         if key.is_empty() {
             for k in ["file", "url"] {
                 let v = str_field(t, k);
@@ -196,14 +248,10 @@ fn extract(source: &str, v: &LV) -> Item {
                 }
             }
         } else {
-            item.key = Some(key.clone().into());
+            item.key = Some(key.into());
         }
     }
-    item.id = format!(
-        "{source}\u{1f}{}",
-        if key.is_empty() { &title } else { &key }
-    )
-    .into();
+    item.id = format!("{source}\u{1f}{}", item.key.as_deref().unwrap_or(&title)).into();
     if !title.is_ascii() {
         item.display = Some(title.into());
     }
@@ -251,11 +299,15 @@ pub fn register_source(lua: &Lua, st: &State, spec: Table) -> mlua::Result<u64> 
         dynamic: Default::default(),
         name,
     };
+    st.search_policy.take();
     let uid = src.uid;
     let mut sources = st.sources.borrow_mut();
     if let Some(pos) = sources.iter().position(|s| s.name == src.name) {
-        let old = std::mem::replace(&mut sources[pos], src);
+        let mut old = std::mem::replace(&mut sources[pos], src);
         drop(sources);
+        for query in &mut old.dynamic {
+            query.clear(st);
+        }
         cancel_dynamic(st, old.uid, None);
     } else {
         sources.push(src);
@@ -265,7 +317,16 @@ pub fn register_source(lua: &Lua, st: &State, spec: Table) -> mlua::Result<u64> 
 }
 
 pub fn remove_source(lua: &Lua, st: &State, uid: u64) {
-    st.sources.borrow_mut().retain(|s| s.uid != uid);
+    st.sources.borrow_mut().retain_mut(|s| {
+        if s.uid != uid {
+            return true;
+        }
+        for query in &mut s.dynamic {
+            query.clear(st);
+        }
+        false
+    });
+    st.search_policy.take();
     st.empty_rank.take();
     st.ui_dirty.set(true);
     cancel_dynamic(st, uid, None);
@@ -277,6 +338,7 @@ pub fn mark_dirty(st: &State, name: Option<&str>) {
 }
 
 pub fn option_changed(st: &State, key: &str) {
+    st.search_policy.take();
     invalidate(st, None, false);
     st.host_call("config.changed", &serde_json::json!({ "key": key }));
 }
@@ -292,7 +354,9 @@ fn invalidate(st: &State, name: Option<&str>, refresh_items: bool) {
             if s.dynamic.iter().all(|d| d.request == 0) {
                 return None;
             }
-            s.dynamic = Default::default();
+            for query in &mut s.dynamic {
+                query.clear(st);
+            }
             Some(s.uid)
         })
         .collect();
@@ -303,19 +367,12 @@ fn invalidate(st: &State, name: Option<&str>, refresh_items: bool) {
 }
 
 fn store(lua: &Lua, st: &State, uid: u64, table: Table) {
-    let Some(name) = st
-        .sources
-        .borrow()
-        .iter()
-        .find(|s| s.uid == uid)
-        .map(|s| s.name.clone())
-    else {
+    let Some(name) = source(st, uid).map(|s| s.name.clone()) else {
         return;
     };
     let items = extract_all(&name, &table);
     let key = lua.create_registry_value(table).ok();
-    let mut sources = st.sources.borrow_mut();
-    if let Some(s) = sources.iter_mut().find(|s| s.uid == uid) {
+    if let Some(mut s) = source_mut(st, uid) {
         s.table = key;
         s.aliases = alias_index(&items);
         s.items = items;
@@ -329,12 +386,10 @@ fn store(lua: &Lua, st: &State, uid: u64, table: Table) {
 /// served from the old items and refreshed off the keystroke.
 pub fn ensure_loaded(lua: &Lua, st: &State, uid: u64, inline: bool) {
     let spec = {
-        let mut sources = st.sources.borrow_mut();
-        let Some(s) = sources.iter_mut().find(|s| s.uid == uid) else {
+        let Some(mut s) = source_mut(st, uid) else {
             return;
         };
-        let expired = s.ttl > 0.0 && s.loaded.is_some_and(|t| t.elapsed().as_secs_f64() > s.ttl);
-        if !s.has_items || s.loading || !(s.dirty || s.loaded.is_none() || expired) {
+        if !s.needs_load() {
             return;
         }
         if s.loaded.is_some() && !inline {
@@ -342,13 +397,7 @@ pub fn ensure_loaded(lua: &Lua, st: &State, uid: u64, inline: bool) {
             let (sp, epoch) = (st.spawner.clone(), st.epoch.get());
             sp.post(Box::new(move |core| {
                 if core.st.epoch.get() == epoch {
-                    if let Some(s) = core
-                        .st
-                        .sources
-                        .borrow_mut()
-                        .iter_mut()
-                        .find(|s| s.uid == uid)
-                    {
+                    if let Some(mut s) = source_mut(&core.st, uid) {
                         s.loading = false;
                     }
                     ensure_loaded(&core.lua(), &core.st, uid, true);
@@ -360,7 +409,10 @@ pub fn ensure_loaded(lua: &Lua, st: &State, uid: u64, inline: bool) {
         s.loading = true;
         match lua.registry_value::<Table>(&s.spec) {
             Ok(t) => t,
-            Err(_) => return,
+            Err(_) => {
+                s.loading = false;
+                return;
+            }
         }
     };
     match spec.raw_get::<LV>("items") {
@@ -375,18 +427,23 @@ pub fn ensure_loaded(lua: &Lua, st: &State, uid: u64, inline: bool) {
             let tramp = st.tramp.borrow().as_ref().map(|t| t.items.clone());
             let res = set.and_then(|set| match tramp {
                 Some(t) => t.call::<()>((f, set)),
-                None => Ok(()),
+                None => Err(mlua::Error::runtime("source loader is unavailable")),
             });
-            if let Err(e) = res {
+            if let Err(e) = &res {
                 st.report("source", &e.to_string());
             }
-            if let Some(s) = st.sources.borrow_mut().iter_mut().find(|s| s.uid == uid) {
-                if s.loaded.is_none() {
-                    s.loaded = Some(Instant::now());
+            if let Some(mut s) = source_mut(st, uid) {
+                if res.is_err() {
+                    s.loading = false;
                 }
+                s.loaded.get_or_insert_with(Instant::now);
             }
         }
-        _ => {}
+        _ => {
+            if let Some(mut s) = source_mut(st, uid) {
+                s.loading = false;
+            }
+        }
     }
 }
 
@@ -399,11 +456,8 @@ fn set_dynamic(
     table: Option<Table>,
 ) -> bool {
     let slot = client as usize;
-    let Some(name) = st
-        .sources
-        .borrow()
-        .iter()
-        .find(|s| s.uid == uid && s.dynamic[slot].request == request)
+    let Some(name) = source(st, uid)
+        .filter(|s| s.dynamic[slot].request == request)
         .map(|s| s.name.clone())
     else {
         return false;
@@ -413,8 +467,7 @@ fn set_dynamic(
         .map(|t| extract_all(&name, t))
         .unwrap_or_default();
     let key = table.and_then(|t| lua.create_registry_value(t).ok());
-    let mut sources = st.sources.borrow_mut();
-    let Some(s) = sources.iter_mut().find(|s| s.uid == uid) else {
+    let Some(mut s) = source_mut(st, uid).filter(|s| s.dynamic[slot].request == request) else {
         return false;
     };
     let dynamic = &mut s.dynamic[slot];
@@ -428,11 +481,10 @@ fn set_dynamic(
 pub fn call_dynamic(lua: &Lua, st: &State, uid: u64, client: Client, request: u64) {
     let slot = client as usize;
     let found = {
-        let sources = st.sources.borrow();
-        sources
-            .iter()
-            .find(|s| s.uid == uid && s.dynamic[slot].request == request)
-            .and_then(|s| {
+        source_mut(st, uid)
+            .filter(|s| s.dynamic[slot].request == request)
+            .and_then(|mut s| {
+                s.dynamic[slot].timer = None;
                 Some((
                     lua.registry_value::<Table>(&s.spec).ok()?,
                     s.name.clone(),
@@ -470,6 +522,7 @@ pub fn call_dynamic(lua: &Lua, st: &State, uid: u64, client: Client, request: u6
         }
     })();
     if let Err(e) = res {
+        set_dynamic(lua, st, uid, client, request, None);
         st.report("source", &e.to_string());
     }
 }
@@ -477,36 +530,53 @@ pub fn call_dynamic(lua: &Lua, st: &State, uid: u64, client: Client, request: u6
 pub fn run_dynamic(lua: &Lua, st: &State, uid: u64, client: Client, text: &str) {
     let request = st.next_id();
     let (debounce, replacing) = {
-        let mut sources = st.sources.borrow_mut();
-        let Some(s) = sources.iter_mut().find(|s| s.uid == uid) else {
+        let Some(mut s) = source_mut(st, uid) else {
             return;
         };
+        let debounce = s.debounce;
         let dynamic = &mut s.dynamic[client as usize];
         if dynamic.request != 0 && dynamic.text == text {
             return;
         }
         let replacing = dynamic.request != 0;
-        *dynamic = Dynamic {
-            request,
-            text: text.to_owned(),
-            ..Default::default()
-        };
-        (s.debounce, replacing)
+        dynamic.clear(st);
+        dynamic.request = request;
+        dynamic.text.push_str(text);
+        if debounce > 0.0 {
+            dynamic.timer = Some(st.after(
+                Timer::Debounce {
+                    source: uid,
+                    client,
+                    request,
+                },
+                debounce,
+            ));
+        }
+        (debounce, replacing)
     };
     if replacing {
         cancel_dynamic(st, uid, Some(client));
     }
-    if debounce > 0.0 {
-        st.after(
-            Timer::Debounce {
-                source: uid,
-                client,
-                request,
-            },
-            debounce,
-        );
-    } else {
+    if debounce <= 0.0 {
         call_dynamic(lua, st, uid, client, request);
+    }
+}
+
+pub(crate) fn cancel_inactive(st: &State, client: Client, active: &[bool]) {
+    let slot = client as usize;
+    let inactive: Vec<_> = st
+        .sources
+        .borrow_mut()
+        .iter_mut()
+        .enumerate()
+        .filter(|(i, s)| !active.get(*i).copied().unwrap_or(false) && s.dynamic[slot].request != 0)
+        .map(|(_, s)| {
+            s.dynamic[slot].clear(st);
+            s.uid
+        })
+        .collect();
+    for uid in inactive {
+        cancel_dynamic(st, uid, Some(client));
     }
 }
 
@@ -519,29 +589,43 @@ fn cancel_dynamic(st: &State, uid: u64, client: Option<Client>) {
     }
 }
 
-pub fn prewarm(lua: &Lua, st: &State) {
-    let uids: Vec<u64> = st
-        .sources
-        .borrow()
+pub fn prewarm(st: &State) {
+    let epoch = st.epoch.get();
+    let policy = query::policy(st);
+    let sources = st.sources.borrow();
+    let mut jobs: Vec<_> = policy
+        .root
         .iter()
-        .filter(|s| s.root && s.prefix.is_empty() && s.has_items)
-        .map(|s| s.uid)
+        .copied()
+        .filter(|&i| policy.rules[i].items == Some(0))
         .collect();
-    for uid in uids {
-        ensure_loaded(lua, st, uid, true);
+    jobs.sort_by_key(|&i| sources[i].name != "apps");
+    for i in jobs {
+        let uid = sources[i].uid;
+        st.spawner.post(Box::new(move |core| {
+            let st = &core.st;
+            if st.epoch.get() != epoch || st.reload_pending.get() {
+                return;
+            }
+            let policy = query::policy(st);
+            if policy
+                .by_uid
+                .get(&uid)
+                .is_some_and(|&i| policy.rules[i].root && policy.rules[i].items == Some(0))
+            {
+                ensure_loaded(&core.lua(), st, uid, true);
+            }
+        }));
     }
 }
 
 pub fn source_spec(lua: &Lua, st: &State, uid: u64) -> Option<Table> {
-    let sources = st.sources.borrow();
-    lua.registry_value::<Table>(&sources.iter().find(|s| s.uid == uid)?.spec)
-        .ok()
+    lua.registry_value::<Table>(&source(st, uid)?.spec).ok()
 }
 
 pub fn lua_item(lua: &Lua, st: &State, client: Client, r: &ResultRef) -> Option<LV> {
     let (table, name) = {
-        let sources = st.sources.borrow();
-        let s = sources.iter().find(|s| s.uid == r.source)?;
+        let s = source(st, r.source)?;
         let key = if let Some(revision) = r.dynamic {
             let dynamic = &s.dynamic[client as usize];
             if dynamic.revision != revision {

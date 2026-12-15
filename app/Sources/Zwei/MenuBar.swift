@@ -54,7 +54,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             items[id] = item
         }
         apply(id, redraw: true)
-        installScroll()
+        if a.bool("scroll") { installScroll() }
     }
 
     func set(_ a: [String: Any]) {
@@ -62,12 +62,13 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         guard var s = specs[id] else { return }
         for (k, v) in a { s[k] = v }
         specs[id] = s
-        let shape = ["w", "template", "frames", "drawn"].contains { a[$0] != nil }
+        let shape = ["w", "template", "frames", "fps", "drawn"].contains { a[$0] != nil }
         if shape {
             shots[id] = nil
             loops[id] = nil
         }
         apply(id, redraw: shape || a["hidden"] as? Bool == false)
+        if a["scroll"] != nil || (s.bool("scroll") && a["hidden"] != nil) { installScroll() }
         if menuID == id { scheduleMenuRefresh() }
     }
 
@@ -84,7 +85,9 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         shots[id] = nil
         loops[id] = nil
         more[id] = nil
+        scrolls[id] = nil
         animate(id, false)
+        installScroll()
     }
 
     func reset() {
@@ -101,7 +104,13 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             item.isVisible = !hidden
             quiet = false
         }
-        if hidden { return animate(id, false) }
+        if hidden {
+            if menuID == id { menu?.cancelTracking() }
+            scrolls[id] = nil
+            loops[id] = nil
+            shots[id] = nil
+            return animate(id, false)
+        }
         let tip = s.str("tooltip")
         b.toolTip = tip.isEmpty ? nil : tip
         b.setAccessibilityLabel([s.str("name"), s.str("title")].filter { !$0.isEmpty }.joined(separator: ", "))
@@ -109,6 +118,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             iconSpecs[id] = nil
             if redraw || b.image == nil { draw(id, frame: nil) }
         } else {
+            if anim[id] != nil { animate(id, false) }
             let spec = s.str("icon")
             if iconSpecs[id] != spec {
                 iconSpecs[id] = spec
@@ -136,8 +146,13 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
 
     func redraw(_ id: String) { draw(id, frame: nil) }
 
+    private func fps(_ s: [String: Any]) -> Double {
+        let rate = s.num("fps", 30)
+        return rate.isFinite ? min(60, max(1, rate)) : 30
+    }
+
     private func phase(_ s: [String: Any]) -> Int {
-        Int(CACurrentMediaTime() * s.num("fps", 30)) % max(1, s.int("frames"))
+        Int(CACurrentMediaTime() * fps(s)) % max(1, s.int("frames"))
     }
 
     private func draw(_ id: String, frame: Int?) {
@@ -156,7 +171,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             more[id] = m
             if w >= 1, let p, len > 0 {
                 img = image(id, Data(bytes: p, count: len), w, h, s.bool("template", true))
-                if loop { loops[id, default: [:]][f] = img }
+                if loop && s.int("frames") <= 96 { loops[id, default: [:]][f] = img }
             }
         }
         if b.image !== img {
@@ -197,7 +212,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         } else {
             anim[id] = nil
         }
-        let r = anim.keys.compactMap { specs[$0]?.num("fps", 30) }.max() ?? 0
+        let r = anim.keys.compactMap { specs[$0].map(fps) }.max() ?? 0
         guard r != rate else { return }
         rate = r
         ticker?.invalidate()
@@ -213,8 +228,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         let now = CACurrentMediaTime()
         for (id, last) in anim {
             guard let s = specs[id] else { continue }
-            let fps = s.num("fps", 30)
-            guard now - last >= 1 / fps - 0.008 else { continue }
+            guard now - last >= 1 / fps(s) - 0.008 else { continue }
             anim[id] = now
             draw(id, frame: s.int("frames") > 0 ? phase(s) : nil)
         }
@@ -356,7 +370,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             if a.bool("separator") || b.bool("separator") {
                 guard a.bool("separator") == b.bool("separator") else { return false }
             } else if !a.str("header").isEmpty || !b.str("header").isEmpty {
-                guard a.str("header") == b.str("header") else { return false }
+                guard !a.str("header").isEmpty, !b.str("header").isEmpty else { return false }
             } else {
                 let identity = a.str("identity")
                 guard !identity.isEmpty, identity == b.str("identity"), identities.insert(identity).inserted,
@@ -372,9 +386,13 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
     }
 
     private func patch(_ m: NSMenu, _ list: [[String: Any]]) {
-        for (it, a) in zip(m.items, list) where a["ref"] != nil {
-            if let slider = it.view as? BarSlider {
-                slider.setValue(a.num("slider"))
+        for (it, a) in zip(m.items, list) {
+            if !a.str("header").isEmpty {
+                it.title = a.str("header")
+            } else if a["ref"] == nil {
+                continue
+            } else if let slider = it.view as? BarSlider {
+                slider.apply(a)
             } else {
                 Menus.key(it, a.str("key"))
                 Menus.apply(it, a)
@@ -459,6 +477,9 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
     func op(_ a: [String: Any]) -> Any? {
         switch a.str("op") {
         case "clock": return Date().timeIntervalSince1970
+        case "ampm": return DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .autoupdatingCurrent)?.contains("a") ?? false
+        case "decimal": return Locale.autoupdatingCurrent.decimalSeparator ?? "."
+        case "dark": return UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
         case "open": DispatchQueue.main.async { self.open(a.str("id")) }
         case "close": DispatchQueue.main.async { if self.popID == a.str("id") { self.popover?.performClose(nil) } }
         case "stats": return Sensors.stats()
@@ -471,10 +492,15 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
     }
 
     private func installScroll() {
+        if !specs.values.contains(where: { $0.bool("scroll") && !$0.bool("hidden") }) {
+            monitor.map(NSEvent.removeMonitor)
+            monitor = nil
+            return
+        }
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
-            guard let self else { return e }
-            for (id, item) in self.items where item.button?.window === e.window {
+            guard let self, let window = e.window else { return e }
+            for (id, item) in self.items where item.isVisible && item.button?.window === window && self.specs[id]?.bool("scroll") == true {
                 let dy = e.scrollingDeltaY
                 guard dy != 0 else { return nil }
                 if self.scrolls[id] == nil {
@@ -505,7 +531,8 @@ final class BarSlider: NSView {
         let minValue = a.num("min"), maxValue = a.num("max", 1)
         slider.minValue = minValue.isFinite ? minValue : 0
         slider.maxValue = maxValue.isFinite ? max(slider.minValue, maxValue) : max(slider.minValue, 1)
-        setValue(a.num("slider"))
+        slider.setAccessibilityLabel(label)
+        apply(a)
         slider.isContinuous = true
         slider.controlSize = .small
         slider.target = self
@@ -538,7 +565,11 @@ final class BarSlider: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func setValue(_ value: Double) {
+    func apply(_ a: [String: Any]) {
+        let reason = a.str("disabled")
+        slider.isEnabled = reason.isEmpty
+        slider.toolTip = reason.isEmpty ? nil : reason
+        let value = a.num("slider")
         guard value.isFinite else { return }
         let next = min(slider.maxValue, max(slider.minValue, value))
         if next != slider.doubleValue { slider.doubleValue = next }
@@ -552,6 +583,7 @@ final class BarSlider: NSView {
     }
 
     @objc private func moved() {
+        guard slider.isEnabled else { return }
         var v = slider.doubleValue
         let min = slider.minValue, max = slider.maxValue
         if step > 0, v > min, v < max {
@@ -622,10 +654,12 @@ enum Sensors {
 
     static func stats() -> [String: Any] {
         var out: [String: Any] = [:]
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
         var load = host_cpu_load_info()
         var n = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.stride / MemoryLayout<integer_t>.stride)
         let ok = withUnsafeMutablePointer(to: &load) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &n) }
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { host_statistics(host, HOST_CPU_LOAD_INFO, $0, &n) }
         }
         if ok == KERN_SUCCESS {
             let t = load.cpu_ticks
@@ -636,7 +670,7 @@ enum Sensors {
         var vm = vm_statistics64()
         var m = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
         let ok2 = withUnsafeMutablePointer(to: &vm) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(m)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &m) }
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(m)) { host_statistics64(host, HOST_VM_INFO64, $0, &m) }
         }
         if ok2 == KERN_SUCCESS {
             let page = Double(vm_kernel_page_size)
@@ -684,9 +718,11 @@ enum Sensors {
         for ps in list {
             guard let d = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any],
                   d[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
-            let cur = d[kIOPSCurrentCapacityKey] as? Int ?? 0, cap = d[kIOPSMaxCapacityKey] as? Int ?? 100
+            guard let cur = d[kIOPSCurrentCapacityKey] as? Int, cur >= 0 else { continue }
+            let cap = d[kIOPSMaxCapacityKey] as? Int ?? 100
+            guard cap > 0 else { continue }
             var out: [String: Any] = [
-                "percent": cap > 0 ? Int((Double(cur) / Double(cap) * 100).rounded()) : cur,
+                "percent": Int((Double(min(cur, cap)) / Double(cap) * 100).rounded()),
                 "charging": d[kIOPSIsChargingKey] as? Bool ?? false,
                 "charged": d[kIOPSIsChargedKey] as? Bool ?? false,
                 "plugged": d[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue,
@@ -720,7 +756,7 @@ enum Sensors {
 
     static func zones(_ ids: [String]) -> [[String: Any]] {
         let now = Date()
-        let here = Calendar.current.dateComponents([.year, .month, .day], from: now)
+        let here = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: now)
         return ids.compactMap { id in
             guard let tz = TimeZone(identifier: id) else { return nil }
             clock.timeZone = tz
@@ -738,11 +774,21 @@ enum Sensors {
 
     static func focus() -> [String: Any] {
         let dir = NSHomeDirectory() + "/Library/DoNotDisturb/DB/"
-        guard let data = FileManager.default.contents(atPath: dir + "Assertions.json") else { return ["error": "Needs Full Disk Access"] }
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let recs = ((json?["data"] as? [[String: Any]])?.first?["storeAssertionRecords"] as? [[String: Any]]) ?? []
-        guard let mode = (recs.first?["assertionDetails"] as? [String: Any])?["assertionDetailsModeIdentifier"] as? String
-        else { return ["on": false] }
+        let data: Data
+        do {
+            data = try Data(contentsOf: URL(fileURLWithPath: dir + "Assertions.json"))
+        } catch CocoaError.fileReadNoPermission {
+            return ["error": "Needs Full Disk Access"]
+        } catch {
+            return ["error": "Could not read Focus status"]
+        }
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let groups = json["data"] as? [[String: Any]], !groups.isEmpty else { return ["error": "Could not read Focus status"] }
+        let lists = groups.compactMap { $0["storeAssertionRecords"] as? [[String: Any]] }
+        guard lists.count == groups.count else { return ["error": "Unknown Focus status format"] }
+        guard let rec = lists.lazy.flatMap({ $0 }).first else { return ["on": false] }
+        guard let mode = (rec["assertionDetails"] as? [String: Any])?["assertionDetailsModeIdentifier"] as? String, !mode.isEmpty
+        else { return ["error": "Unknown Focus mode"] }
         var out: [String: Any] = ["on": true, "mode": mode, "name": "Focus", "symbol": "moon.fill"]
         if let cfg = FileManager.default.contents(atPath: dir + "ModeConfigurations.json"),
            let j = (try? JSONSerialization.jsonObject(with: cfg)) as? [String: Any],

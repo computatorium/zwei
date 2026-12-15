@@ -44,9 +44,17 @@ local function field(it, v, k)
   return x
 end
 
-local function visible(it, v)
+local function enabled(it)
   if it.feature and not require("zwei.pkg").enabled(it.feature) then return false end
   if it.key and not N.opt_get(it.key) then return false end
+  if type(it.spec.show) == "string" then
+    local show = N.opt_get(it.spec.show)
+    if show == "never" or show == false then return false end
+  end
+  return true
+end
+
+local function visible(it, v)
   if v.hidden ~= nil then return not v.hidden end
   local show = it.spec.show
   if type(show) == "function" then return call(it, show, it) and true or false end
@@ -61,10 +69,11 @@ end
 local function payload(it, v)
   local sp = it.spec
   local anim = field(it, v, "animate")
+  local w = tonumber(field(it, v, "w")) or 22
   return {
     title = tostring(field(it, v, "title") or ""), icon = field(it, v, "icon") or "",
     tooltip = field(it, v, "tooltip") or field(it, v, "tip") or "", hidden = not visible(it, v),
-    drawn = sp.draw ~= nil, w = field(it, v, "w") or 22, template = field(it, v, "color") ~= true,
+    drawn = sp.draw ~= nil and w > 0, w = w, template = field(it, v, "color") ~= true, scroll = sp.scroll ~= nil,
     mono = field(it, v, "mono") ~= false, name = it.name, order = sp.order or 500,
     fps = type(anim) == "number" and anim or field(it, v, "fps") or 30, frames = field(it, v, "frames") or 0,
   }
@@ -82,9 +91,9 @@ local arm
 local function rebucket(it, v, shown)
   local e = v.every
   if e == nil then e = it.spec.every end
-  if type(e) == "function" then e = call(it, e, it) end
   if not shown then e = nil end
-  if type(e) ~= "number" or e <= 0 then e = nil end
+  if type(e) == "function" then e = call(it, e, it) end
+  if type(e) ~= "number" or not (e > 0 and e < math.huge) then e = nil end
   if e == it.every then return end
   local old = it.every and buckets[it.every]
   if old then
@@ -106,8 +115,33 @@ local function rebucket(it, v, shown)
   end
 end
 
+local mark
+
+local function listen(it, on)
+  if not on then
+    for _, off in ipairs(it.events or {}) do off() end
+    it.events = nil
+  elseif not it.events and it.spec.on then
+    it.events = {}
+    local events = it.spec.on
+    for _, ev in ipairs(type(events) == "string" and { events } or events) do
+      it.events[#it.events + 1] = zwei.on(ev, function() mark(it) end)
+    end
+  end
+end
+
 local function apply(it)
   if items[it.id] ~= it then return end
+  local on = enabled(it)
+  listen(it, on)
+  if not on then
+    if it.made and not it.sent.hidden then
+      N.host("menu.set", { id = it.id, hidden = true })
+      it.sent.hidden = true
+    end
+    rebucket(it, {}, false)
+    return
+  end
   local v = resolve(it)
   local old = it.s
   it.s = v
@@ -125,7 +159,7 @@ local function apply(it)
     end
     if any then N.host("menu.set", diff) end
   end
-  if it.spec.draw and not p.hidden and (it.force or drawn_changed(old, v)) then
+  if p.drawn and not p.hidden and (it.force or drawn_changed(old, v)) then
     N.host("ui.redraw", { menu = it.id })
   end
   it.force = nil
@@ -139,7 +173,7 @@ local function flush()
   for it in pairs(d) do zwei._guarded("bar", apply, it) end
 end
 
-local function mark(it)
+mark = function(it)
   dirty[it] = true
   if not queued then
     queued = true
@@ -195,6 +229,7 @@ function Item:remove()
   if items[self.id] ~= self then return end
   if self.ttl then self.ttl:stop() end
   for _, off in ipairs(self.offs) do off() end
+  listen(self, false)
   rebucket(self, {}, false)
   unmount(self)
   if self.app then view.unmount(self.app) end
@@ -230,9 +265,6 @@ function M.add(spec)
   if feature then watch(feature) end
   if type(spec.show) == "string" then watch(spec.show) end
   for _, k in ipairs(spec.opts or {}) do watch(k) end
-  for _, ev in ipairs(type(spec.on) == "string" and { spec.on } or spec.on or {}) do
-    it.offs[#it.offs + 1] = zwei.on(ev, function() mark(it) end)
-  end
   if ready then mark(it) else queue[#queue + 1] = it end
   return it
 end
@@ -316,7 +348,7 @@ local function describe(it, list, pre, map, refresh)
       map[ref] = e
       local name = e[1] or e.title or e.name
       local d = { ref = ref, name = name, identity = tostring(e.id or name or ""), icon = e.icon, key = e.key,
-                  detail = e.detail, badge = e.badge }
+                  detail = e.detail, badge = e.badge, disabled = zwei.has.why(e) }
       if e.view then
         if refresh then
           d.view = 0
@@ -336,7 +368,6 @@ local function describe(it, list, pre, map, refresh)
         if type(checked) == "function" then checked = checked() end
         d.checked = checked or nil
         d.mixed = e.mixed
-        d.disabled = zwei.has.why(e)
         if e.items then d.children = describe(it, e.items, ref .. ".", map, refresh) end
       end
       out[#out + 1] = d
@@ -374,7 +405,7 @@ end
 
 zwei._rpc["bar.click"] = function(a)
   local it = items[a.id]
-  if not it then return {} end
+  if not it or not enabled(it) then return {} end
   local sp = it.spec
   local right = a.button == "right"
   local h = sp.click
@@ -392,7 +423,7 @@ end
 
 zwei._rpc["bar.menu"] = function(a)
   local it = items[a.id]
-  if not it or it.menu_session ~= a.session or not it.spec.menu or #it.views > 0 then return {} end
+  if not it or not enabled(it) or it.menu_session ~= a.session or not it.spec.menu or #it.views > 0 then return {} end
   local pending = {}
   local menu = describe(it, it.spec.menu, "", pending, true)
   it.menu_pending = pending
@@ -410,7 +441,7 @@ end
 zwei._rpc["bar.pick"] = function(a)
   local it = items[a.id]
   local e = it and it.menu_session == a.session and it.map and it.map[a.ref]
-  if not e or zwei.has.why(e) then return end
+  if not e or not enabled(it) or zwei.has.why(e) then return end
   if e.toggle then zwei.option.set(e.toggle, not N.opt_get(e.toggle)) end
   if e.run then run(it, e.run, e, it) else touch(it) end
 end
@@ -418,9 +449,11 @@ end
 zwei._rpc["bar.slide"] = function(a)
   local it = items[a.id]
   local e = it and it.menu_session == a.session and it.map and it.map[a.ref]
-  if not e then return end
-  if type(e.slider) == "string" then zwei.option.set(e.slider, a.value) end
-  if e.on then run(it, e.on, a.value, it) end
+  if not e or e.slider == nil or zwei.has.why(e) or not enabled(it) then return end
+  local value = tonumber(a.value)
+  if not value or not (value >= (e.min or 0) and value <= (e.max or 1)) then return end
+  if type(e.slider) == "string" then zwei.option.set(e.slider, value) end
+  if e.on then run(it, e.on, value, it) end
 end
 
 zwei._rpc["bar.closed"] = function(a)
@@ -439,7 +472,7 @@ end
 
 zwei._rpc["bar.scroll"] = function(a)
   local it = items[a.id]
-  if it and it.spec.scroll then run(it, it.spec.scroll, a.dy, it) end
+  if it and enabled(it) and it.spec.scroll then run(it, it.spec.scroll, a.dy, it) end
 end
 
 zwei._rpc["bar.visible"] = function(a)
@@ -469,7 +502,7 @@ zwei.on("zwei.ready", function()
   queue = {}
 end)
 
-zwei.on("sys.wake", function()
+local function reset_clock()
   for e in pairs(buckets) do
     local b = buckets[e]
     if b.timer then N.timer_cancel(b.timer) b.timer = nil end
@@ -477,7 +510,9 @@ zwei.on("sys.wake", function()
     arm(e)
   end
   flush()
-end)
+end
+zwei.on("sys.wake", reset_clock)
+zwei.on("sys.clock", reset_clock)
 
 
 M.Item, M._flush = Item, flush

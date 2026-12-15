@@ -8,7 +8,6 @@ local KIND <const> = {}
 for _, k in ipairs(M.kinds) do KIND[k] = true end
 
 local owners, views, warned = {}, {}, {}
-local prefixes, keywords
 
 ---Highlight root queries with `fn(text) -> spans|nil`; one spanner per owner, replaced when added again.
 function M.add(owner, fn)
@@ -30,51 +29,25 @@ end
 ---Highlight the queries of a pushed view.
 function M.view(id, fn) views[id] = fn end
 
-zwei.on("pkg.change", function() prefixes = nil end)
-zwei.option.watch("launcher.keywords", function() keywords = nil end)
-
-local function sources()
-  if prefixes then return prefixes end
-  prefixes = {}
-  local pkg = require "zwei.pkg"
-  for _, p in ipairs(pkg.list()) do
-    local spec = p.enabled and pkg.get(p.name).spec
-    for _, s in ipairs(spec and spec.sources or {}) do
-      if type(s.prefix) == "string" and s.prefix ~= "" then prefixes[#prefixes + 1] = s.prefix end
-    end
-  end
-  table.sort(prefixes, function(a, b) return #a > #b end)
-  return prefixes
-end
-
--- A source prefix ("> ls", "'notes") or a keyword that expands to one ("sh ls", "google cats").
-local function prefix(text)
-  for _, p in ipairs(sources()) do
-    if text:sub(1, #p) == p then
-      local tight = #p == 1 and p:find("%W")
-      if tight or text:find("^%s", #p + 1) then return { 1, #p, "prefix" } end
-    end
-  end
-  local word = text:match("^(%S+) ")
-  if not word then return nil end
-  keywords = keywords or N.opt_get("launcher.keywords") or {}
-  if type(keywords[word:lower()]) == "string" then return { 1, #word, "prefix" } end
-end
-
 local function collect(out, owner, fn, text, rank)
-  local ok, list = pcall(fn, text)
+  local ok, list = xpcall(fn, zwei._task.traceback, text)
   if not ok then
     if not warned[owner] then
       warned[owner] = true
-      zwei.log.warn("spans " .. owner .. ": " .. tostring(list))
+      zwei.log.warn("spans " .. owner .. ": " .. list)
     end
     return
   end
   if type(list) ~= "table" then return end
   local n = #text
-  for _, s in ipairs(list) do
-    local i, j, k = math.tointeger(s[1] or s.i), math.tointeger(s[2] or s.j), s[3] or s.kind
-    if i and j and i >= 1 and j >= i and j <= n and KIND[k] then out[#out + 1] = { i, j, k, rank } end
+  for index = 1, rawlen(list) do
+    local s = rawget(list, index)
+    if type(s) == "table" then
+      local i = math.tointeger(rawget(s, 1) or rawget(s, "i"))
+      local j = math.tointeger(rawget(s, 2) or rawget(s, "j"))
+      local k = rawget(s, 3) or rawget(s, "kind")
+      if i and j and i >= 1 and j >= i and j <= n and KIND[k] then out[#out + 1] = { i, j, k, rank } end
+    end
   end
 end
 
@@ -87,13 +60,13 @@ local function merge(list)
   end)
   local out = {}
   for _, s in ipairs(list) do
-    local free = true
-    for _, t in ipairs(out) do
-      if s[1] <= t[2] and t[1] <= s[2] then free = false break end
+    local lo, hi = 1, #out + 1
+    while lo < hi do
+      local mid = (lo + hi) // 2
+      if out[mid][2] < s[1] then lo = mid + 1 else hi = mid end
     end
-    if free then out[#out + 1] = { s[1], s[2], s[3] } end
+    if not out[lo] or out[lo][1] > s[2] then table.insert(out, lo, { s[1], s[2], s[3] }) end
   end
-  table.sort(out, function(a, b) return a[1] < b[1] end)
   return out
 end
 
@@ -106,8 +79,8 @@ function M.of(text)
     if fn then collect(out, "view", fn, text, 1) end
   else
     if next(views) then views = {} end
-    local p = prefix(text)
-    if p then return { p } end
+    local i, j = N.query_prefix(text)
+    if i > 0 then return { { i, j, "prefix" } } end
     for r, e in ipairs(owners) do collect(out, e[1], e[2], text, r) end
   end
   return merge(out)

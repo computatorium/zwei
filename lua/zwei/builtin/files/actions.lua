@@ -24,16 +24,20 @@ local function read(p, max) return (fs.read(p, { max = max or 10 * 1024 * 1024 }
 -- MARK: universal
 
 local function apps(p)
-  local out = {}
-  for _, a in ipairs(F.apps(p)) do
-    out[#out + 1] = { a.name .. (a.default and " (default)" or ""), icon = "app:" .. a.path,
+  local out, counts, list = {}, {}, F.apps(p)
+  for _, a in ipairs(list) do counts[a.name] = (counts[a.name] or 0) + 1 end
+  for _, a in ipairs(list) do
+    local title = a.name .. (a.default and " (default)" or "")
+    if counts[a.name] > 1 then title = title .. " · " .. path.short(path.dir(a.path)) end
+    out[#out + 1] = { title, icon = "app:" .. a.path,
                       run = function() assert(zwei.app.open(a.path, { files = { p } })) end }
     if a.default and #out == 1 then out[#out + 1] = "-" end
   end
   if #out == 0 then out[1] = { "No Apps", disabled = "No installed app opens this file" } end
   out[#out + 1] = "-"
   out[#out + 1] = { "Other…", icon = "symbol:ellipsis.circle", run = function()
-    local chosen = zwei.fs.choose { prompt = "Open", message = "Choose an app to open " .. path.base(p), at = "/Applications" }
+    local chosen = zwei.fs.choose { prompt = "Open", message = "Choose an app to open " .. path.base(p),
+                                    types = { "app" }, at = "/Applications" }
     if chosen then assert(zwei.app.open(chosen, { files = { p } })) end
   end }
   return out
@@ -54,11 +58,15 @@ local function compress(p)
   return out
 end
 
+local function check_name(name)
+  if name == "." or name == ".." or name:find("[/%z]") then error("Enter a single file name", 0) end
+end
+
 local function rename(p)
   local name = zwei.ask("Rename", { title = "Rename " .. path.base(p), default = path.base(p), ok = "Rename", icon = "symbol:pencil" })
   name = name and zwei.str.trim(name)
   if not name or name == "" or name == path.base(p) then return end
-  if name == "." or name == ".." or name:find("[/%z]") then error("Enter a single file name", 0) end
+  check_name(name)
   local dest = path.join(path.dir(p), name)
   local ok, err, occupied = fs.move(p, dest, { exclusive = true })
   if not ok then error(occupied and ("“" .. name .. "” already exists") or err, 0) end
@@ -101,8 +109,10 @@ function M.menu(p, dir)
   }
   if t.text and t.file then
     copy[#copy + 1] = { "Copy Contents", icon = "symbol:text.alignleft", run = function()
-      local s = read(p)
+      local max = 10 << 20
+      local s = read(p, max + 1)
       if not s then error("Can't read " .. path.base(p), 0) end
+      if #s > max then error("Choose a text file of 10 MB or less", 0) end
       zwei.clip.copy(s, { toast = zwei.str.bytes(#s) })
     end }
   end
@@ -114,7 +124,7 @@ function M.menu(p, dir)
   local list = {
     { "Reveal in Finder", key = "cmd+enter", icon = "symbol:folder", run = function() zwei.open(p, { reveal = true }) end },
     { "Quick Look", key = "cmd+y", icon = "symbol:eye", keep_open = true, run = function() zwei.quicklook(p) end },
-    { "Open With", icon = "symbol:arrow.up.forward.app", items = function() return apps(p) end },
+    { "Open With", icon = "symbol:arrow.up.forward.app", _menu_only = true, items = function() return apps(p) end },
     { "Get Info", key = "cmd+i", icon = "symbol:info.circle", run = function()
       local r = N.host("files.finder", { verb = "info", paths = { p }, ask = true })
       if type(r) == "table" and r.error then error(r.error == "denied" and "Allow Zwei to control Finder in Privacy & Security › Automation" or r.error, 0) end
@@ -126,7 +136,7 @@ function M.menu(p, dir)
     { "Rename…", key = "cmd+r", icon = "symbol:pencil", run = function() rename(p) end },
     { "Duplicate", key = "cmd+d", icon = "symbol:plus.square.on.square", run = function() duplicate(p) end },
     { "Move to…", icon = "symbol:folder.badge.plus", run = function() move(p) end },
-    { "Compress", icon = "symbol:doc.zipper", items = function() return compress(p) end },
+    { "Compress", icon = "symbol:doc.zipper", _menu_only = true, items = function() return compress(p) end },
   }
   local typed = F.typed(p, dir)
   if #typed > 0 then
@@ -137,6 +147,12 @@ function M.menu(p, dir)
   list[#list + 1] = { "Open in Terminal", key = "cmd+t", icon = "symbol:terminal", run = function() zwei.term(nil, { dir = folder }) end }
   list[#list + 1] = { "Open in Editor", key = "cmd+e", icon = "symbol:chevron.left.forwardslash.chevron.right",
                       run = function() zwei.edit(p) end }
+  local excluded = zwei.tbl.index(zwei.opt.files.skip, p) ~= nil
+  list[#list + 1] = { excluded and "Remove Search Exclusion" or "Exclude from File Search",
+    icon = excluded and "symbol:eye" or "symbol:eye.slash", run = function()
+      local hidden = zwei.option.toggle("files.skip", p)
+      zwei.toast(hidden and "Excluded from File Search" or "Removed search exclusion")
+    end }
   list[#list + 1] = "-"
   list[#list + 1] = { "Move to Trash", key = "cmd+delete", icon = "symbol:trash", run = function() trash(p) end }
   return list
@@ -159,7 +175,7 @@ end }
 
 F.action { "Set as Wallpaper", types = { "image" }, group = "Image", icon = "symbol:menubar.dock.rectangle", needs = "host",
            run = function(p)
-             if not N.host("files.wallpaper", { path = p }) then error("Couldn't set the wallpaper", 0) end
+             if not N.host("files.wallpaper", { path = p }) then error("Couldn't set wallpaper on every display", 0) end
              zwei.toast("Wallpaper set")
            end }
 
@@ -328,7 +344,7 @@ F.action { "Uninstall…", types = { "app" }, group = "App", icon = "symbol:tras
   if p:match("^/System/") then error("macOS apps can't be removed", 0) end
   if not zwei.confirm("Move " .. path.base(p) .. " to the Trash?", { ok = "Uninstall", danger = true }) then return end
   for _, a in ipairs(zwei.app.running()) do
-    if a.path == p then a:quit { wait = 5 } end
+    if a.path == p and not a:quit { wait = 5 } then error(a.name .. " didn't quit", 0) end
   end
   F.trash({ p })
   zwei.toast("Uninstalled " .. path.stem(p), { icon = "symbol:trash" })
@@ -340,11 +356,25 @@ F.action { "Copy Item Names", types = { "folder" }, group = "Folder", icon = "sy
   zwei.clip.copy(table.concat(names, "\n"), { toast = zwei.str.plural(#names, "name") })
 end }
 
-F.action { "New Text File", types = { "folder" }, group = "Folder", icon = "symbol:doc.badge.plus", run = function(p)
-  local dest = fs.free(path.join(p, "untitled.txt"))
+function M.create(dir)
+  local ask = not dir
+  dir = dir or fs.choose { folder = true, prompt = "Choose Folder", message = "Where should the new file go?" }
+  if not dir then return end
+  local dest = fs.free(path.join(dir, "untitled.txt"))
+  if ask then
+    local name = zwei.ask("File Name", { title = "New Text File", default = path.base(dest),
+                                        ok = "Create", icon = "symbol:doc.badge.plus" })
+    if not name then return end
+    name = zwei.str.trim(name)
+    if name == "" then zwei.fail("Enter a file name") end
+    check_name(name)
+    dest = path.join(dir, name)
+  end
   Stage.empty(dest)
-  zwei.open(dest, { reveal = true })
-end }
+  if not zwei.open(dest, { reveal = true }) then zwei.toast("Created " .. path.short(dest)) end
+end
+
+F.action { "New Text File", types = { "folder" }, group = "Folder", icon = "symbol:doc.badge.plus", run = M.create }
 
 F.action { "Install Font", types = { "font" }, group = "Font", icon = "symbol:textformat", run = function(p)
   local fonts = path.expand("~/Library/Fonts")

@@ -26,12 +26,22 @@ function zwei.hide()
   end
 end
 function zwei.toggle() N.host("ui.toggle", {}) end
+
+local function refresh(name)
+  N.refresh(name)
+  local pkg = package.loaded["zwei.pkg"]
+  if not zwei.headless and pkg and pkg._targets[name] then
+    N.host("commands.changed", {})
+    zwei.emit("launcher.targets_changed", name)
+  end
+end
+
 ---Reload a source, or everything a package shows: its commands, sources and bar items.
 function zwei.refresh(name)
   local p = name and require("zwei.pkg").get(name)
-  if not p or p.name ~= name then return N.refresh(name) end
+  if not p or p.name ~= name then return refresh(name) end
   for _, ns in ipairs(p.command_sources) do N.refresh(ns .. ":commands") end
-  for _, s in ipairs(p.spec.sources or {}) do N.refresh(s.name) end
+  for _, s in ipairs(p.spec.sources or {}) do refresh(s.name) end
   if package.loaded["zwei.bar"] then zwei.bar._refresh(name) end
 end
 
@@ -72,7 +82,7 @@ local function push_list(v)
       blanks[id] = nil
       if close then close() end
     end or close,
-    data = { icon = v.icon, empty = e },
+    data = { icon = v.icon, empty = e, appearance = v._appearance },
   }
   blanks[id] = run
   if v.spans then zwei.spans.view(id, v.spans) end
@@ -135,10 +145,14 @@ local function sheet(opts, build, result, done)
       ui = function()
         local rows = { gap = 10, pad = 20, align = "fill" }
         if opts.prompt then rows[#rows + 1] = ui.text { opts.prompt, style = "headline" } end
-        rows[#rows + 1] = build(ui, function() finish(result()) end)
+        local function submit()
+          local value, problem = result()
+          if problem then zwei.toast(problem, { kind = "warn" }) else finish(value) end
+        end
+        rows[#rows + 1] = build(ui, submit)
         rows[#rows + 1] = ui.row { gap = 8, ui.spacer { grow = true },
           ui.button { opts.cancel or "Cancel", on = function() finish(nil) end },
-          ui.button { opts.ok or "Done", style = "primary", on = function() finish(result()) end } }
+          ui.button { opts.ok or "Done", style = "primary", on = submit } }
         return ui.col(rows)
       end,
       close = close,
@@ -147,7 +161,7 @@ local function sheet(opts, build, result, done)
   end, done)
 end
 
----Ask for several values at once. Each field is a label or `{ "Label", default, type = "text"|"number"|"bool",
+---Ask for several values at once. Each field is a label or `{ "Label", default, type = "text"|"number"|"bool"|"hotkey",
 ---choices = {…}, key = "name", hint = "placeholder" }`. Returns `{ [key or label] = value }`, nil when cancelled.
 function zwei.form(fields, opts, cb)
   if type(opts) == "function" then cb, opts = opts, nil end
@@ -166,27 +180,33 @@ function zwei.form(fields, opts, cb)
   end
   return task.call(function(done)
     return sheet({ title = opts.title or "Form", icon = opts.icon, prompt = opts.prompt, ok = opts.ok,
-            h = opts.h or (110 + #specs * 44 + (opts.prompt and 30 or 0)) },
+            h = opts.h or math.min(560, 110 + #specs * 44 + (opts.prompt and 30 or 0)) },
       function(ui, submit)
         local col = { gap = 10, align = "fill" }
         for _, f in ipairs(specs) do
           local bind = { values, f.key or f[1] }
           if f.type == "bool" then
             col[#col + 1] = ui.toggle { f[1], bind = bind }
+          elseif f.type == "hotkey" then
+            col[#col + 1] = ui.hotkey { f[1], bind = bind }
           elseif f.choices then
             col[#col + 1] = ui.picker { f[1], bind = bind, choices = f.choices }
           else
             col[#col + 1] = ui.row { gap = 12, align = "center", ui.text { f[1], w = 130 },
-                                     ui.field { bind = bind, placeholder = f.hint or "", on = submit } }
+                                     ui.field { bind = bind, label = f[1], focus = f == specs[1], placeholder = f.hint or "", submit_on_return = true, on = submit } }
           end
         end
-        return ui.col(col)
+        return ui.scroll(col)
       end,
       function()
         local out = {}
         for _, f in ipairs(specs) do
           local k = f.key or f[1]
-          if f.type == "number" then out[k] = tonumber(values[k]) else out[k] = values[k] end
+          if f.type == "number" then
+            local n = tonumber(values[k])
+            if not n or math.abs(n) == math.huge then return nil, "Enter a number for " .. f[1] end
+            out[k] = n
+          else out[k] = values[k] end
         end
         return out
       end, done)
@@ -271,7 +291,7 @@ function zwei.confirm(text, opts, cb)
       value = true },
     { title = "Cancel", icon = "symbol:xmark", value = false },
   }
-  if opts.default == "cancel" then items[1], items[2] = items[2], items[1] end
+  if opts.default == "cancel" or (opts.default == nil and opts.danger) then items[1], items[2] = items[2], items[1] end
   return task.call(function(done)
     local handle = zwei.pick(items, { title = text, placeholder = text }, function(item) done(item ~= nil and item.value) end)
     return handle.cancel
@@ -318,7 +338,11 @@ function zwei.largetype(text) N.host("ui.largetype", { text = tostring(text) }) 
 function zwei.quicklook(p) N.host("quicklook", { path = N.expand(p) }) end
 
 function zwei.selection(cb)
-  return task.call(function(done) N.host_async("selection", {}, done) end, cb)
+  return task.call(function(done)
+    N.host_async("selection", {}, function(p)
+      if p and p.error then done(nil, p.error) else done(p) end
+    end)
+  end, cb)
 end
 
 zwei._rpc.show = function(a)

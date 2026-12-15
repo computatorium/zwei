@@ -23,7 +23,7 @@ end
 
 local function send(_, a)
   if type(a) == "string" then a = { body = a } end
-  local id = a.id or ("zwei." .. N.now())
+  local id = a.id or ("zwei." .. zwei.str.uuid())
   local o = zwei.opt.notify
   if not o.enabled then return id end
   if a.sound == nil and o.sound ~= "" then a.sound = o.sound end
@@ -48,7 +48,7 @@ end
 
 zwei._rpc["notify.click"] = function(a)
   local fn = a.id and forget(a.id)
-  if fn then zwei._task.act(fn, a.action ~= "" and a.action or nil) end
+  if fn and not a.dismissed then zwei._task.act(fn, a.action ~= "" and a.action or nil) end
 end
 
 return setmetatable(M, { __call = send })

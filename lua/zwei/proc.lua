@@ -68,29 +68,42 @@ end
 function Proc:write(s) return N.proc_write(self.id, s) end
 function Proc:kill(sig) return N.proc_kill(self.id, sig) end
 
-function M.list()
+local function snapshot(pid)
+  local fields <const> = "pid=,pcpu=,rss=,lstart=,comm="
+  local cmd = pid and { "/bin/ps", "-ww", "-p", tostring(pid), "-o", fields } or { "/bin/ps", "-awwxo", fields }
+  local text, err = M.sh(cmd, { timeout = 4, env = { LC_ALL = "C" } })
   local out = {}
-  local r = N.proc_run_sync({ "ps", "-axo", "pid=,pcpu=,rss=,comm=" }, {})
-  for pid, cpu, rss, comm in r.stdout:gmatch("%s*(%d+)%s+([%d.]+)%s+(%d+)%s+([^\n]+)") do
-    out[#out + 1] = { pid = tonumber(pid), cpu = tonumber(cpu), mem = tonumber(rss) * 1024,
-                      name = comm:match("([^/]+)$") or comm, path = comm }
+  for line in (text or ""):gmatch("[^\n]+") do
+    local id, cpu, rss, start, path = line:match("^%s*(%d+)%s+([%d.]+)%s+(%d+)%s+(%a+%s+%a+%s+%d+%s+[%d:]+%s+%d+)%s+(.+)$")
+    if id and tonumber(id) > 1 and tonumber(cpu) then
+      out[#out + 1] = { pid = tonumber(id), cpu = tonumber(cpu), mem = tonumber(rss) * 1024, start = start,
+                        name = path:match("([^/]+)$") or path, path = path }
+    end
   end
-  return out
+  return out, err
 end
 
----Processes by CPU use, busiest first; at most `n`.
+function M.list() return snapshot() end
+
 function M.top(n)
-  local list = M.list()
-  table.sort(list, function(a, b) return a.cpu > b.cpu end)
-  if n then for i = #list, n + 1, -1 do list[i] = nil end end
-  return list
+  local list, err = M.list()
+  table.sort(list, function(a, b) return a.cpu > b.cpu or (a.cpu == b.cpu and a.pid < b.pid) end)
+  if n then for i = #list, math.max(0, math.floor(n)) + 1, -1 do list[i] = nil end end
+  return list, err
 end
 
----Quit a process by pid (`force` sends SIGKILL). True, or nil and why.
-function M.kill(pid, force)
-  local r = M.run(force and { "kill", "-9", tostring(pid) } or { "kill", tostring(pid) })
-  if r.ok then return true end
-  return nil, "It may belong to another user or to macOS"
+function M.kill(pid, force, expected)
+  if type(pid) ~= "number" or not math.tointeger(pid) or pid <= 1 or pid > 2147483647 then return nil, "Invalid process ID" end
+  pid = math.tointeger(pid)
+  if expected then
+    local p = snapshot(pid)[1]
+    if not p or expected.pid ~= p.pid or expected.start ~= p.start or expected.path ~= p.path then
+      return nil, "Process changed or ended. Refresh and try again"
+    end
+  end
+  local _, err = M.sh { "/bin/kill", force and "-9" or "-15", tostring(pid) }
+  if err then return nil, err end
+  return true
 end
 
 zwei.sh = M.sh

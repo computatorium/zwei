@@ -62,6 +62,7 @@ local KINDS <const> = {
     { "minute|minutes, min|mins", "min", 60 },
     { "hour|hours, hr|hrs", "h", 3600 },
     { "day|days", "d", 86400 },
+    { "workday|workdays, working day|working days", "", 8 * 3600 },
     { "week|weeks, wk|wks", "", 604800 },
     { "fortnight|fortnights", "", 1209600 },
     { "month|months", "mo", 2629746 },
@@ -76,6 +77,12 @@ local KINDS <const> = {
     { "degree Fahrenheit|degrees Fahrenheit, fahrenheit, deg f, degf", "°F ℉ F degF", 5 / 9, off = 459.67 * 5 / 9,
       us = true },
     { "degree Rankine|degrees Rankine, rankine", "°R", 5 / 9, us = true },
+  },
+  { "temperature interval", "K",
+    { "Δ°C", "Δ°C ΔC", 1, delta = true },
+    { "Δ°F", "Δ°F ΔF", 5 / 9, delta = true },
+    { "ΔK", "ΔK", 1, delta = true },
+    { "Δ°R", "Δ°R", 5 / 9, delta = true },
   },
   { "angle", "A",
     { "radian|radians", "rad", 1, si = "m" },
@@ -247,7 +254,7 @@ local BIN <const> = { { "Ki", "kibi", 2 ^ 10 }, { "Mi", "mebi", 2 ^ 20 }, { "Gi"
                       { "Pi", "pebi", 2 ^ 50 }, { "Ei", "exbi", 2 ^ 60 } }
 -- Prefixed forms that read as words or times of day.
 local BLOCK <const> = { am = true, pm = true, at = true, as = true, mt = true }
-local ALIAS <const> = { kb = "kB", KB = "kB", mb = "MB", gb = "GB", tb = "TB", pb = "PB", mcg = "µg", kgs = "kg",
+local ALIAS <const> = { KB = "kB", mb = "MB", gb = "GB", tb = "TB", pb = "PB", mcg = "µg", kgs = "kg",
                         kms = "km", kilo = "kg", kilos = "kg", mbps = "Mbps", gbps = "Gbps", cms = "cm",
                         f = "°F", c = "°C" }
 
@@ -276,7 +283,7 @@ local function def(kind, row, pre)
   local syms = {}
   for s in row[2]:gmatch("%S+") do syms[#syms + 1] = sym .. s:gsub("_", " ") end
   local d = { name = pn .. ns[1][1], plural = pn .. ns[1][2], sym = syms[1], f = row[3] * pf, off = row.off,
-              dim = kind.dim, dimkey = kind.key, kind = kind, us = row.us, em = row.em, gen = pre ~= nil,
+              dim = kind.dim, dimkey = kind.key, kind = kind, us = row.us, em = row.em, delta = row.delta, gen = pre ~= nil,
               compound = kind.compound, scalar = kind.scalar }
   for _, s in ipairs(syms) do
     if not EXACT[s] and not (pre and BLOCK[s]) then EXACT[s] = d end
@@ -372,14 +379,17 @@ function M.find(s) return EXACT[s] or LOWER[s:lower()] end
 ---Unit for a multi-word name such as "nautical miles".
 function M.phrase(s) return LOWER[s:lower()] end
 function M.kind(key) return KIND[key] end
-function M.alt(d) return ALTS[d] end
+function M.alt(d) return ALTS[d.original or d] end
 
-function M.set_em(px)
-  for _, k in ipairs(M.kinds) do
-    for _, d in ipairs(k.list) do
-      if d.em then d.f = px * IN / 96 end
-    end
-  end
+function M.interval(d)
+  if d.delta or d.kind.name ~= "temperature" then return d end
+  return EXACT["Δ" .. d.sym] or d
+end
+
+function M.scaled(d, o)
+  if not o or not (d.em or d.sym == "px") or not (o.em or o.ppi) then return d end
+  local f = IN / (o.ppi or 96) * (d.em and (o.em or 16) or 1)
+  return setmetatable({ f = f, original = d }, { __index = d })
 end
 
 function M.set_rates(rates)

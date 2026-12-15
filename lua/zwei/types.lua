@@ -30,17 +30,17 @@ end
 
 return function()
   local tree = {}
-  for _, page in ipairs(N.opt_schema().pages) do
-    for _, o in ipairs(page.options) do
-      local node = tree
-      local parts = {}
-      for p in o.key:gmatch("[^.]+") do parts[#parts + 1] = p end
-      for i = 1, #parts - 1 do
-        node[parts[i]] = node[parts[i]] or {}
-        node = node[parts[i]]
+  for _, o in ipairs(N.opt_types()) do
+    local node = tree
+    local leaf
+    for p in o.key:gmatch("[^.]+") do
+      if leaf then
+        node[leaf] = node[leaf] or {}
+        node = node[leaf]
       end
-      node[parts[#parts]] = { leaf = o }
+      leaf = p
     end
+    node[leaf] = { leaf = o }
   end
   local out = { "---@meta", "" }
   local function class(name, node)

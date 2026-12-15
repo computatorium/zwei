@@ -45,12 +45,13 @@ local units <const> = {
   ["bottom-left"] = { 0, 0.5, 0.5, 0.5 }, ["bottom-right"] = { 0.5, 0.5, 0.5, 0.5 },
   ["left-third"] = { 0, 0, 1 / 3, 1 }, ["center-third"] = { 1 / 3, 0, 1 / 3, 1 }, ["right-third"] = { 2 / 3, 0, 1 / 3, 1 },
   ["left-two-thirds"] = { 0, 0, 2 / 3, 1 }, ["right-two-thirds"] = { 1 / 3, 0, 2 / 3, 1 },
+  ["max-width"] = "max-width", ["max-height"] = "max-height",
   max = { 0, 0, 1, 1 }, center = "center", ["next-screen"] = "next", ["prev-screen"] = "prev",
 }
 
 M.units = units
 ---Position names in menu order.
-M.positions = { "left", "right", "top", "bottom", "max", "center", "top-left", "top-right", "bottom-left", "bottom-right",
+M.positions = { "left", "right", "top", "bottom", "max", "max-width", "max-height", "center", "top-left", "top-right", "bottom-left", "bottom-right",
                 "left-third", "center-third", "right-third", "left-two-thirds", "right-two-thirds", "next-screen",
                 "prev-screen" }
 
@@ -66,7 +67,10 @@ function Win:move(to, o)
   args.preset = type(frame) == "string" and frame or nil
   args.unit = type(to) == "string" or o.unit
   args.gap, args.animate = o.gap or 0, o.animate
-  return host("win.move", args)
+  args._track = o._track
+  local result = host("win.move", args)
+  if type(result) == "table" then return result.ok, result.before end
+  return result
 end
 
 M.wrap = wrap

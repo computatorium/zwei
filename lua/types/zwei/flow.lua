@@ -39,13 +39,13 @@ function Flow:wire(...) end
 ---@return zwei.FlowNode
 function Flow:start(cfg) end
 
----Hotkey: Starts on a global keyboard shortcut
----@param cfg {[1]: string?}?
+---Hotkey: Starts on a keyboard shortcut, globally or in one app
+---@param cfg {[1]: string?, app: string?, except: boolean?, input: ("none"|"app name"|"bundle id")?}?
 ---@return zwei.FlowNode
 function Flow:hotkey(cfg) end
 
 ---Command: Run by name or alias. Type text after it, or press Right Arrow to enter input.
----@param cfg {[1]: string?, icon: string?, alias: string?}?
+---@param cfg {[1]: string?, icon: string?, alias: string?, id: string?}?
 ---@return zwei.FlowNode
 function Flow:command(cfg) end
 
@@ -86,7 +86,7 @@ function Flow:link(cfg) end
 
 -- Input
 
----Selection: The selected text, files or URL in the front app
+---Selection: The selected text, files or URL in the front app. Outputs: `.no` (empty)
 ---@param cfg {}?
 ---@return zwei.FlowNode
 function Flow:selection(cfg) end
@@ -122,7 +122,7 @@ function Flow:confirm(cfg) end
 function Flow:form(cfg) end
 
 ---Designed Form: Opens the workflow’s designed form and returns its bound values. Outputs: `.no` (cancel)
----@param cfg {}?
+---@param cfg {design: zwei.DesignerNode?}?
 ---@return zwei.FlowNode
 function Flow:designer_form(cfg) end
 
@@ -604,7 +604,7 @@ function Flow:apps(cfg) end
 function Flow:frontapp(cfg) end
 
 ---Move Window: Moves the front window (or an app's) to a position
----@param cfg {[1]: ("left"|"right"|"top"|"bottom"|"max"|"center"|"top-left"|"top-right"|"bottom-left"|"bottom-right"|"left-third"|"center-third"|"right-third"|"left-two-thirds"|"right-two-thirds"|"next-screen"|"prev-screen")?, app: string?}?
+---@param cfg {[1]: ("left"|"right"|"top"|"bottom"|"max"|"max-width"|"max-height"|"center"|"top-left"|"top-right"|"bottom-left"|"bottom-right"|"left-third"|"center-third"|"right-third"|"left-two-thirds"|"right-two-thirds"|"next-screen"|"prev-screen")?, app: string?}?
 ---@return zwei.FlowNode
 function Flow:window(cfg) end
 
@@ -686,7 +686,7 @@ function Flow:mute(cfg) end
 function Flow:dark(cfg) end
 
 ---Focus: Turns a Focus on or off through a Shortcut that takes on/off
----@param cfg {[1]: boolean?, shortcut: string?}?
+---@param cfg {[1]: boolean?, shortcut: string?, managed: boolean?}?
 ---@return zwei.FlowNode
 function Flow:dnd(cfg) end
 
@@ -767,7 +767,7 @@ function Flow:download(cfg) end
 ---@return zwei.FlowNode
 function Flow:tab(cfg) end
 
----Parse URL: {scheme, host, path, query}
+---Parse URL: {scheme, host, path, query, fragment?}
 ---@param cfg {}?
 ---@return zwei.FlowNode
 function Flow:urlparse(cfg) end

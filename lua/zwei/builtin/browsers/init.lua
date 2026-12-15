@@ -32,6 +32,7 @@ zwei.has.define("browser", function(name)
 end)
 
 zwei._rpc["browsers.scripting"] = B.scripting
+zwei._rpc["browsers.scripts"] = function() return require("zwei.kit.browser.tabs").scripts() end
 
 local function running(cap)
   local out, seen, list = {}, {}, with(cap)
@@ -47,8 +48,7 @@ local function current(cap) return running(cap)[1] or with(cap)[1] end
 
 local function invalidate()
   epoch = epoch + 1
-  zwei.refresh("kits.tabs")
-  zwei.refresh("browsers.tabs")
+  B.invalidate()
 end
 
 local function rebuild(apps_changed)
@@ -99,9 +99,9 @@ local snapshot
 local function tabs()
   if not tabs_enabled() then return {} end
   local s = snapshot
-  if not s or s.epoch ~= epoch or s.closed ~= B.closed
+  if not s or s.epoch ~= epoch or s.revision ~= B.revision
      or (s.task:done() and (not s.at or zwei.time.now() - s.at >= 4)) then
-    s = { epoch = epoch, closed = B.closed }
+    s = { epoch = epoch, revision = B.revision }
     snapshot = s
     s.task = zwei.go(function()
       local out = gather(running("tabs"), "tabs")
@@ -110,7 +110,7 @@ local function tabs()
     end)
   end
   local out = s.task:join()
-  return s.epoch == epoch and s.closed == B.closed and out or {}
+  return s.epoch == epoch and s.revision == B.revision and out or {}
 end
 
 local function bookmarks()
@@ -132,13 +132,14 @@ local function history(text)
   else
     out = gather(with("history"), "history", { query = text ~= "" and text or nil, profile = profile() })
     last = { key = key, text = low, rows = out, at = os.time(),
-             complete = text ~= "" and #out < 200 and not zwei.tbl.find(out, function(it) return it.disabled end) }
+             complete = profile() ~= "" and text ~= "" and #out < 200 and not zwei.tbl.find(out, function(it) return it.disabled end) }
   end
   table.sort(out, function(a, b) return (a.time or 0) > (b.time or 0) end)
   local seen = {}
   return zwei.tbl.filter(out, function(it)
-    local fresh = not it.url or not seen[it.url]
-    if it.url then seen[it.url], it.section = true, nil end
+    local id = it.id or it.url
+    local fresh = not id or not seen[id]
+    if id then seen[id], it.section = true, nil end
     return fresh
   end)
 end
@@ -177,12 +178,24 @@ local function setup()
   zwei.on("app.launch", function(a)
     if a and app_ids[a.id] then rebuild(true) end
   end)
+  local last_browser
+  zwei.on("app.focus", function(a)
+    if not a or not app_ids[a.id] then return end
+    if a.id ~= last_browser then
+      last_browser = a.id
+      epoch = epoch + 1
+      zwei.refresh("chrome.bookmarks")
+    end
+  end)
   zwei.on("app.quit", function(a)
-    if a and app_ids[a.id] then invalidate() end
+    if a and app_ids[a.id] then invalidate() zwei.refresh("chrome.bookmarks") end
   end)
   zwei.option.watch("browsers", function() rebuild() end)
   zwei.option.watch("packages.disabled", function() rebuild() end)
-  zwei.option.watch("chrome", function() zwei.refresh("chrome.bookmarks") end)
+  zwei.option.watch("chrome", function()
+    epoch = epoch + 1
+    zwei.refresh("chrome.bookmarks")
+  end)
 end
 
 local function tabs_default()
@@ -208,6 +221,7 @@ local actions <const> = K._view { title = "Browser Actions", icon = ICON, placeh
 
 local options = {
   { "search_tabs", tabs_default(), title = "Search Open Tabs", tab = "Providers", group = "Tab Search" },
+  { "private_tabs", false, title = "Include Tabs Marked Private", tab = "Providers", group = "Tab Search" },
   { key = "chrome.bookmarks", default = true, page = "browsers", title = "Bookmarks in Main Search", tab = "Providers",
     group = "History & Bookmarks" },
   { key = "chrome.profile", default = "", page = "browsers", title = "Chromium Profile", tab = "Providers",

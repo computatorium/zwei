@@ -41,8 +41,8 @@ enum Toast {
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
         stack.addArrangedSubview(label)
-        let area = Theme.mouseScreen?.visibleFrame ?? .zero
-        let w = ceil(min(min(560, area.width - UI.Space.xl * 2), stack.fittingSize.width + 4))
+        guard let area = (Theme.mouseScreen ?? NSScreen.main)?.visibleFrame else { return }
+        let w = ceil(min(560, max(1, area.width - UI.Space.xl * 2), stack.fittingSize.width + 4))
         let y = t.toastPosition == "top" ? area.maxY - area.height * 0.12 - h : t.toastPosition == "center" ? area.midY - h / 2 : area.minY + area.height * 0.12
         p.setFrame(NSRect(x: area.midX - w / 2, y: y, width: w, height: h).integral, display: false)
         p.show(stack)
@@ -71,31 +71,56 @@ enum LargeType {
     private static var shown = 0
 
     static func show(_ text: String) {
+        guard !text.isEmpty, let area = (Theme.mouseScreen ?? NSScreen.main)?.visibleFrame else { return }
         Launcher.shared.hide()
-        let area = Theme.mouseScreen?.visibleFrame ?? .zero
-        let maxW = area.width * 0.86
+        let padX = UI.Space.xl + UI.Space.l, padY = UI.Space.xl + UI.Space.l / 2
+        let maxW = max(1, area.width * 0.94 - padX * 2), maxH = max(1, area.height * 0.90 - padY * 2)
         let t = Theme.current
         var size: CGFloat = t.largeSize
         var attr: NSAttributedString
+        var bounds: NSRect
         repeat {
             let para = NSMutableParagraphStyle()
             para.alignment = .center
             attr = NSAttributedString(string: text, attributes: [.font: NSFont(name: t.largeFont, size: size) ?? t.font(size, .medium), .paragraphStyle: para,
                                                                  .foregroundColor: t.text])
+            bounds = attr.boundingRect(with: CGSize(width: maxW, height: maxH + size * 4), options: [.usesLineFragmentOrigin, .usesFontLeading])
             size -= 8
-        } while size > 24 && attr.boundingRect(with: CGSize(width: maxW, height: 10_000), options: [.usesLineFragmentOrigin]).height > area.height * 0.7
-        let bounds = attr.boundingRect(with: CGSize(width: maxW, height: 10_000), options: [.usesLineFragmentOrigin])
-        let w = min(maxW, ceil(bounds.width)) + UI.Space.xl * 2 + UI.Space.l * 2, h = ceil(bounds.height) + UI.Space.xl * 2 + UI.Space.l
+        } while size > 24 && bounds.height > maxH
+        let overflow = bounds.height >= maxH
+        let w = (overflow ? maxW : min(maxW, ceil(bounds.width) + 4)) + padX * 2
+        let h = min(maxH, ceil(bounds.height) + 4) + padY * 2
         let p = panel ?? .overlay(level: .screenSaver, radius: UI.Radius.hud + UI.Space.m)
         panel = p
         p.restyle()
-        let label = NSTextField(wrappingLabelWithString: "")
-        label.attributedStringValue = attr
         let holder = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
-        label.frame = NSRect(x: 38, y: 32, width: w - 76, height: h - 64)
-        holder.addSubview(label)
+        let frame = holder.bounds.insetBy(dx: padX, dy: padY)
+        if overflow {
+            let scroll = NSScrollView(frame: frame)
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            let view = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+            view.drawsBackground = false
+            view.isEditable = false
+            view.isVerticallyResizable = true
+            view.maxSize = NSSize(width: scroll.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+            view.autoresizingMask = [.width]
+            view.textContainer?.widthTracksTextView = true
+            view.textStorage?.setAttributedString(attr)
+            scroll.documentView = view
+            holder.addSubview(scroll)
+            view.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        } else {
+            let label = NSTextField(wrappingLabelWithString: "")
+            label.attributedStringValue = attr
+            label.frame = frame
+            holder.addSubview(label)
+        }
         p.setFrame(NSRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h).integral, display: false)
         p.show(holder)
+        if let scroll = holder.subviews.first as? NSScrollView { p.makeFirstResponder(scroll.documentView) }
+        p.ignoresMouseEvents = false
         let fresh = !p.isVisible
         if fresh { p.alphaValue = Motion.on ? 0 : 1 }
         p.makeKeyAndOrderFront(nil)
@@ -115,7 +140,10 @@ enum LargeType {
         }
         monitor.map(NSEvent.removeMonitor)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { e in
-            if e.type == .keyDown && Keys.chord(e) == "cmd+c" { NSPasteboard.copy(attr.string) }
+            if overflow, e.window === p, e.type == .leftMouseDown || [116, 121, 125, 126, 115, 119].contains(e.keyCode) { return e }
+            if e.type == .keyDown && Keys.chord(e) == "cmd+c", !Host.setClip(["text": text]) {
+                Toast.show("Could not copy the text", kind: "error")
+            }
             hide()
             return nil
         }

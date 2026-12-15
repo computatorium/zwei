@@ -1,5 +1,6 @@
 local K = require "zwei.kit"
 local dc = K.discord
+local links_url <const> = require "zwei.kit.links"
 
 local ICON <const> = "symbol:bubble.left.and.bubble.right"
 
@@ -11,7 +12,7 @@ local function items()
   local out = {}
   for _, l in ipairs(links()) do
     out[#out + 1] = {
-      title = l.title, subtitle = l.url, icon = ICON, url = l.url,
+      id = "discord:" .. l.url, title = l.title, subtitle = l.url, icon = ICON, url = l.url,
       run = function() dc.go(l.url) end,
       actions = { { "Remove", key = "cmd+backspace", icon = "symbol:trash", run = function()
         local list = links()
@@ -27,14 +28,11 @@ local function items()
 end
 
 local function add()
-  local clip = zwei.clip.get() or ""
-  local url = zwei.ask("Discord link", { default = clip:find("discord") and clip or nil,
+  local url = zwei.ask("Discord link", { default = links_url.default("discord"),
                                          placeholder = "https://discord.com/channels/…", icon = ICON })
   if not url or url == "" then return end
   url = zwei.str.trim(url)
-  local ok = url:find("^discord://") or url:find("discord%.com/channels/.+") or url:find("discordapp%.com/channels/.+")
-    or url:find("discord%.gg/[%w-]+") or url:find("discord%.com/invite/[%w-]+")
-  if not ok then
+  if not links_url.discord(url) then
     return zwei.toast("Use a channel or invite link, such as https://discord.com/channels/…", { kind = "error" })
   end
   local title = zwei.ask("Name", { placeholder = "#general on My Server", icon = ICON })
@@ -65,8 +63,7 @@ return {
                          subtitle = "Copy a channel link in Discord, then save it here.", action = { "Save Channel Link", run = add } } } },
     { "Discord: Save Channel Link", icon = "symbol:plus", keywords = { "bookmark", "favorite" }, run = add },
     { "Discord: Open Link…", icon = ICON, run = function()
-      local clip = zwei.clip.get() or ""
-      local url = zwei.ask("Discord link or invite", { default = clip:find("discord") and clip or nil, icon = ICON })
+      local url = zwei.ask("Discord link or invite", { default = links_url.default("discord"), icon = ICON })
       if url and url ~= "" then dc.go(url) end
     end },
   },

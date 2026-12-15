@@ -7,6 +7,10 @@ local function brew(args, timeout)
   return u.exec(args, { env = ENV, timeout = timeout or 60 })
 end
 
+local function read(...)
+  return u.sh({ "brew", ... }, { env = ENV, timeout = 60 })
+end
+
 local function json(args, timeout)
   table.insert(args, 1, "brew")
   return u.json(args, { env = ENV, timeout = timeout or 60 })
@@ -71,7 +75,7 @@ return {
         it.actions[#it.actions + 1] = { "Upgrade", key = "cmd+enter", icon = "symbol:arrow.up.circle", run = function()
           zwei.go(function()
             zwei.toast("Upgrading " .. p.name .. "…")
-            local ok, err = pcall(brew, { "upgrade", p.name }, 3600)
+            local ok, err = pcall(brew, { "upgrade", p.cask and "--cask" or "--formula", p.name }, 3600)
             zwei.toast(ok and ("Upgraded " .. p.name) or tostring(err), { kind = ok and "ok" or "error" })
             zwei.refresh()
           end)
@@ -81,11 +85,11 @@ return {
     { "installed", "Installed", returns = "{name, version, cask}", ttl = 300,
       run = function()
         local out = {}
-        for _, l in ipairs(u.lines(brew { "list", "--formula", "--versions" })) do
+        for _, l in ipairs(u.lines(read("list", "--formula", "--versions"))) do
           local n, v = l:match("^(%S+)%s+(.*)$")
           if n then out[#out + 1] = { name = n, version = v, cask = false } end
         end
-        for _, l in ipairs(u.lines(brew { "list", "--cask", "--versions" })) do
+        for _, l in ipairs(u.lines(read("list", "--cask", "--versions"))) do
           local n, v = l:match("^(%S+)%s+(.*)$")
           if n then out[#out + 1] = { name = n, version = v, cask = true } end
         end
@@ -95,7 +99,7 @@ return {
     { "search", "Search", params = { { "query", "string" } }, returns = "{name, cask}",
       run = function(p)
         local out, cask = {}, false
-        for _, l in ipairs(u.lines(brew { "search", p.query })) do
+        for _, l in ipairs(u.lines(read("search", p.query))) do
           if l:find("^==> Casks") then cask = true
           elseif l:find("^==> Formulae") then cask = false
           elseif not l:find("^==>") then out[#out + 1] = { name = l:gsub("%s*✔$", ""), cask = cask } end

@@ -74,6 +74,10 @@ load_flags() {
 # swift build with the same path maps as load_flags. No debug info: bundle strips it anyway,
 # and dsymutil cannot find module cache files under the remapped paths.
 swift_build() {
+  # SwiftPM does not track the Rust static library passed to the linker.
+  if [ "$ZWEI_LIB_DIR/libzwei_core.a" -nt "$root/app/.build/release/Zwei" ]; then
+    rm -f "$root/app/.build/release/Zwei"
+  fi
   swift build -c release --package-path app -debug-info-format none \
     -Xswiftc -file-prefix-map -Xswiftc "$HOME=/home/build" -Xswiftc -file-prefix-map -Xswiftc "$root=/zwei" \
     -Xcc "-ffile-prefix-map=$HOME=/home/build" -Xcc "-ffile-prefix-map=$root=/zwei" "$@"
@@ -83,7 +87,7 @@ lint() {
   luac=$(command -v luac5.4 || echo "$(brew --prefix lua@5.4 2>/dev/null)/bin/luac")
   [ -x "$luac" ] || luac=$(command -v luac) || fail "Install Lua 5.4: brew install lua@5.4"
   case "$("$luac" -v 2>&1)" in "Lua 5.4."*) ;; *) fail "Zwei embeds Lua 5.4, but $luac is $("$luac" -v 2>&1). Run: brew install lua@5.4" ;; esac
-  find lua -name '*.lua' -exec "$luac" -p {} +
+  find lua scripts -name '*.lua' -exec "$luac" -p {} +
   for f in scripts/dev scripts/bundle.sh site/install.sh; do sh -n "$f"; done
 }
 
@@ -100,30 +104,12 @@ smoke() (
   export HOME="$scratch" ZWEI_CONFIG_DIR="$scratch/config" ZWEI_DATA_DIR="$scratch/data"
   cli="$ZWEI_LIB_DIR/zwei"
   "$cli" reload
-  "$cli" eval '
-    local lines = zwei.calc.pad("21 + 5\n\n10f in m\n\n10 miles to cm").lines
-    assert(lines[1].plain == "26" and lines[3].plain == "3.048" and lines[5].plain == "1609344")
-    local reply, calls = nil, 0
-    zwei.http.get = function()
-      calls = calls + 1
-      return zwei.await(function(done) reply = done end)
-    end
-    zwei.pkg.get("calc").spec.commands[1].run()
-    local function pad(text)
-      local function render() return zwei._rpc["ui.render"] { app = 1 }.tree.c[1] end
-      if text then zwei._rpc["ui.event"] { app = 1, node = render().id, type = "change", value = text } end
-      return render().answers
-    end
-    assert(pad("$2\n$3\ntotal")[3].plain == "5.00" and calls == 0)
-    assert(pad("10 USD to EUR\ntotal")[2].plain == nil)
-    pad("20 USD to EUR\nprev * 2\ntotal")
-    assert(calls == 1)
-    reply({ ok = true, json = function() return { date = "2026-01-02", base = "EUR", rates = { USD = 2 } } end })
-    assert(pad()[3].plain == "30.00" and pad("€3 in USD")[1].plain == "6.00" and calls == 1)
-    zwei.pop()
-    assert(zwei.kit.types() == zwei.fs.read("lua/types/kit.lua"), "Regenerate lua/types/kit.lua")
-    assert(zwei.flow.types() == zwei.fs.read("lua/types/zwei/flow.lua"), "Regenerate lua/types/zwei/flow.lua")
-  '
+  ZWEI_CHECK_ROOT="$scratch" "$cli" eval 'dofile("scripts/check.lua")'
+  swiftc -swift-version 5 app/Sources/Zwei/Values.swift app/Sources/Zwei/ActionNavigation.swift \
+    app/Sources/Zwei/WindowOrder.swift app/Sources/Zwei/ResultStyles.swift app/Sources/Zwei/MarkdownBlocks.swift \
+    app/Sources/Zwei/LuaSemantic.swift app/Sources/Zwei/LuaSemanticLexer.swift \
+    app/Sources/Zwei/LuaSemanticLibrary.swift app/Tests/main.swift -o "$scratch/ui-tests"
+  "$scratch/ui-tests"
   for file in lua/zwei/flows/templates/*.lua; do "$cli" flow check "$file" >/dev/null; done
 )
 
@@ -131,7 +117,7 @@ check() {
   load_flags
   lint
   cargo clippy --workspace --locked --release --quiet -- -D warnings
-  cargo test --workspace --lib --locked --release --quiet
+  cargo test --workspace --lib --bins --locked --release --quiet
   cargo build --locked --release --quiet
   smoke
   swift_build --quiet
@@ -161,9 +147,6 @@ bundle() (
   load_env
   load_flags
   cargo build --locked --release
-  if [ "$ZWEI_LIB_DIR/libzwei_core.a" -nt "$root/app/.build/release/Zwei" ]; then
-    rm -f "$root/app/.build/release/Zwei"
-  fi
   swift_build
   rm -rf "$out"
   mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources" "$out/Contents/Helpers"
@@ -381,9 +364,7 @@ release() (
     verify=verify-public
   fi
   dmg "$verify" "$app" "$work/$image"
-  sha=$(shasum -a 256 "$work/$name" | cut -d' ' -f1)
-  echo "$sha  $name" > "$work/$name.sha256"
-  (cd "$work" && shasum -a 256 "$image" > "$image.sha256")
+  (cd "$work" && shasum -a 256 "$name" > "$name.sha256" && shasum -a 256 "$image" > "$image.sha256")
   mv "$work/$name" "$work/$name.sha256" "$work/$image" "$work/$image.sha256" "$dist/"
   printf '%s\n' "$dist/$name" "$dist/$name.sha256" "$dist/$image" "$dist/$image.sha256"
   echo "Built for $arch only. Other Macs install with the install script, which builds from source." >&2

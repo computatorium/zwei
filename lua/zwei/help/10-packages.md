@@ -19,6 +19,7 @@ A package that can't run on your Mac, for example because an app it needs isn't 
 Open **Browsers** in Settings › Packages to choose your browsers: Safari, Google Chrome, Arc, Brave, Microsoft Edge, Vivaldi, Chromium, Opera, Opera GX, Orion, Firefox, Zen, LibreWolf, Waterfox and Floorp. Beta, Dev, Canary and Nightly builds count as their browser. Zwei detects installed browsers.
 
 - **Search Tabs** searches the tabs of every running browser except the Firefox family, grouped by browser and window. Open tabs also appear in the main search.
+- **Include Tabs Marked Private** (`browsers.private_tabs`) is off by default. Some browsers do not report private windows. The same preference applies in the switcher.
 - **Search Browser History** and **Search Bookmarks** cover the Chromium and Firefox families. **Bookmarks in Main Search** (`chrome.bookmarks`) adds bookmarks to the main search.
 - **Chromium Profile** (`chrome.profile`) picks the profile to read, by folder or name. Leave it empty to use the profile you used last.
 - **Switch Browser Profile**, **New Private Window**, **Copy Tab URL**, **Copy Tab as Markdown Link** and **Open Tab in Another Browser** act on the browser you used last.
@@ -28,9 +29,17 @@ The first time Zwei reads a browser, macOS asks whether Zwei may control it. If 
 
 Existing package-disable settings still apply. If an older configuration disabled Chrome, run `zwei pkg enable chrome` to clear that restriction. Chrome also needs to be on in Browsers. The same enable command works with `nowplaying`, `clipmenu`, or `flowmenu` to restore the corresponding feature. Its owner and menu bar switch control when it appears.
 
+### Workspaces and Emoji
+
+**Workspaces** opens related apps, folders, files and web links as a group. See [Open a workspace](start.md#open-a-workspace). **Search Emoji** works locally. Type `:wave` to try it. See [Find an emoji](search.md#find-an-emoji).
+
 ### Games
 
-**Tic-Tac-Toe**, **Connect Four** and **Chess** play against the computer or a friend. Use the arrow keys and Return, number keys, or the mouse. ⌘N starts a new game at any time, and Return starts the next one when a game ends. ⌘Z undoes your last move, ? shows a hint, and ⌘K (or a right-click) opens the game menu: difficulty, who moves first or which side you play, the look, and **Two Players**. In chess, pick a promotion piece with Q, R, B or N. Your wins, draws, losses and streak are kept per game.
+Open **Play a Game** to see scores, controls and unfinished boards for **Tic-Tac-Toe**, **Connect Four** and **Chess**. Press ⌘Return to play against the computer or ⇧⌘Return for a friend. Each opponent has a separate board and these shortcuts keep your default opponent unchanged.
+
+Use the arrows and Return, number keys, or the mouse. Escape cancels a selection or leaves the game. Reopen the game to resume an unfinished board in the same session. ⌘N starts over, ⌘Z undoes a move and ? shows a hint.
+
+Click **More**, press ⌘K or right-click to choose difficulty, first move, appearance or **Two Players**. Chess offers **Copy Moves** and **Copy Position as FEN**. Use Q, R, B or N to promote a pawn. Wins, draws, losses and streaks are kept per game. In **Settings → Games** you can resize the board, change move highlighting and disable automatic resume.
 
 ## Install a package
 
@@ -73,7 +82,9 @@ zwei pkg update notes    # update one
 zwei pkg rm notes        # remove it
 ```
 
-Updating runs `git pull --ff-only`. Removing a linked folder only removes the link; your folder stays. Builtin packages can be turned off but not removed.
+Zwei fetches the upstream revision, checks its `init.lua` syntax and only accepts fast-forward updates. Only install packages you trust. Loading a package runs its Lua.
+
+Removing a linked package leaves the original folder in place. Other packages move to `removed-packages` inside your data folder. The CLI prints the recovery path. To restore one, move it back under `plugins` with its original name and run `zwei reload`. Builtin packages can be turned off but not removed.
 
 ## Write your own
 

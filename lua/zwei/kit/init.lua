@@ -39,9 +39,14 @@ end
 
 local TYPES <const> = { string = true, number = true, bool = true, enum = true, file = true, url = true, date = true,
                         duration = true }
-local RESERVED <const> = { define = true, get = true, list = true, available = true, meta = true, run = true,
-                           command = true, source = true, items = true, view = true, util = true, types = true,
-                           show = true }
+local KEYWORDS <const> = {}
+for k in ("and break do else elseif end false for function goto if in local nil not or repeat return then true until while"):gmatch("%S+") do
+  KEYWORDS[k] = true
+end
+
+local function identifier(k)
+  return type(k) == "string" and k:match("^[%a_][%w_]*$") and not KEYWORDS[k]
+end
 
 local function title(s) return (s:gsub("^%l", string.upper)) end
 
@@ -53,6 +58,7 @@ end
 local function param(p, owner)
   local name = p[1] or p.name
   local kind = p[2] or p.type or "string"
+  assert(identifier(name), owner .. ": bad parameter name " .. tostring(name))
   assert(TYPES[kind], owner .. ": unknown param type " .. tostring(kind))
   return {
     name = name, type = kind, title = p[3] or p.title or title(name), default = p.default, choices = p.choices,
@@ -63,13 +69,17 @@ end
 local function entry(s, e, kind)
   local name = e[1] or e.name
   local owner = s.name .. "." .. tostring(name)
-  assert(type(name) == "string" and name:match("^[%a_][%w_]*$"), owner .. ": bad action name")
-  local params = {}
-  for i, p in ipairs(e.params or {}) do params[i] = param(p, owner) end
+  assert(identifier(name), owner .. ": bad action name")
+  local params, seen = {}, {}
+  for i, p in ipairs(e.params or {}) do
+    local d = param(p, owner)
+    assert(not seen[d.name], owner .. ": duplicate parameter " .. d.name)
+    params[i], seen[d.name] = d, true
+  end
   return {
     name = name, title = e[2] or e.title or title(name), kind = kind, params = params, returns = e.returns,
     summary = e.summary, run = assert(e.run, owner .. ": missing run"), item = e.item, needs = e.needs, icon = e.icon,
-    ttl = e.ttl, show = e.show, keywords = e.keywords, secret = e.secret, confirm = e.confirm,
+    ttl = e.ttl, show = e.show, keywords = e.keywords, secret = e.secret, confirm = e.confirm, row_type = e.row_type,
   }
 end
 
@@ -79,33 +89,46 @@ local function group(s)
   return ids[1]:find("^com%.apple%.") and "Apple" or "Apps"
 end
 
-local function normalize(s)
-  assert(type(s) == "table" and type(s.name) == "string", "a kit needs a name")
-  assert(not RESERVED[s.name], "reserved kit name " .. s.name)
+local function describe(s)
+  assert(type(s) == "table" and identifier(s.name), "a kit name must be a Lua identifier")
+  assert(rawget(M, s.name) == nil, "reserved kit name " .. s.name)
   s.title = s.title or title(s.name)
   s.ids = list(s.app)
   s.group = s.group or BUILTIN[s.name] or group(s)
-  local artwork = s.icon
-  s.icon = s.icon or (s.ids[1] and "bundle:" .. s.ids[1]) or "symbol:terminal"
-  s.entries, s.index = {}, {}
-  for _, e in ipairs(s.actions or {}) do s.entries[#s.entries + 1] = entry(s, e, "action") end
-  for _, e in ipairs(s.sources or {}) do s.entries[#s.entries + 1] = entry(s, e, "source") end
-  for _, e in ipairs(s.entries) do
-    if BUILTIN[s.name] and not artwork and s.ids[1] and not e.icon then
+  return s
+end
+
+local function artwork(s) return s.icon or (s.ids[1] and "bundle:" .. s.ids[1]) or "symbol:terminal" end
+
+local function normalize(s)
+  local entries, index = {}, {}
+  for _, e in ipairs(s.actions or {}) do entries[#entries + 1] = entry(s, e, "action") end
+  for _, e in ipairs(s.sources or {}) do entries[#entries + 1] = entry(s, e, "source") end
+  for _, e in ipairs(entries) do
+    if BUILTIN[s.name] and not s.icon and s.ids[1] and not e.icon then
       e.icon = e.kind == "source" and "symbol:list.bullet" or "symbol:bolt"
     end
-    assert(not s.index[e.name], s.name .. ": duplicate action " .. e.name)
-    s.index[e.name] = e
+    assert(not index[e.name], s.name .. ": duplicate action " .. e.name)
+    index[e.name] = e
   end
+  s.icon = artwork(s)
+  s.entries, s.index = entries, index
+  return s
+end
+
+-- Titles and installation checks don't need an index of every action and parameter.
+local function summary(name)
+  local s = specs[name]
+  if s then return s end
+  if not BUILTIN[name] then return nil end
+  s = describe(require("zwei.kit." .. name))
+  specs[name] = s
   return s
 end
 
 local function spec(name)
-  local s = specs[name]
-  if s then return s end
-  if not BUILTIN[name] then return nil end
-  s = normalize(require("zwei.kit." .. name))
-  specs[name] = s
+  local s = summary(name)
+  if s and not s.entries then return normalize(s) end
   return s
 end
 
@@ -134,7 +157,7 @@ local function probe(s)
 end
 
 zwei.has.define("kit", function(name)
-  local s = spec(name)
+  local s = summary(name)
   if not s then return false, "No kit named " .. name end
   return probe(s)
 end)
@@ -152,11 +175,14 @@ local function coerce(p, v, owner)
   local k = p.type
   if k == "number" then
     local n = tonumber(v)
-    if not n then error(owner .. ": " .. p.name .. " must be a number", 0) end
+    if not n or not (n > -math.huge and n < math.huge) then error(owner .. ": " .. p.name .. " must be a number", 0) end
     return n
   elseif k == "bool" then
-    if type(v) == "string" then return ({ ["true"] = true, yes = true, on = true, ["1"] = true })[v:lower()] or false end
-    return v and v ~= 0 or false
+    if type(v) == "boolean" then return v end
+    local key = zwei.str.trim(tostring(v)):lower()
+    if key == "true" or key == "yes" or key == "on" or key == "1" then return true end
+    if key == "false" or key == "no" or key == "off" or key == "0" then return false end
+    error(owner .. ": choose Yes or No for " .. p.title, 0)
   elseif k == "enum" then
     local want = tostring(v):lower()
     for _, c in ipairs(p.choices or {}) do
@@ -167,13 +193,17 @@ local function coerce(p, v, owner)
     return zwei.path.expand(tostring(v))
   elseif k == "url" then
     local s = zwei.str.trim(tostring(v))
-    if s:find("^%-") then error(owner .. ": " .. p.name .. " must be a URL", 0) end
-    return zwei.url.full(s, true) or s
+    local url = zwei.url.full(s, true)
+    if not url or url:find("[%s%c]") or url:find("^%-") or url:find("^[%a][%w+.-]*:/*$")
+        or url:lower():match("^https?:") and not url:lower():match("^https?://[^/#?]+") then
+      error(owner .. ": " .. p.name .. " must be a URL", 0)
+    end
+    return url
   elseif k == "date" then
     if v == "" then return nil end
     return zwei.time.date(v, 9) or error(owner .. ": can't read date " .. tostring(v), 0)
   elseif k == "duration" then
-    local n = type(v) == "number" and v or zwei.time.parse(v)
+    local n = zwei.time.parse(v)
     if not n then error(owner .. ": can't read duration " .. tostring(v), 0) end
     return n
   end
@@ -191,9 +221,8 @@ local function bind(s, e, ...)
   end
   for _, d in ipairs(e.params) do
     local v = p[d.name]
-    if v == "" and d.optional then v = nil end
+    if type(v) == "string" and not v:find("%S") then v = nil end
     if v == nil then v = d.default end
-    if v == nil and not d.optional then error(owner .. ": missing " .. d.name, 0) end
     if v ~= nil then p[d.name] = coerce(d, v, owner) else p[d.name] = nil end
     if p[d.name] == nil and not d.optional then error(owner .. ": missing " .. d.name, 0) end
   end
@@ -235,7 +264,7 @@ function M._action(fn) return actions[fn] end
 
 ---A builtin kit's display title ("VS Code", "iTerm"); nil for other names.
 function M.title(name)
-  local s = type(name) == "string" and BUILTIN[name] and spec(name)
+  local s = type(name) == "string" and BUILTIN[name] and summary(name)
   return s and s.title or nil
 end
 
@@ -250,7 +279,7 @@ function M.get(name)
 end
 
 function M.define(s)
-  s = normalize(s)
+  s = normalize(describe(s))
   if not specs[s.name] and not BUILTIN[s.name] then order[#order + 1] = s.name end
   specs[s.name], kits[s.name] = s, nil
   zwei.has.reset("kit:" .. s.name)
@@ -331,12 +360,13 @@ function M.meta(name)
 end
 
 function M._provider(name)
-  local s = spec(name)
+  local s = summary(name)
   if not s then return nil end
   local can = {}
-  for action in pairs(s.index) do can[action] = true end
+  for _, e in ipairs(s.actions or {}) do can[e[1] or e.name] = true end
+  for _, e in ipairs(s.sources or {}) do can[e[1] or e.name] = true end
   can.private = can.private or can.window
-  return { name = s.name, title = s.title, icon = s.icon, apps = plain(s.ids), can = can }
+  return { name = s.name, title = s.title, icon = artwork(s), apps = plain(s.ids), can = can }
 end
 
 local function lookup(name, action)
@@ -345,6 +375,17 @@ local function lookup(name, action)
   local e = s.index[action]
   if not e then error("kit " .. name .. " has no action " .. tostring(action), 3) end
   return s, e
+end
+
+local function source_entry(name, src)
+  local s, e = lookup(name, src)
+  if e.kind ~= "source" then error(s.name .. "." .. e.name .. " is not a source", 3) end
+  return s, e
+end
+
+function M._source(name, src)
+  local s = spec(name)
+  return s and s.index[src] and s.index[src].kind == "source" and s
 end
 
 function M.run(name, action, params)
@@ -379,12 +420,13 @@ local function failure(s, err)
 end
 
 function M.items(name, src, params)
-  local s, e = lookup(name, src)
-  local ok, rows = pcall(function()
+  local s, e = source_entry(name, src)
+  local ok, rows, err = pcall(function()
     check(s, e, 1)
     return e.run(bind(s, e, params or {}))
   end)
   if not ok then return failure(s, rows) end
+  if not rows and err then return failure(s, err) end
   local out, problem = {}, nil
   for _, row in ipairs(type(rows) == "table" and rows or {}) do
     local good, it = pcall(item, s, e, row)
@@ -396,7 +438,7 @@ end
 
 function M.source(name, src, o)
   o = o or {}
-  local s, e = lookup(name, src)
+  local s, e = source_entry(name, src)
   local out = {
     name = o.name or ("kit." .. name .. "." .. src), title = o.title or (s.title .. " " .. e.title),
     icon = o.icon or e.icon or s.icon, prefix = o.prefix, root = o.root, weight = o.weight, actions = o.actions,
@@ -414,6 +456,13 @@ function M.source(name, src, o)
     out.items = function() return M.items(name, src, o.params) end
   end
   return out
+end
+
+local function default(d, o)
+  local value = o.defaults and o.defaults[d.name]
+  if type(value) == "function" then value = value() end
+  if value == nil then return d.default end
+  return value
 end
 
 local function ask(s, e, p, o)
@@ -435,9 +484,7 @@ local function ask(s, e, p, o)
         local it = zwei.pick({ { title = "Yes", value = true }, { title = "No", value = false } }, { title = d.title, icon = s.icon })
         if it then v = it.value end
       else
-        local def = o.defaults and o.defaults[d.name]
-        if type(def) == "function" then def = def() end
-        if def == nil then def = d.default end
+        local def = default(d, o)
         if def ~= nil then def = tostring(def) end
         v = zwei.ask(label, { title = s.title .. " · " .. e.title, default = def, icon = s.icon,
                              secret = secret, verbatim = true })
@@ -459,7 +506,7 @@ local function form(s, e, p, o)
         choices = { "" }
         for _, c in ipairs(d.choices) do choices[#choices + 1] = c end
       end
-      fields[#fields + 1] = { d.title, default = d.default, key = d.name, choices = choices,
+      fields[#fields + 1] = { d.title, default = default(d, o), key = d.name, choices = choices,
                               type = d.type == "bool" and "bool" or "text", hint = d.hint }
     end
   end
@@ -468,16 +515,22 @@ local function form(s, e, p, o)
                                      ok = e.kind == "source" and "Open" or "Run" })
   if not values then return nil end
   for _, d in ipairs(e.params) do
-    if values[d.name] == "" and not d.optional then error("Enter " .. d.title, 0) end
+    local value = values[d.name]
+    if type(value) == "string" and not value:find("%S") and not d.optional then error("Enter " .. d.title, 0) end
   end
   return zwei.tbl.merge(p, values)
 end
 
 local function lines_view(s, title, text)
   local items = {}
-  for line in tostring(text):gmatch("[^\n]+") do
-    items[#items + 1] = { title = line, icon = "symbol:text.alignleft", text = line,
-                          run = function() zwei.clip.set(line) end }
+  for line in text:gmatch("[^\n]+") do
+    if #items == 500 then
+      table.insert(items, 1, { title = "Copy Full Output", subtitle = "Showing the first 500 lines",
+                              icon = "symbol:doc.on.doc", run = function() zwei.clip.copy(text) end })
+      break
+    end
+    items[#items + 1] = { title = zwei.str.oneline(line, 200), icon = "symbol:text.alignleft", text = line,
+                          action = "Copy", run = function() zwei.clip.copy(line) end }
   end
   zwei.push { title = title, icon = s.icon, items = items }
 end
@@ -491,7 +544,11 @@ function M.show(s, e, r, o)
                              toast = "secret", icon = s.icon }) then error("Could not copy the secret", 0) end
     return
   end
-  if r == nil or r == false or r == true then
+  if type(r) == "boolean" and e.returns then
+    return zwei.toast(e.title .. " · " .. (r and "Yes" or "No"), { icon = s.icon })
+  end
+  if r == false then error(e.title .. " failed", 0) end
+  if r == nil or r == true then
     if o.done then zwei.toast(o.done, { icon = s.icon }) end
     return
   end
@@ -499,7 +556,7 @@ function M.show(s, e, r, o)
   if type(r) ~= "table" then
     local text = tostring(r)
     if o.copy then
-      zwei.clip.set(text)
+      if not zwei.clip.set(text) then error("Could not copy the result", 0) end
       return zwei.toast("Copied " .. zwei.str.truncate(text, 60), { icon = s.icon })
     end
     if text:find("\n") or #text > 140 then return lines_view(s, title, text) end
@@ -529,7 +586,7 @@ end
 
 function M.browse(name, src, params, o)
   o = o or {}
-  local s, e = lookup(name, src)
+  local s, e = source_entry(name, src)
   local p = zwei.tbl.copy(params or {})
   local q = searchable(e)
   local view = { title = o.title or (s.title .. " · " .. e.title), icon = o.icon or s.icon,
@@ -565,7 +622,8 @@ local function perform(s, e, given, o)
   local why = e.confirm
   if type(why) == "function" then why = why(p) end
   if why and not zwei.confirm(why, { danger = true, default = "cancel", ok = e.title }) then return end
-  local r = e.run(p)
+  local r, err = e.run(p)
+  if not r and err then error(tostring(err), 0) end
   M.show(s, e, r, { done = o.done, copy = o.copy })
 end
 
@@ -581,7 +639,11 @@ function M.command(name, action, o)
     run = function(_, args)
       local given = zwei.tbl.merge(zwei.tbl.copy(o.params or {}), args or {})
       local ok, err = pcall(perform, s, e, given, o)
-      if not ok then zwei.toast((task.plain(err)), { kind = "error", icon = s.icon }) end
+      if not ok then
+        local message = task.plain(err)
+        zwei.toast(message, { kind = "error", icon = s.icon })
+        return false, message
+      end
     end,
   }
 end
@@ -595,8 +657,8 @@ local function actions_view(s, filter)
       for _, e in ipairs(s.entries) do
         local args = {}
         for _, d in ipairs(e.params) do args[#args + 1] = d.optional and ("[" .. d.name .. "]") or d.name end
-        local ok, reason = zwei.has(needs(s, e))
-        out[#out + 1] = {
+        local ok, reason, fix = zwei.has(needs(s, e))
+        local row = {
           title = e.title, subtitle = e.summary or (#args > 0 and table.concat(args, " ") or nil),
           icon = e.icon or s.icon, badge = e.kind == "source" and "list" or nil, disabled = not ok and reason or nil,
           keywords = { e.name }, text = "zwei.kit." .. s.name .. "." .. e.name .. "()",
@@ -606,6 +668,7 @@ local function actions_view(s, filter)
             if not ok2 then zwei.toast((task.plain(err)), { kind = "error", icon = s.icon }) end
           end,
         }
+        out[#out + 1] = ok and row or zwei.pkg._block(row, reason, fix)
       end
       return out
     end,
@@ -618,8 +681,8 @@ function M._view(o)
     placeholder = o.placeholder or "Search apps and tools",
     items = function()
       return each(function(s)
-        local ok, reason = zwei.has("kit:" .. s.name)
-        return {
+        local ok, reason, fix = zwei.has("kit:" .. s.name)
+        local row = {
           title = s.title, subtitle = s.summary, icon = s.icon, badge = #s.entries .. "", section = s.group,
           keywords = { s.name }, disabled = not ok and reason or nil, keep_open = true,
           run = function()
@@ -627,6 +690,7 @@ function M._view(o)
             zwei.push(actions_view(s, o.filter))
           end,
         }
+        return ok and row or zwei.pkg._block(row, reason, fix)
       end, o.filter)
     end,
   }
@@ -679,6 +743,7 @@ local HEADER <const> = [=[
 ---@field secret boolean? result goes to the concealed clipboard in App Actions
 ---@field confirm (string|fun(p: table): string?)? a confirmation prompt in the launcher
 ---@field item fun(row: any): zwei.Item? sources: turns a row into a launcher item
+---@field row_type "string"|"table"|nil source row type for generated annotations
 ---@field run fun(p: table): any receives params by name, already coerced
 
 ---@class zwei.KitSpec
@@ -875,7 +940,7 @@ function M.types()
       end
       if #shape > 0 then out[#out + 1] = "---@overload fun(p: {" .. table.concat(shape, ", ") .. "}): any" end
       if e.kind == "source" then
-        out[#out + 1] = "---@return table[] # " .. (e.returns or "rows")
+        out[#out + 1] = "---@return " .. (e.row_type == "string" and "string" or "table") .. "[] # " .. (e.returns or "rows")
       elseif e.returns then
         out[#out + 1] = "---@return any # " .. e.returns
       end

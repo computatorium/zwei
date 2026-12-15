@@ -42,7 +42,7 @@ local NUMS <const> = {
 
 local function number(s)
   local n = tonumber(s)
-  if n then return n end
+  if n then return math.abs(n + 0.0) < math.huge and n or nil end
   local pct = s:match("^(%-?[%d.]+)%%$")
   if pct then return tonumber(pct) end
   local total, any = 0, false
@@ -50,6 +50,7 @@ local function number(s)
     local v = NUMS[w]
     if not v or v < 1 and any then return nil end
     if v == 100 then total = (total == 0 and 1 or total) * 100 else total = total + v end
+    if total > 1e12 then return nil end
     any = true
   end
   return any and total or nil
@@ -61,16 +62,25 @@ local function tokens(text)
   for a, w in text:gsub("[,;]", " "):gmatch("()(%S+)") do
     local l = low(w):gsub("^[\"(]+", ""):gsub("[\"%)?!]+$", "")
     if l ~= "" then
-      if #lw > 0 or l ~= "please" then
-        orig[#orig + 1] = w:gsub("^[\"(]+", ""):gsub("[\"%)?!]+$", "")
-        lw[#lw + 1] = l
-        st[#st + 1] = stem(l)
-        local i = a + #w:match("^[\"(]*")
-        at[#at + 1] = { i, i + #orig[#orig] - 1, a, a + #w - 1 }
-      end
+      orig[#orig + 1] = w:gsub("^[\"(]+", ""):gsub("[\"%)?!]+$", "")
+      lw[#lw + 1] = l
+      st[#st + 1] = stem(l)
+      local i = a + #w:match("^[\"(]*")
+      at[#at + 1] = { i, i + #orig[#orig] - 1, a, a + #w - 1 }
     end
   end
-  local n = #lw
+  local n, first = #lw, 1
+  if lw[first] == "hey" then first = lw[2] == "zwei" and 3 or 2 end
+  if lw[first] == "please" then first = first + 1 end
+  if (lw[first] == "can" or lw[first] == "could") and lw[first + 1] == "you" then first = first + 2 end
+  if lw[first] == "please" then first = first + 1 end
+  if first > 1 and first <= n then
+    for _, words in ipairs { orig, lw, st, at } do
+      table.move(words, first, n, 1)
+      for k = n - first + 2, n do words[k] = nil end
+    end
+    n = n - first + 1
+  end
   if n > 0 and lw[n]:find("%.$") and not lw[n]:find("%d%.$") and not lw[n]:find("^%a%.%a") then
     lw[n] = lw[n]:sub(1, -2)
     orig[n] = orig[n]:sub(1, -2)
@@ -90,48 +100,53 @@ local UNIT <const> = {
 }
 
 local function duration(s, bare)
+  if #s > 192 then return nil end
   s = " " .. s .. " "
-  s = s:gsub(" (%a+)%-(%a+) ", " %1 %2 ")
+  s = s:gsub(" (%a+)%-(%a+) ", " %1 %2 "):gsub(" (%d+)%-(%a+) ", " %1 %2 ")
+  s = s:gsub("^ a half ", " half "):gsub("^ a quarter of ", " quarter of ")
   s = s:gsub(" an? (few) ", " %1 "):gsub(" an? (couple) ", " %1 "):gsub(" couple of ", " couple ")
   s = s:gsub("%f[%a](%a+)%f[%A]", function(w)
     local v = NUMS[w]
     if v and v >= 1 then return tostring(v) end
   end)
-  s = s:gsub("(%d+) (%d) ", function(a, b) return tostring(tonumber(a) + tonumber(b)) .. " " end)
+  s = s:gsub("(%d+) (%d) ", function(a, b) if #a < 3 then return tostring(tonumber(a) + tonumber(b)) .. " " end end)
   s = s:gsub(" and an? half", " and_half")
-  s = s:gsub(" half an? (%a+)", " 0.5 %1"):gsub(" quarter of an? (%a+)", " 0.25 %1"):gsub(" an? quarter (%a+)", " 0.25 %1")
+  s = s:gsub(" half an? (%a+)", " 0.5 %1"):gsub("^ half (%a+)", " 0.5 %1"):gsub(" quarter of an? (%a+)", " 0.25 %1"):gsub(" an? quarter (%a+)", " 0.25 %1")
   s = s:gsub(" an? (%a+)", " 1 %1"):gsub("^ (%a+) and_half", " 1 %1 and_half")
-  s = s:gsub("([%d.]+) ?(%a+) and_half", function(n, u) return tostring(tonumber(n) + 0.5) .. " " .. u end)
-  s = s:gsub("([%d.]+) and_half (%a+)", function(n, u) return tostring(tonumber(n) + 0.5) .. " " .. u end)
+  s = s:gsub("([%d.]+) ?(%a+) and_half", function(n, u) if tonumber(n) then return tostring(tonumber(n) + 0.5) .. " " .. u end end)
+  s = s:gsub("([%d.]+) and_half (%a+)", function(n, u) if tonumber(n) then return tostring(tonumber(n) + 0.5) .. " " .. u end end)
   local total, pos, any, last = 0, 1, false, nil
   while true do
     local a, b, n, u = s:find("^%s*(%d*%.?%d+)%s*(%a+)%.?", pos)
     if not a then break end
     local mult = UNIT[u]
-    if not mult or not tonumber(n) then return nil end
+    if not mult or not tonumber(n) or tonumber(n) > 3.2e9 then return nil end
     total, any, last, pos = total + tonumber(n) * mult, true, mult, b + 1
     local _, e = s:find("^%s*and%f[%A]", pos)
     if not e then _, e = s:find("^%s*,", pos) end
-    if e then pos = e + 1 end
+    if e then
+      if s:find("^%s*$", e + 1) then return nil end
+      pos = e + 1
+    end
   end
   if any then
     local tail = s:match("^%s*(%d+)%s*$", pos)
-    if tail and last and last > 60 then total = total + tonumber(tail) * last / 60
+    if tail and last == 3600 and tonumber(tail) < 60 then total = total + tonumber(tail) * last / 60
     elseif not s:find("^%s*$", pos) then return nil end
     if total > 3.2e9 then return nil end
     return math.tointeger(total) or total
   end
   if bare then
     local n = tonumber(s:match("^%s*([%d.]+)%s*$"))
-    if n and n > 0 then return math.tointeger(n * 60) or n * 60 end
+    if n and n > 0 and n <= 3.2e9 / 60 then return math.tointeger(n * 60) or n * 60 end
     local mm, ss = s:match("^%s*(%d+):(%d%d)%s*$")
-    if mm then return mm * 60 + ss end
+    if mm and tonumber(mm) < 3.2e9 / 60 and tonumber(ss) < 60 then return mm * 60 + ss end
   end
 end
 
 ---Seconds from "10m", "1h30", "2 hours", "an hour and a half", "half an hour". A bare number is minutes.
 function M.duration(text)
-  if type(text) == "number" then return text end
+  if type(text) == "number" then return text >= 0 and text <= 3.2e9 and text or nil end
   return text and duration(low(tostring(text)), true)
 end
 
@@ -186,8 +201,12 @@ local function clock(t, nx)
     end
   end
   if not h then return nil end
+  if ap == "" and nx then
+    local a = nx:match("^([ap])%.?m%.?$")
+    if a then ap, used = a, 2 end
+  end
   h, m = tonumber(h), tonumber(m)
-  if h > 23 or m > 59 or (ap ~= "" and ap and h > 12) then return nil end
+  if h > 23 or m > 59 or (ap ~= "" and ap and (h == 0 or h > 12)) then return nil end
   if ap == "p" and h < 12 then h = h + 12 end
   if ap == "a" and h == 12 then h = 0 end
   return h, m, used, (ap ~= "" and ap) or (h > 12 or (t:find("^0") ~= nil)) and "24" or nil
@@ -199,7 +218,8 @@ local function location()
   if loc then return loc end
   local o = opt("location", "")
   local la, lo = tostring(o):match("^%s*(%-?[%d.]+)%s*,%s*(%-?[%d.]+)")
-  if la then return { tonumber(la), tonumber(lo), true } end
+  la, lo = tonumber(la), tonumber(lo)
+  if la and lo and math.abs(la) <= 90 and math.abs(lo) <= 180 then return { la, lo, true } end
   local off = zwei.time.zone.here() / 3600
   return { 40, off * 15, false }
 end
@@ -233,16 +253,33 @@ local function civil(t)
   return math.floor((at + zwei.time.zone.here(at)) / 86400)
 end
 
+-- A local clock can name zero or two instants on transition days.
+local function instant(y, mo, d, h, m, sec, offset)
+  local wall = civil { year = y, month = mo, day = d } * 86400 + h * 3600 + m * 60 + (sec or 0)
+  if offset then return wall - offset end
+  local here = zwei.time.zone.here
+  local t
+  for _, delta in ipairs { -86400, 0, 86400 } do
+    local candidate = wall - here(wall + delta)
+    if candidate + here(candidate) == wall then
+      if t and t ~= candidate then return nil end
+      t = candidate
+    end
+  end
+  return t
+end
+
 local function next_occurrence(r, after, anchor)
   local freq, stride = r.freq, r.interval or 1
+  if type(stride) ~= "number" or stride % 1 ~= 0 or stride < 1 or stride > 366 then return nil end
   if freq == "interval" then
-    if type(r.every) ~= "number" or r.every < 1 then return nil end
+    if type(r.every) ~= "number" or r.every % 1 ~= 0 or r.every < 1 or r.every > 3.2e9 then return nil end
     return anchor + math.max(1, math.floor((after - anchor) / r.every) + 1) * r.every
   end
   local start, base = os.date("*t", math.max(after, anchor)), os.date("*t", anchor)
   local function when(y, mo, d)
     if r.sun then return sun(y, mo, d, r.sun == "rise") end
-    return mk(y, mo, d, r.hour, r.minute)
+    return instant(y, mo, d, r.hour, r.minute)
   end
   if freq == "month" or freq == "year" then
     local months = freq == "month" and stride or stride * 12
@@ -292,7 +329,55 @@ local function dur_at(w, i, n)
   end
 end
 
-local function pdate(w, i0, i1, now)
+local function date_offset(w, i, last)
+  local n = number(w[i] or "")
+  if w[i] == "a" or w[i] == "an" then n = 1 end
+  if not n or n < 0 or n > 36500 or n % 1 ~= 0 or i >= last then return end
+  local u = w[i + 1]:gsub("s$", "")
+  if w[i + 1] == "business" or u == "working" then
+    if i + 2 > last or not w[i + 2]:match("^days?$") then return end
+    i, u = i + 1, "workday"
+  end
+  if u == "month" and n <= 1200 then return n, u, i + 1 end
+  if u == "year" and n <= 100 then return n * 12, "month", i + 1 end
+  if u == "week" and n <= 5200 then return n * 7, "day", i + 1 end
+  if u == "day" or u == "workday" or u == "weekday" then return n, u, i + 1 end
+end
+
+local function move(y, mo, d, n, u)
+  if u == "month" then
+    mo = mo + n
+    d = math.min(d, os.date("*t", mk(y, mo + 1, 0, 12)).day)
+  elseif u == "day" then d = d + n
+  else
+    local dir = n < 0 and -1 or 1
+    n = math.abs(n)
+    while n > 0 do
+      d = d + dir
+      local wd = os.date("*t", mk(y, mo, d, 12)).wday
+      if wd > 1 and wd < 7 then
+        n = n - 1
+        d, n = d + dir * (n // 5) * 7, n % 5
+      end
+    end
+  end
+  local x = os.date("*t", mk(y, mo, d, 12))
+  return x.year, x.month, x.day
+end
+
+local function suffix(n)
+  local digit = n >= 11 and n <= 13 and 0 or n % 10
+  return digit == 1 and "st" or digit == 2 and "nd" or digit == 3 and "rd" or "th"
+end
+
+local function ordinal(t)
+  local n, ending = t:match("^(%d%d?)(%a*)$")
+  if not n then return end
+  n = tonumber(n)
+  if ending == "" or ending == suffix(n) then return n end
+end
+
+local function parse_date(w, i0, i1, now, past, wall)
   local S = {}
   local i = i0
   local any = false
@@ -300,12 +385,24 @@ local function pdate(w, i0, i1, now)
     local t, nx, n2 = w[i], i < i1 and w[i + 1] or nil, i + 1 < i1 and w[i + 2] or nil
     local step = 1
     local h, m, used, ap, bare = clock(t, nx)
+    local old = S.day or S.md or S.ymd or S.week or S.mon or S.year1 or S.eom
+    if S.wday and (WEEK[t] or nx and WEEK[nx] and (t == "last" or t == "next" or t == "this")) then return nil end
+    if old and (TOMORROW[t] or t == "today" or t == "tod" or t == "yesterday" or t == "tonight"
+        or t == "day" or t == "this" or t == "last" or t == "next" or t == "end" or t == "coming"
+        or MONTH[t] or HOLIDAY[t] or t:find("^%d+[/%-]") or nx and MONTH[nx] and t:find("^%d")) then return nil end
     if h and (not bare or (i > i0 and (w[i - 1] == "at" or w[i - 1] == "@" or w[i - 1] == "around" or w[i - 1] == "by"))) then
       if S.h then return nil end
       S.h, S.m, S.ap, step = h, m, ap, used
-      if bare and nx and PART[nx] and not EXACT[nx] then S.part, step = PART[nx], 2 end
+      if bare and nx and PART[nx] and not EXACT[nx] then
+        if nx == "tonight" then S.day = 0 end
+        S.part, step = PART[nx], 2
+      end
     elseif t == "now" or (t == "right" and nx == "now") then
+      if S.rel then return nil end
       S.rel, step = 0, t == "right" and 2 or 1
+    elseif t == "all-day" or t == "allday" or t == "all" and nx == "day" then
+      if S.all then return nil end
+      S.all, step = true, t == "all" and 2 or 1
     elseif t == "today" or t == "tod" then S.day = 0
     elseif t == "tonight" then S.day, S.part = 0, 20
     elseif TOMORROW[t] then
@@ -317,27 +414,47 @@ local function pdate(w, i0, i1, now)
     elseif (t == "next" or t == "this" or t == "coming" or t == "last") and nx then
       step = 2
       if WEEK[nx] then S.wday, S.next, S.back = WEEK[nx], t == "next", t == "last"
+        S.this = t == "this"
       elseif nx == "week" then S.week = t == "last" and -1 or t == "this" and 0 or 1
       elseif nx == "month" then S.mon = t == "last" and -1 or t == "this" and 0 or 1
       elseif nx == "year" then S.year1 = t == "last" and -1 or t == "this" and 0 or 1
-      elseif nx == "weekend" then S.wday, S.next, S.back = 7, t == "next", t == "last"
+      elseif nx == "weekend" then
+        S.wday, S.next, S.back, S.this = 7, t == "next", t == "last", t == "this"
+      elseif (nx == "business" or nx == "working") and n2 == "day" and (t == "next" or t == "last") then
+        step = 3
+        if t == "last" and i + 5 <= i1 and w[i + 3] == "of" and (w[i + 4] == "this" or w[i + 4] == "the") and w[i + 5] == "month" then
+          S.eom, S.business, step = true, true, 6
+        else
+          S.delta, S.unit = t == "next" and 1 or -1, "workday"
+        end
       elseif PART[nx] and t == "this" then S.day, S.part = 0, PART[nx]
       else return nil end
+    elseif #t > 4 and t:sub(-1) == "s" and WEEK[t:sub(1, -2)] and not S.recur then
+      S.recur, S.days = "week", { WEEK[t:sub(1, -2)] }
     elseif WEEK[t] and (#t > 3 or i > i0 or i1 > i0 or t == "fri" or t == "mon" or t == "tue" or t == "thu") then
       S.wday = WEEK[t]
       if nx and PART[nx] and not EXACT[nx] then S.part, step = PART[nx], 2 end
     elseif t == "weekend" then S.wday = 7
-    elseif (t == "in" or t == "after" or t == "within") and nx then
+    elseif (t == "in" or t == "after" or t == "within" or t == "+" or t == "-") and nx then
+      if S.delta or S.rel then return nil end
       if (nx == "the" and n2 and PART[n2]) then S.part, step = PART[n2], 3
       else
-        local secs, k = dur_at(w, i + 1, i1)
-        if not secs then return nil end
-        S.rel, step = secs, k - i + 1
+        local n, unit, k = date_offset(w, i + 1, i1)
+        local secs, last = dur_at(w, i + 1, i1)
+        local sign = t == "-" and -1 or 1
+        if n and (not last or k >= last) then
+          S.delta, S.unit, step = sign * n, unit, k - i + 1
+          S.week_offset = t == "in" and w[k]:match("^weeks?$")
+        elseif secs and t ~= "+" and t ~= "-" then S.rel, step = secs * sign, last - i + 1
+        else return nil end
       end
     elseif t == "every" or t == "each" then
-      if not nx then return nil end
+      if not nx or S.recur then return nil end
       step = 2
-      if nx == "other" then S.interval, nx, step = 2, n2, 3 end
+      if nx == "other" then S.interval, nx, step = 2, n2, 3
+      elseif (nx == "two" or nx == "2") and (n2 == "days" or n2 == "weeks" or n2 == "months" or n2 == "years") then
+        S.interval, nx, step = 2, n2:sub(1, -2), 3
+      end
       if nx == "day" or nx == "night" or nx == "morning" or nx == "evening" then
         S.recur = "day"
         if PART[nx] and nx ~= "day" then S.part = PART[nx] end
@@ -357,22 +474,24 @@ local function pdate(w, i0, i1, now)
         if not secs then return nil end
         S.recur, S.every, step = "interval", secs, k - i + 1
       end
-    elseif RECUR[t] then S.recur = RECUR[t]
+    elseif RECUR[t] and not S.recur then S.recur = RECUR[t]
     elseif MONTH[t] or MONTH[(t:gsub("%.$", ""))] then
       local mo = MONTH[t] or MONTH[(t:gsub("%.$", ""))]
-      local dd = nx and nx:match("^(%d%d?)%a*,?$")
+      local dd = nx and ordinal(nx)
       if dd then
         S.md, step = { mo, tonumber(dd) }, 2
         local yy = n2 and n2:match("^(%d%d%d%d)$")
         if yy then S.md[3], step = tonumber(yy), 3 end
-      elseif t ~= "may" and t ~= "mar" and #t > 2 then
+      elseif (i == i0 and i0 == 1 and i == i1 or nx and nx:match("^%d%d%d%d$")) and t ~= "may" and t ~= "mar" then
         S.md = { mo, 1 }
         local yy = nx and nx:match("^(%d%d%d%d)$")
         if yy then S.md[3], step = tonumber(yy), 2 end
       else return nil end
-    elseif t:match("^%d%d?st$") or t:match("^%d%d?nd$") or t:match("^%d%d?rd$") or t:match("^%d%d?th$")
-        or (t:match("^%d%d?$") and nx and (MONTH[nx] or nx == "of")) then
-      local dd = tonumber(t:match("^(%d+)"))
+    elseif S.recur == "month" and ordinal(t) and not S.repeat_day then
+      S.repeat_day = ordinal(t)
+      if S.repeat_day < 1 or S.repeat_day > 31 then return nil end
+    elseif nx and (MONTH[nx] or nx == "of") and ordinal(t) then
+      local dd = ordinal(t)
       local k = i + 1
       if w[k] == "of" then k = k + 1 end
       local mo = k <= i1 and MONTH[w[k]]
@@ -385,7 +504,7 @@ local function pdate(w, i0, i1, now)
       S.ymd = { tonumber(y), tonumber(mo), tonumber(d) }
       if rest and rest ~= "" then
         local hh, mm, tail = rest:match("^t(%d%d?):(%d%d)(.*)$")
-        if not hh then return nil end
+        if not hh or S.h then return nil end
         local sec, zone = tail:match("^:(%d%d)(.*)$")
         S.h, S.m, S.sec, S.ap = tonumber(hh), tonumber(mm), tonumber(sec) or 0, "24"
         if S.h > 23 or S.m > 59 or S.sec > 59 then return nil end
@@ -399,8 +518,9 @@ local function pdate(w, i0, i1, now)
         end
       end
     elseif t:match("^%d%d?/%d%d?") then
-      local mo, d, y = t:match("^(%d%d?)/(%d%d?)/?(%d*)$")
-      if not mo then return nil end
+      local mo, d, y = t:match("^(%d%d?)/(%d%d?)(.*)$")
+      if not mo or y ~= "" and not y:match("^/%d%d$") and not y:match("^/%d%d%d%d$") then return nil end
+      y = y:sub(2)
       if #y == 2 then y = "20" .. y end
       S.md = { tonumber(mo), tonumber(d), tonumber(y) }
     elseif HOLIDAY[t .. " " .. (nx or "") .. " " .. (n2 or "")] then
@@ -414,25 +534,29 @@ local function pdate(w, i0, i1, now)
       S.sun = (t == "sunrise" or t == "dawn") and "rise" or "set"
     elseif t == "end" and nx == "of" and n2 then
       step = 3
-      if w[i + 2] == "the" then n2, step = w[i + 3], 4 end
+      if w[i + 2] == "the" then n2, step = i + 3 <= i1 and w[i + 3], 4 end
       if n2 == "day" then S.day, S.h, S.m, S.ap = 0, 17, 0, "24"
       elseif n2 == "week" then S.wday, S.h, S.m, S.ap = 6, 17, 0, "24"
       elseif n2 == "month" then S.eom = true
       else return nil end
     elseif PART[t] then
+      if S.part or EXACT[t] and S.h then return nil end
+      if (t == "lunch" or t == "breakfast" or t == "dinner") and i == i0 and (i > 1 or i < i1) then return nil end
       S.part = PART[t]
       if EXACT[t] then S.h, S.m, S.ap = PART[t], 0, "24" end
-    elseif t:match("^%d%d?$") and nx and UNIT[nx] and i + 2 <= i1 and (w[i + 2] == "from" or w[i + 2] == "later") then
-      local secs, k = dur_at(w, i, i1)
-      if not secs then return nil end
-      S.rel, step = secs, k - i + 1
-      if w[k + 1] == "from" and w[k + 2] == "now" then step = step + 2
-      elseif w[k + 1] == "later" then step = step + 1
-      else return nil end
-    elseif t:match("^%d") and i + 1 <= i1 and (w[i + 1] == "ago" or UNIT[w[i + 1]]) then
-      local secs, k = dur_at(w, i, i1)
-      if not secs or w[k + 1] ~= "ago" then return nil end
-      S.rel, step = -secs, k - i + 2
+    elseif nx and (NUMS[t] or t == "a" or t == "an" or t:match("^%d")) and not S.rel and not S.delta then
+      local n, unit, k = date_offset(w, i, i1)
+      local secs, last = dur_at(w, i, i1)
+      if not n or last and last > k then n, unit, k = secs, nil, last end
+      if not n or k >= i1 then return nil end
+      step = k - i + 2
+      if w[k + 1] == "ago" then n = -n
+      elseif w[k + 1] == "from" and k + 2 <= i1 and w[k + 2] == "now" then step = step + 1
+      elseif unit and k + 2 <= i1 and (w[k + 1] == "from" or w[k + 1] == "after" or w[k + 1] == "before") then
+        S.anchor = true
+        if w[k + 1] == "before" then n = -n end
+      elseif w[k + 1] ~= "later" then return nil end
+      if unit then S.delta, S.unit = n, unit else S.rel = n end
     elseif FILL[t] and i < i1 then
       any = any
     else
@@ -461,16 +585,15 @@ local function pdate(w, i0, i1, now)
     return h, m
   end
   local h, m = hour()
+  if S.all and (h or S.sun or S.rel) or S.sun and h then return nil end
   if S.rel then
-    local t = now + S.rel
-    if not h or math.abs(S.rel) < 86400 then
-      return { t = t, time = true, rel = S.rel }
-    end
-    local x = os.date("*t", t)
-    y, mo, d, hasday = x.year, x.month, x.day, true
+    if S.day or S.md or S.ymd or S.wday or S.mon or S.week or S.year1 or S.eom or S.recur or S.sun or h or S.delta then return nil end
+    if math.abs(S.rel) < 1 and S.rel ~= 0 then return nil end
+    return { t = floor(now + S.rel), time = true, rel = S.rel }
   end
   if S.day then shift(S.day); hasday = true end
   local function valid_day()
+    if y < 1 or y > 9999 then return false end
     local check = os.date("*t", mk(y, mo, d, 12))
     return check.year == y and check.month == mo and check.day == d
   end
@@ -482,9 +605,11 @@ local function pdate(w, i0, i1, now)
   if S.md then
     mo, d = S.md[1], S.md[2]
     if S.md[3] then y = S.md[3]
-    elseif mk(y, mo, d, 23, 59) < now then y = y + 1 end
+    elseif past then
+      if mk(y, mo, d, h or 0, m) > now then y = y - 1 end
+    elseif mk(y, mo, d, 23, 59) + 59 < now then y = y + 1 end
     if not S.md[3] and mo == 2 and d == 29 then
-      while not valid_day() do y = y + 1 end
+      while y > 0 and y <= 9999 and not valid_day() do y = y + (past and -1 or 1) end
     end
     if not valid_day() then return nil end
     hasday = true
@@ -492,6 +617,7 @@ local function pdate(w, i0, i1, now)
   if S.eom then
     local x = os.date("*t", mk(y, mo + 1, 1, 12) - 86400)
     y, mo, d, hasday = x.year, x.month, x.day, true
+    if S.business and (x.wday == 1 or x.wday == 7) then shift(x.wday == 1 and -2 or -1) end
   end
   if S.week then
     local ahead = (2 - T.wday) % 7
@@ -505,10 +631,18 @@ local function pdate(w, i0, i1, now)
     y, mo, d, hasday = x.year, x.month, 1, true
   end
   if S.year1 then y, mo, d, hasday = y + S.year1, 1, 1, true end
-  if S.wday and not S.recur then
-    if S.back then
+  if S.wday and S.recur then
+    if S.recur ~= "week" or S.days then return nil end
+    S.days = { S.wday }
+  elseif S.wday then
+    if S.week then shift((S.wday - 2) % 7)
+    elseif hasday then
+      if os.date("*t", mk(y, mo, d, 12)).wday ~= S.wday then return nil end
+    elseif S.this or S.week_offset then
+      shift((S.wday - 2) % 7 - (T.wday - 2) % 7)
+    elseif S.back or past then
       local back = (T.wday - S.wday) % 7
-      shift(-(back == 0 and 7 or back))
+      shift(-(back == 0 and (S.back or h and mk(y, mo, d, h, m) > now) and 7 or back))
     else
       local ahead = (S.wday - T.wday) % 7
       if ahead == 0 then
@@ -519,16 +653,22 @@ local function pdate(w, i0, i1, now)
     end
     hasday = true
   end
-  local function at() return mk(y, mo, d, h or 9, m or 0) end
+  if S.delta then
+    if S.recur or S.offset or S.anchor and not hasday then return nil end
+    y, mo, d = move(y, mo, d, S.delta, S.unit)
+    if not valid_day() then return nil end
+    hasday = true
+  end
   if S.recur then
     local freq = S.recur
     if freq == "interval" or freq == "hour" then
       local every = S.every or 3600 * (S.interval or 1)
-      if every < 1 then return nil end
+      if every < 1 or every > 3.2e9 or every % 1 ~= 0 or hasday or S.sun or h then return nil end
       return { t = now + every, time = true, recur = { freq = "interval", every = every } }
     end
+    if S.repeat_day and hasday then return nil end
     local recur = { freq = freq, days = S.days, interval = S.interval, hour = h or 9, minute = m or 0,
-                    sun = S.sun, day = d, month = mo }
+                    sun = S.sun, day = S.repeat_day or d, month = mo }
     local anchor = mk(y, mo, d, 0)
     local interval = recur.interval
     recur.interval = nil
@@ -544,10 +684,61 @@ local function pdate(w, i0, i1, now)
     return t and { t = t, time = true, sun = S.sun, approx = not location()[3] }
   end
   if not hasday and not h then return nil end
-  if not hasday and h and mk(y, mo, d, h, m) <= now then shift(1) end
-  local t = at() + (S.sec or 0)
-  if S.offset then t = t + zwei.time.zone.here(t) - S.offset end
-  return { t = t, time = h ~= nil, allday = h == nil }
+  if not hasday and h then
+    local candidate = mk(y, mo, d, h, m)
+    if past and candidate > now then shift(-1)
+    elseif not past and candidate <= now then shift(1) end
+  end
+  local t = instant(y, mo, d, h or 9, m or 0, S.sec, S.offset or wall and 0)
+  if not t then return nil end
+  return { t = t, time = h ~= nil, allday = h == nil, civil = wall and not S.offset and os.date("!*t", t) or nil }
+end
+
+local function range(w, i, j, now, past, wall)
+  local text = table.concat(w, " ", i, j)
+  if #text > 192 then return end
+  text = text:gsub("–", "-"):gsub("—", "-"):gsub(" until ", " to ")
+    :gsub("%f[%a]noon%f[%A]", "12pm"):gsub("%f[%a]midnight%f[%A]", "12am")
+    :gsub("between (%d[%d:]*%s*[ap]?m?) and ", "from %1 to ")
+  text = text:gsub("(%d) ([ap]m)%f[%A]", "%1%2")
+  local _, date_end = text:find("^%d%d%d%d%-%d%d?%-%d%d? ")
+  local pos, a, b, nextpos = text:match("()(%d%d?:?%d?%d?[ap]?m?)%s*%-%s*(%d%d?:?%d?%d?[ap]?m?)()", date_end or 1)
+  if not a or pos > 1 and text:sub(pos - 1, pos - 1) ~= " " or #a > 2 and tonumber(a) then
+    pos, a, b, nextpos = text:match("()(%d%d?:?%d?%d?[ap]?m?) to (%d%d?:?%d?%d?[ap]?m?)()")
+  end
+  if not a then return end
+  local left, right = text:sub(1, pos - 1), text:sub(nextpos)
+  if left ~= "" and left:sub(-1) ~= " " or right ~= "" and right:sub(1, 1) ~= " " then return end
+  local h, m, _, ap = clock(a)
+  local eh, em, _, ep = clock(b)
+  if not h or not eh then return end
+  if not ap and h > 0 and h < 12 and (ep == "p" and h + 12 < eh or h < 8 and not ep) then h = h + 12 end
+  if not ep and eh > 0 and eh < 12 and eh <= h and eh + 12 >= h then eh = eh + 12 end
+  local words = {}
+  for word in left:gmatch("%S+") do words[#words + 1] = word end
+  if words[#words] == "from" or words[#words] == "at" then words[#words] = nil end
+  words[#words + 1] = string.format("%02d:%02d", h, m)
+  for word in right:gmatch("%S+") do words[#words + 1] = word end
+  local d = parse_date(words, 1, #words, now, past, wall)
+  if not d or d.recur then return end
+  local x = os.date(wall and "!*t" or "*t", d.t)
+  if eh < h and h >= 18 and eh < 12 then x.day = x.day + 1 end
+  d.finish = instant(x.year, x.month, x.day, eh, em, 0, wall and 0)
+  if d.finish and d.finish > d.t then return d end
+end
+
+local function pdate(w, i, j, now, past, wall)
+  if i > j or #w[i] > 64 or #w[j] > 64 then return nil end
+  for k = i, j do
+    local t = w[k]
+    if t == "to" or t == "until" or t == "between" or t:find("–", 1, true) or t:find("—", 1, true)
+        or (t:find("-", 1, true) and (i ~= j or t:find("[ap:]")) and not t:find("^%d%d%d%d%-")) then
+      local d = range(w, i, j, now, past, wall)
+      if d then return d end
+      break
+    end
+  end
+  return parse_date(w, i, j, now, past, wall)
 end
 
 local ORD <const> = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" }
@@ -587,13 +778,15 @@ function M.label(d)
       head = FREQ[r.freq] or "Repeating"
     end
     if r.interval == 2 then head = head:gsub("^Every ", "Every other ") end
+    if r.freq == "month" and r.day then head = head .. " on the " .. r.day .. suffix(r.day) end
     if d.sun then return head .. " at " .. (d.sun == "rise" and "sunrise" or "sunset") end
     return d.time and (head .. " at " .. clock12(d.t)) or head
   end
   local day = dayname(d.t)
   if d.sun then return day .. " at " .. (d.sun == "rise" and "sunrise" or "sunset") .. " (" .. (d.approx and "≈" or "") .. clock12(d.t) .. ")" end
   if not d.time then return day end
-  return day .. " at " .. clock12(d.t)
+  local finish = d.finish and ((os.date("%Y%j", d.finish) ~= os.date("%Y%j", d.t) and " – " .. dayname(d.finish) .. " " or "–") .. clock12(d.finish))
+  return day .. " at " .. clock12(d.t) .. (finish or "")
 end
 
 local function native_date(text)
@@ -603,36 +796,42 @@ local function native_date(text)
 end
 
 ---Parse a whole phrase as a date: "tomorrow 9am", "next fri at 3", "in 2 hours", "dec 25", "every weekday at 8".
----Returns `{t, time, allday, recur?, rel?}` or nil. Falls back to NSDataDetector in the app.
+---Returns `{t, time, allday, finish?, recur?, rel?}` or nil. Falls back to NSDataDetector in the app.
 function M.date(text, o)
   if text == nil then return nil end
-  if type(text) == "number" then return { t = text, time = true } end
+  if type(text) == "number" then
+    if text >= -62135596800 and text <= 253402300799 then return { t = floor(text), time = true } end
+    return nil
+  end
+  if #tostring(text) > 1024 then return nil end
   local _, w = tokens(tostring(text))
-  if #w == 0 then return nil end
-  local d = pdate(w, 1, #w, o and o.now)
+  if #w == 0 or #w > 32 then return nil end
+  local d = pdate(w, 1, #w, o and o.now, o and o.past, o and o.civil)
   if d then
-    d.label = M.label(d)
+    if not d.civil then d.label = M.label(d) end
     return d
   end
-  if o and o.native == false then return nil end
+  if o and (o.native == false or o.civil or o.past or o.now) or tostring(text):find("%d%d%d%d%-") or tostring(text):find("%d:%d") then return nil end
   local hits = native_date(tostring(text))
   local h = hits and hits[1]
-  if h and h.text and #h.text >= #tostring(text) * 0.6 then
+  if h and h.text and #hits == 1 and h.text == zwei.str.trim(tostring(text)) then
     return { t = floor(h.t), time = not h.allday, allday = h.allday, native = true, label = M.label { t = h.t, time = not h.allday } }
   end
 end
 
 ---Find a date inside text: returns the date, the text without it, and the matched words.
 function M.extract(text, o)
-  local orig, w = tokens(text)
+  if #text > 16384 then return nil, text end
+  local _, w, _, at = tokens(text)
   local n = #w
+  if n > 256 then return nil, text end
   local best
   for i = 1, n do
-    for j = n, i, -1 do
+    for j = math.min(n, i + 11), i, -1 do
       if (not best or j - i > best[2] - best[1]) then
         local single = i == j and (WEEK[w[i]] and #w[i] <= 3 or w[i]:match("^%d+$"))
         if not single and not FILL[w[i]] then
-          local d = pdate(w, i, j, o and o.now)
+          local d = pdate(w, i, j, o and o.now, o and o.past)
           if d then
             local a = i
             while a > 1 and FILL[w[a - 1]] and w[a - 1] ~= "the" do a = a - 1 end
@@ -652,13 +851,11 @@ function M.extract(text, o)
     end
     return nil, text
   end
-  local rest = {}
-  for k = 1, n do
-    if k < best[1] or k > best[2] then rest[#rest + 1] = orig[k] end
-  end
+  local a, b = at[best[1]][3], at[best[2]][4]
+  local rest = zwei.str.trim(text:sub(1, a - 1)) .. " " .. zwei.str.trim(text:sub(b + 1))
   local d = best[3]
   d.label = M.label(d)
-  return d, table.concat(rest, " "), table.concat(orig, " ", best[1], best[2])
+  return d, zwei.str.trim(rest), text:sub(a, b)
 end
 
 ---A time range from "today", "yesterday", "this week", "last week", "past 3 days", "this month", "since monday".
@@ -672,12 +869,12 @@ function M._period(w, i, j)
   local now = os.time()
   local T = os.date("*t", now)
   local today = mk(T.year, T.month, T.day)
-  local function days(n) return today - n * 86400 end
+  local function days(n) return mk(T.year, T.month, T.day - n) end
   local monday = days((T.wday - 2) % 7)
   if s == "today" then return { from = today, to = now, label = "Today" } end
   if s == "yesterday" then return { from = days(1), to = today, label = "Yesterday" } end
   if s == "this week" then return { from = monday, to = now, label = "This Week" } end
-  if s == "last week" or s == "past week" then return { from = monday - 7 * 86400, to = monday, label = "Last Week" } end
+  if s == "last week" or s == "past week" then return { from = days((T.wday - 2) % 7 + 7), to = monday, label = "Last Week" } end
   if s == "this month" then return { from = mk(T.year, T.month, 1), to = now, label = "This Month" } end
   if s == "last month" or s == "past month" then
     return { from = mk(T.year, T.month - 1, 1), to = mk(T.year, T.month, 1), label = "Last Month" }
@@ -689,28 +886,29 @@ function M._period(w, i, j)
   if not n then u = s:match("^[lp]a?st (%a+)$") n = "1" end
   if n and u then
     local k, mult = number(n), UNIT[u]
-    if k and mult and mult >= 3600 then
+    if k and k > 0 and k % 1 == 0 and k <= 36500 and mult and mult >= 3600 then
       local word = ({ [3600] = "hour", [86400] = "day", [604800] = "week" })[mult] or u
-      return { from = now - k * mult, to = now, label = "Past " .. (k == 1 and word or zwei.str.plural(k, word)) }
+      local from = mult == 3600 and now - k * mult or mk(T.year, T.month, T.day - k * mult // 86400, T.hour, T.min) + T.sec
+      return { from = from, to = now, label = "Past " .. (k == 1 and word or zwei.str.plural(k, word)) }
     end
   end
   local since = s:match("^since (.+)$")
   if since then
     local _, sw = tokens(since)
-    local d = pdate(sw, 1, #sw)
-    if d then
-      if d.t > now then d.t = d.t - 7 * 86400 end
+    local d = pdate(sw, 1, #sw, now, true)
+    if d and not d.recur then
       local x = os.date("*t", d.t)
-      return { from = mk(x.year, x.month, x.day), to = now, label = "Since " .. dayname(d.t) }
+      local from = d.time and d.t or mk(x.year, x.month, x.day)
+      if from > now then return nil end
+      return { from = from, to = now, label = "Since " .. dayname(d.t) }
     end
   end
   local _, sw = tokens(s)
-  local d = #sw > 0 and pdate(sw, 1, #sw)
-  if d and not d.time then
+  local d = #sw > 0 and pdate(sw, 1, #sw, now, true)
+  if d and not d.time and not d.recur then
     local x = os.date("*t", d.t)
     local a = mk(x.year, x.month, x.day)
-    if a > now then a = a - (d.recur and 0 or 7 * 86400) end
-    return { from = a, to = a + 86400, label = dayname(a) }
+    return { from = a, to = mk(x.year, x.month, x.day + 1), label = dayname(a) }
   end
 end
 
@@ -804,7 +1002,25 @@ local LANGS <const> = { english = "en", spanish = "es", french = "fr", german = 
                         japanese = "ja", chinese = "zh", korean = "ko", russian = "ru", arabic = "ar", dutch = "nl",
                         swedish = "sv", polish = "pl", turkish = "tr", hindi = "hi", ukrainian = "uk", greek = "el",
                         danish = "da", norwegian = "no", finnish = "fi", czech = "cs", hebrew = "he", thai = "th",
-                        vietnamese = "vi", indonesian = "id" }
+                        vietnamese = "vi", indonesian = "id", bengali = "bn", urdu = "ur", filipino = "tl",
+                        malay = "ms", tamil = "ta", telugu = "te", gujarati = "gu", punjabi = "pa", marathi = "mr",
+                        kannada = "kn", malayalam = "ml", nepali = "ne", persian = "fa", swahili = "sw",
+                        romanian = "ro", hungarian = "hu", bulgarian = "bg", croatian = "hr", serbian = "sr",
+                        slovak = "sk", slovenian = "sl", latvian = "lv", lithuanian = "lt", estonian = "et",
+                        catalan = "ca", basque = "eu", irish = "ga", welsh = "cy", icelandic = "is",
+                        armenian = "hy", georgian = "ka", albanian = "sq", afrikaans = "af", amharic = "am",
+                        ["simplified chinese"] = "zh-CN", ["traditional chinese"] = "zh-TW" }
+
+local function language_name(s)
+  return (s:gsub("%f[%a]%l", string.upper))
+end
+
+function M._languages()
+  local list = {}
+  for name in pairs(LANGS) do list[#list + 1] = language_name(name) end
+  table.sort(list)
+  return list
+end
 
 -- slot types
 
@@ -815,6 +1031,8 @@ M.slots = SLOTS
 ---free text, which scores lower; `o.lazy` tries the shortest span first.
 function M.slot(name, fn, o)
   o = o or {}
+  assert(type(name) == "string" and name:match("^%S+$") and type(fn) == "function", "Expected a slot name and parser")
+  assert(not o.max or type(o.max) == "number" and math.tointeger(o.max) and o.max >= 1, "Expected a positive word limit")
   SLOTS[name] = { parse = fn, max = o.max, free = o.free, lazy = o.lazy, fmt = o.fmt }
 end
 
@@ -822,7 +1040,8 @@ local STOP_NAME <const> = { about = true, that = true, saying = true, re = true,
                             the = true, a = true, my = true, regarding = true, on = true, at = true, ["in"] = true,
                             tomorrow = true, today = true }
 
-M.slot("text", function(_, orig) return orig end, { free = true, lazy = true })
+local function text_slot(_, orig) return orig end
+M.slot("text", text_slot, { free = true, lazy = true })
 M.slot("word", function(_, orig) return orig end, { max = 1 })
 M.slot("number", function(l)
   local n = number(l)
@@ -834,12 +1053,29 @@ M.slot("number", function(l)
   end
 end, { max = 4 })
 M.slot("duration", function(l) return duration(l, true) end, { max = 7, fmt = function(v) return zwei.time.fmt(v, "long") end })
+function M._date_fragment(title, dated)
+  if title:find("%d%d%d%d%-%d") or title:find("%d:%d%d") or title:find("%d%s*[ap]m%f[%A]") or title:find(" at %d")
+      or title:match(" from$") or title:find("%d/%d+/%d") or title:match("%d/%d+$") then return true end
+  local unit = title:match(" in [%d.]+ (%a+)")
+  if unit and UNIT[unit] then return true end
+  local previous
+  for word, pos in title:gmatch("(%S+)()") do
+    if word == "today" or word == "yesterday" or TOMORROW[word] or RECUR[word] and previous then return true end
+    if WEEK[previous] and (word == "and" or word == "at" or word == "or") then return true end
+    if previous and (MONTH[previous] and word:match("^%d") or MONTH[word] and ordinal(previous)) then
+      if not dated or pos > #title or title:find("^%s+%d", pos) then return true end
+    end
+    previous = word
+  end
+  return WEEK[previous] ~= nil
+end
+
 M.slot("date", function(_, _, w, i, j)
   if j == i and (w[i]:match("^%d+$") or FILL[w[i]]) then return nil end
   local d = pdate(w, i, j)
   if d then d.label = M.label(d) end
   return d
-end, { max = 9, fmt = function(d) return d.label end })
+end, { max = 12, fmt = function(d) return d.label end })
 M.slot("time", function(_, _, w, i, j)
   local d = pdate(w, i, j)
   if d and d.time then
@@ -875,14 +1111,14 @@ M.slot("file", function(l, orig)
   return M.folder(l) or orig
 end, { max = 8, free = true, lazy = true })
 M.slot("contact", function(l, orig, w, i, j)
-  for k = i, j do if STOP_NAME[w[k]] then return nil end end
+  for k = i, j do if STOP_NAME[w[k]] or w[k] == "subject" then return nil end end
   return orig
-end, { max = 4, lazy = true })
+end, { max = 8, free = true })
 M.slot("kind", function(l) return M.kind(l) end, { max = 1, fmt = function(k) return k.title end })
 M.slot("lang", function(l)
   local code = LANGS[l]
-  if code then return { name = l:gsub("^%l", string.upper), code = code } end
-end, { max = 1, fmt = function(x) return x.name end })
+  if code then return { name = language_name(l), code = code } end
+end, { max = 2, fmt = function(x) return x.name end })
 
 -- patterns
 
@@ -901,7 +1137,8 @@ local function lex(p)
       i = i + 1
     else
       local j = p:find("[%s%[%]()|{]", i) or #p + 1
-      out[#out + 1] = { lit = low(p:sub(i, j - 1)) }
+      local lit = low(p:sub(i, j - 1))
+      out[#out + 1] = { lit = lit, st = stem(lit) }
       i = j
     end
   end
@@ -929,18 +1166,19 @@ local function slotnode(s)
   return { slot = name, kind = kind }
 end
 
-local function seq(L, k)
+local function seq(L, k, depth)
   local nodes = {}
   while k <= #L do
     local t = L[k]
     if t == "|" or t == ")" or t == "]" then break end
     if t == "[" or t == "(" then
       local inner
-      inner, k = alts(L, k + 1)
+      inner, k = alts(L, k + 1, depth + 1)
+      assert(L[k] == (t == "[" and "]" or ")"), "unclosed group in intent pattern")
       nodes[#nodes + 1] = t == "[" and { opt = inner } or inner
       k = k + 1
     elseif t.lit then
-      nodes[#nodes + 1] = { lit = t.lit, st = stem(t.lit) }
+      nodes[#nodes + 1] = t
       k = k + 1
     else
       nodes[#nodes + 1] = slotnode(t.slot)
@@ -950,27 +1188,28 @@ local function seq(L, k)
   return nodes, k
 end
 
-alts = function(L, k)
+alts = function(L, k, depth)
+  assert(depth <= 64, "intent pattern nested too deeply")
   local branches = {}
   while true do
     local s
-    s, k = seq(L, k)
-    branches[#branches + 1] = s
+    s, k = seq(L, k, depth)
+    branches[#branches + 1] = #s == 1 and s[1] or { seq = s }
     if L[k] == "|" then k = k + 1 else break end
   end
-  if #branches == 1 then return { seq = branches[1] }, k end
+  if #branches == 1 then return branches[1], k end
   return { alt = branches }, k
 end
 
 local function required(node, out)
   if node.lit then
-    out[#out + 1] = { [node.st] = true, [node.lit] = true }
+    out[#out + 1] = node.st
   elseif node.seq then
     for _, n in ipairs(node.seq) do required(n, out) end
   elseif node.alt then
     local set = {}
     for _, b in ipairs(node.alt) do
-      local first = b[1]
+      local first = b.seq and b.seq[1] or b
       if not first or not first.lit then return out end
       set[first.st], set[first.lit] = true, true
     end
@@ -987,23 +1226,31 @@ local function required(node, out)
 end
 
 -- Fewest words a match takes: every literal and slot takes at least one.
-local function least(node)
-  if node.lit or node.kind then return 1 end
+local function least(node, after, last)
+  if node.lit then return 1 end
+  if node.kind then
+    node.after, node.last = after, last
+    return 1
+  end
   local n = 0
   if node.seq then
-    for _, x in ipairs(node.seq) do n = n + least(x) end
+    for i = #node.seq, 1, -1 do n = n + least(node.seq[i], after + n, last and i == #node.seq) end
   elseif node.alt then
     for i, b in ipairs(node.alt) do
-      local m = least({ seq = b })
+      local m = least(b, after, last)
       n = i == 1 and m or math.min(n, m)
     end
+  elseif node.opt then
+    least(node.opt, after, last)
   end
   return n
 end
 
 local function compile(p)
-  local root = alts(lex(p), 1)
-  return { root = root, req = required(root, {}), least = least(root), src = p }
+  local words = lex(p)
+  local root, k = alts(words, 1, 0)
+  assert(k > #words, "unmatched group in intent pattern")
+  return { root = root, req = required(root, {}), least = least(root, 0, true), src = p }
 end
 M.compile = compile
 
@@ -1016,6 +1263,8 @@ local function enum(node, l)
 end
 
 local function walk(node, j, C, k)
+  C.steps = C.steps - 1
+  if C.steps < 0 then return false end
   if node.lit then
     local t = C.w[j]
     if t and (t == node.lit or C.st[j] == node.st) then
@@ -1034,7 +1283,7 @@ local function walk(node, j, C, k)
     return go(1, j)
   elseif node.alt then
     for _, b in ipairs(node.alt) do
-      if walk({ seq = b }, j, C, k) then return true end
+      if walk(b, j, C, k) then return true end
     end
     return false
   elseif node.opt then
@@ -1043,10 +1292,15 @@ local function walk(node, j, C, k)
   local n = C.n
   if j > n then return false end
   local T = node.kind == "enum" and { max = 3 } or SLOTS[node.kind]
-  local hi = math.min(n, j + (T.max or n) - 1)
+  if not T then return false end
+  local hi = math.min(n - node.after, j + (T.max or n) - 1)
+  if node.last and hi < n then return false end
   local a, b, step = hi, j, -1
   if T.lazy then a, b, step = j, hi, 1 end
+  if node.last then a, b = n, n end
   for e = a, b, step do
+    C.steps = C.steps - 1
+    if C.steps < 0 then return false end
     local key = node.kind .. "\0" .. j .. "\0" .. e
     local v = C.cache[key]
     local orig
@@ -1057,9 +1311,21 @@ local function walk(node, j, C, k)
       orig = C.text:sub(C.at[j][1], C.at[e][2])
     end
     if v == nil then
-      local l = table.concat(C.w, " ", j, e)
-      if node.kind == "enum" then v = enum(node, l)
-      else v = T.parse(l, orig or table.concat(C.o, " ", j, e), C.w, j, e) end
+      if T.parse == text_slot then
+        v = orig
+      else
+        local l = table.concat(C.w, " ", j, e)
+        if node.kind == "enum" then
+          v = enum(node, l)
+        else
+          local ok, value = pcall(T.parse, l, orig or table.concat(C.o, " ", j, e), C.w, j, e)
+          if ok then v = value
+          elseif not C.failed[node.kind] then
+            C.failed[node.kind] = true
+            N.report("nl slot " .. node.kind, tostring(value))
+          end
+        end
+      end
       if v == nil then v = false end
       if node.kind ~= "enum" then C.cache[key] = v end
     end
@@ -1082,22 +1348,30 @@ local function context(text, polite)
   if polite and w[n] == "please" then o[n], w[n], st[n], at[n] = nil, nil, nil, nil end
   local set = {}
   for i = 1, #w do set[w[i]], set[st[i]] = true, true end
-  return { text = text, o = o, w = w, st = st, at = at, n = #w, set = set, cache = {} }
+  return { text = text, o = o, w = w, st = st, at = at, n = #w, set = set, cache = {}, failed = {} }
 end
 
 local function try(pat, C)
   if C.n < pat.least then return nil end
   for _, need in ipairs(pat.req) do
-    local hit = false
-    for word in pairs(need) do
-      if C.set[word] then hit = true break end
+    if type(need) == "string" then
+      if not C.set[need] then return nil end
+    else
+      local hit = false
+      for word in pairs(need) do
+        if C.set[word] then hit = true break end
+      end
+      if not hit then return nil end
     end
-    if not hit then return nil end
   end
   C.S, C.R, C.J, C.L, C.lits, C.typed, C.free = {}, {}, {}, {}, 0, 0, 0
+  C.steps = 8192
   if walk(pat.root, 1, C, function(j) return j == C.n + 1 end) then
     local cover = (C.lits + C.typed) / C.n
     local words = { slots = C.J, lits = table.move(C.L, 1, C.lits, 1, {}), at = C.at }
+    for k, v in pairs(C.S) do
+      if type(v) == "table" and not getmetatable(v) then C.S[k] = zwei.tbl.copy(v) end
+    end
     return C.S, 60 * cover + 4 * C.lits + 2 * C.typed - C.free * 0.5, C.R, words
   end
 end
@@ -1176,6 +1450,10 @@ end
 local function enabled(it)
   local pkg = package.loaded["zwei.pkg"]
   if it.owner ~= "user" and pkg and pkg.get(it.owner) and not pkg.enabled(it.owner) then return false end
+  if it.spec.package and pkg then
+    local p = pkg.get(it.spec.package)
+    if not p or not p.enabled then return false end
+  end
   if it.spec.when then
     local ok, v = pcall(it.spec.when)
     return ok and v
@@ -1189,16 +1467,18 @@ local function finish(it, S, score, text, R, W)
               words = W }
   if spec.check then
     local ok, v = pcall(spec.check, S, m)
-    if not ok or not v then return nil end
+    if not ok then N.report("nl check " .. it.id, tostring(v)) return nil end
+    if not v then return nil end
   end
   local ok, title, sub, icon = pcall(function()
     return render(spec.title, S, m), render(spec.subtitle, S, m), type(spec.icon) == "function" and spec.icon(S) or spec.icon
   end)
-  if not ok then return nil end
+  if not ok then N.report("nl render " .. it.id, tostring(title)) return nil end
   m.title, m.subtitle, m.icon = title or text, sub, icon
   if spec.act then
     local ok, plan = pcall(spec.act, S, m)
-    if ok then m.plan = plan end
+    if not ok then N.report("nl action " .. it.id, tostring(plan)) return nil end
+    m.plan = plan
   end
   return m
 end
@@ -1234,14 +1514,16 @@ function M.parse(text, o)
   end
   table.sort(out, function(a, b) return a.score > b.score or a.score == b.score and a.id < b.id end)
   if o.limit then
-    for i = #out, o.limit + 1, -1 do out[i] = nil end
+    local n = math.min(#out, math.max(0, math.floor(tonumber(o.limit) or 0)))
+    for i = #out, n + 1, -1 do out[i] = nil end
   end
   if not o.owner and not o.later and not o.id then M._last = { text = text, list = out } end
   return out
 end
 
-local DATE <const> = { date = true, time = true, duration = true, period = true }
-local ENTITY <const> = { app = true, apps = true, file = true, folder = true, contact = true, kind = true }
+local DATE <const> = { date = true, time = true, walltime = true, duration = true, period = true, appointment = true,
+                       eventlength = true, possessive = true }
+local ENTITY <const> = { app = true, apps = true, file = true, folder = true, contact = true, kind = true, venue = true, lang = true, recipient = true }
 local NUMBER <const> = { number = true, pct = true }
 
 ---Highlight spans for the best shown intent of text, reusing the last parse of the same text.
@@ -1290,6 +1572,7 @@ M.exec = exec
 function M.run(m)
   if type(m) == "string" then m = M.intent(m) end
   if not m then return nil, "no intent" end
+  if byid[m.id] and not enabled(byid[m.id]) then return nil, "This action is no longer available" end
   if m.spec.run then return m.spec.run(m.slots, m) end
   return exec(m.plan)
 end
@@ -1299,102 +1582,187 @@ end
 local armed = {}
 local function sched() return zwei.store("nl") end
 
+local function within(x, lo, hi)
+  return type(x) == "number" and x >= lo and x <= hi and math.tointeger(x) ~= nil
+end
+
+local function valid_recurrence(r)
+  if r == nil then return true end
+  if type(r) ~= "table" or not within(r.interval or 1, 1, 366) then return false end
+  if r.anchor ~= nil and not within(r.anchor, 1, 253402300799) then return false end
+  if r.freq == "interval" then return within(r.every, 60, 3.2e9) end
+  if not FREQ[r.freq] or not within(r.hour, 0, 23) or not within(r.minute, 0, 59) then return false end
+  if r.sun and r.sun ~= "rise" and r.sun ~= "set" then return false end
+  if (r.freq == "month" or r.freq == "year") and not within(r.day, 1, 31) then return false end
+  if r.freq == "year" and not within(r.month, 1, 12) then return false end
+  if r.days then
+    if type(r.days) ~= "table" or #r.days == 0 or #r.days > 7 then return false end
+    for _, n in ipairs(r.days) do if not within(n, 1, 7) then return false end end
+  end
+  return true
+end
+
+local function entries()
+  local saved = sched().later
+  local out, seen = {}, {}
+  if type(saved) ~= "table" then return out end
+  for _, e in ipairs(saved) do
+    if type(e) == "table" and type(e.id) == "string" and not seen[e.id] and type(e.intent) == "string"
+        and type(e.text) == "string" and within(e.t, 1, 253402300799) then
+      out[#out + 1], seen[e.id] = e, true
+    end
+  end
+  return out, #out ~= #saved
+end
+
+function M._schedule_error(d, now)
+  if type(d) ~= "table" or not within(d.t, (now or os.time()) + 60, 253402300799) then
+    return "Choose a time at least one minute away"
+  end
+  if d.finish then return "Choose a single time" end
+  if not valid_recurrence(d.recur) then return "Choose a repeat interval of at least one minute" end
+end
+
 local function next_time(e, now)
   local r = e.recur
-  if type(r) ~= "table" then
-    local d = e.when and M.date(e.when, { now = e.t - 1 })
-    r = d and d.recur
-    if not r then return nil end
-    e.recur = r
-  end
-  return next_occurrence(r, math.max(now, e.t), r.anchor or e.t)
+  local ok, t = pcall(next_occurrence, r, math.max(now, e.t), r.anchor or e.t)
+  if ok and t and t > now and t >= e.t + 60 and t <= 253402300799 then return t end
 end
 
 local function scheduled_match(e)
-  if e.intent then return M.parse(e.text, { id = e.intent, limit = 1 })[1] end
-  return M.intent(e.text)
+  local m = M.parse(e.text, { id = e.intent, limit = 1 })[1]
+  if m and (m.owner ~= "nl" or m.spec.later) and (m.spec.run or m.plan) then return m end
+end
+
+local function targets(m)
+  local apps = m.plan and m.plan.apps or (m.id == "nl.quit_all" and m.slots.keep)
+  if not apps then return nil end
+  local keys = {}
+  for i, a in ipairs(apps) do keys[i] = a.path or a.id or a.name end
+  return table.concat(keys, "\n")
 end
 
 function M._run_scheduled(e)
   local m = scheduled_match(e)
-  if not m then error("This action is no longer available", 0) end
+  if not m or e.targets and e.targets ~= targets(m) then error("This action is no longer available", 0) end
+  m.scheduled = true
   local ok, why = M.run(m)
   if ok == false or (ok == nil and why ~= nil) then error(why or "The action could not run", 0) end
   return ok
 end
 
 local function arm(e)
+  if zwei.headless or e.missed then return end
   if armed[e.id] then armed[e.id]:stop() end
-  armed[e.id] = zwei.timer.at(e.t, function()
+  local due, timer = e.t
+  timer = zwei.timer.at(due, function()
+    if armed[e.id] ~= timer then return end
     armed[e.id] = nil
-    local list = sched().later or {}
+    local list, now = entries(), os.time()
     for i, x in ipairs(list) do
-      if x.id == e.id then
-        local t = e.recur and next_time(e, os.time())
-        if t then
-          x.t, x.recur = t, e.recur
+      if x.id == e.id and x.t == due then
+        if now < due then return arm(x) end
+        local stale = now - due >= 60
+        local next_t = x.recur and valid_recurrence(x.recur) and next_time(x, now)
+        local run = zwei.tbl.copy(x)
+        if next_t then
+          x.t = next_t
           arm(x)
+        elseif stale or x.recur then
+          x.missed = true
         else
           table.remove(list, i)
         end
+        sched().later = list
+        if stale or x.missed then
+          zwei.notify { title = "Scheduled action skipped", body = run.text .. " · Review in Scheduled Actions" }
+        else
+          local ok, err = pcall(M._run_scheduled, run)
+          if not ok then zwei.notify { title = "Scheduled action failed", body = run.text .. " · " .. tostring(err) } end
+        end
+        return
+      end
+    end
+  end)
+  armed[e.id] = timer
+end
+
+function M._later(text, when, intent, replace)
+  if type(text) ~= "string" or not text:find("%S") then return nil, "Enter an action" end
+  local d = type(when) == "table" and when or type(when) == "string" and M.date(when)
+  local err = M._schedule_error(d)
+  if err then return nil, err end
+  local m = scheduled_match { text = text, intent = intent }
+  if not m then return nil, "No matching action" end
+  local list = entries()
+  local r = d.recur and zwei.tbl.copy(d.recur, true)
+  if r then r.anchor = r.anchor or d.t end
+  local e = { id = zwei.str.uuid(), text = text, intent = m.id, t = d.t, when = type(when) == "string" and when or nil,
+              recur = r, targets = targets(m), label = d.label or M.label(d) }
+  if replace then
+    local index
+    for i, old in ipairs(list) do
+      if old.id == replace and old.intent == intent and old.text == text then
+        if old.targets and old.targets ~= e.targets then return nil, "The target app changed" end
+        index = i
         break
       end
     end
-    sched().later = list
-    local ok, err = pcall(M._run_scheduled, e)
-    if not ok then zwei.notify { title = "Scheduled action failed", body = e.text .. ": " .. tostring(err) } end
-  end)
-end
-
-function M._later(text, when, intent)
-  local d = type(when) == "table" and when or M.date(when)
-  local now = os.time()
-  if not d or type(d.t) ~= "number" or d.t ~= d.t or d.t <= now or d.t == math.huge then
-    return nil, "Choose a future time"
+    if not index then return nil, "This action is no longer scheduled" end
+    e.id, list[index] = replace, e
+  else
+    list[#list + 1] = e
   end
-  local m = scheduled_match { text = text, intent = intent }
-  if not m or not (m.spec.run or m.plan) then return nil, "No matching action" end
-  local list = sched().later or {}
-  local r = d.recur and zwei.tbl.copy(d.recur)
-  if r then r.anchor = r.anchor or d.t end
-  local e = { id = zwei.str.uuid(), text = text, intent = m.id, t = d.t, when = type(when) == "string" and when or nil,
-              recur = r, label = d.label or M.label(d) }
-  list[#list + 1] = e
   sched().later = list
   arm(e)
-  return e
+  return zwei.tbl.copy(e, true)
 end
 
 ---Run an intent phrase later: `zwei.nl.later("dark mode on", "at sunset")`. Persists across restarts.
 function M.later(text, when) return M._later(text, when) end
 
-function M.scheduled() return sched().later or {} end
+function M.scheduled()
+  local out = zwei.tbl.copy(entries(), true)
+  table.sort(out, function(a, b) return a.t < b.t or a.t == b.t and a.id < b.id end)
+  return out
+end
+
+function M.reschedule(id, when)
+  for _, e in ipairs(entries()) do
+    if e.id == id then return M._later(e.text, when, e.intent, id) end
+  end
+  return nil, "This action is no longer scheduled"
+end
 
 function M.cancel(id)
-  local list = sched().later or {}
+  local list = entries()
   for i, x in ipairs(list) do
     if x.id == id then
       table.remove(list, i)
       if armed[id] then armed[id]:stop() armed[id] = nil end
-      break
+      sched().later = list
+      return true
     end
   end
-  sched().later = list
+  return false
 end
 
 function M.rearm()
-  local now, keep = os.time(), {}
-  for _, e in ipairs(sched().later or {}) do
-    if e.t > now - 60 or e.recur then
-      if e.t <= now and e.recur then
-        local t = next_time(e, now)
-        if t then e.t = t end
-      end
-      keep[#keep + 1] = e
-      arm(e)
+  if zwei.headless then return end
+  local list, changed = entries()
+  local now, skipped = os.time(), 0
+  for _, e in ipairs(list) do
+    if not e.missed and (e.t <= now - 60 or not valid_recurrence(e.recur)) then
+      local next_t = e.recur and valid_recurrence(e.recur) and next_time(e, now)
+      if next_t then e.t = next_t else e.missed = true end
+      skipped = skipped + 1
     end
+    arm(e)
   end
-  sched().later = keep
+  if changed or skipped > 0 then sched().later = list end
+  if skipped > 0 then
+    zwei.notify { title = "Scheduled actions skipped", body = skipped .. " missed · Review in Scheduled Actions" }
+  end
 end
 
 -- semantic
@@ -1493,16 +1861,22 @@ end
 local corpora = {}
 
 local function corpus(items)
-  local list, df, by_id = {}, {}, {}
+  local list, postings, by_id = {}, {}, {}
   for i, c in ipairs(items) do
     local is_doc = type(c) == "table"
     local text = is_doc and c.text or tostring(c)
-    local u = M.units(text)
-    for k in pairs(u) do df[k] = (df[k] or 0) + 1 end
-    local d = { id = is_doc and c.id or i, text = text, units = u }
+    local d = { id = is_doc and c.id or i, text = text }
+    local count = 0
+    for k in pairs(M.units(text)) do
+      local docs = postings[k]
+      if not docs then docs = {} postings[k] = docs end
+      docs[#docs + 1] = d
+      count = count + 1
+    end
+    d.scale = 0.9 + 0.1 / math.max(1, count - 1)
     list[i], by_id[tostring(d.id)] = d, d
   end
-  return { list = list, df = df, n = #list, by_id = by_id }
+  return { list = list, postings = postings, n = #list, by_id = by_id }
 end
 
 local function wire(c)
@@ -1511,13 +1885,18 @@ local function wire(c)
   return out
 end
 
-function M._index(name, items, deep)
-  local c = corpus(items)
-  corpora[name] = c
-  if not zwei.headless and deep then
+function M._embed(name)
+  local c = corpora[name]
+  if c and not c.deep and not zwei.headless then
     N.host_async("nl.index", { name = name, items = wire(c), cache = N.paths.data .. "/nl-embed.bin" }, function() end)
     c.deep = true
   end
+end
+
+function M._index(name, items, deep)
+  local c = corpus(items)
+  corpora[name] = c
+  if deep then M._embed(name) end
   return c.n
 end
 
@@ -1525,29 +1904,25 @@ end
 function M.index(name, items) return M._index(name, items, true) end
 
 local function lexical(text, corpus)
-  local q = M.units(text)
-  local qn = 0
-  for _ in pairs(q) do qn = qn + 1 end
-  if qn == 0 then return {} end
-  local out = {}
-  local qw = 0
-  for k in pairs(q) do
-    local w = math.log(1 + corpus.n / (corpus.df[k] or 1))
-    q[k], qw = w, qw + w
+  local out, hits, total = {}, {}, 0
+  for k in pairs(M.units(text)) do
+    local docs = corpus.postings[k]
+    local w = math.log(1 + corpus.n / (docs and #docs or 1))
+    total = total + w
+    if docs then
+      for _, d in ipairs(docs) do hits[d] = (hits[d] or 0) + w end
+    end
   end
-  for _, c in ipairs(corpus.list) do
-    local hit, cn = 0, 0
-    for k in pairs(c.units) do
-      cn = cn + 1
-      hit = hit + (q[k] or 0)
-    end
-    if hit > 0 then
-      local s = hit / qw
-      out[#out + 1] = { id = c.id, score = s * (0.9 + 0.1 / math.max(1, cn - 1)), text = c.text, lex = s }
-    end
+  for d, hit in pairs(hits) do
+    local score = hit / total
+    out[#out + 1] = { id = d.id, score = score * d.scale, text = d.text, lex = score }
   end
   table.sort(out, function(a, b) return a.score > b.score or a.score == b.score and tostring(a.id) < tostring(b.id) end)
   return out
+end
+
+function M._lexical(text, name)
+  return lexical(text, corpora[name])
 end
 
 ---Paraphrase similarity. `candidates` is a corpus name from `index` or a list. Returns `{id, score, text}` best first.
@@ -1559,10 +1934,10 @@ function M.similar(text, candidates, o)
   local named = type(candidates) == "string"
   local c = named and corpora[candidates] or type(candidates) == "table" and corpus(candidates)
   if not c then return {} end
-  local hits = lexical(text, c)
+  local hits = o._lexical or lexical(text, c)
   if o.deep and not zwei.headless and task.current() then
     local deep = task.call(function(done)
-      N.host_async("nl.similar", { text = text, name = named and c.deep and candidates or nil,
+      N.host_async("nl.similar", { text = text, name = named and c.deep and candidates or nil, interactive = o._lexical ~= nil,
                                   candidates = not (named and c.deep) and wire(c) or nil, k = k }, done)
     end)
     if type(deep) == "table" then

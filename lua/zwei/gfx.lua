@@ -3,8 +3,15 @@ local N <const> = _zwei_native
 
 local M = setmetatable({}, { __index = g })
 
-local font = { 13 }
+local default <const> = { 13 }
+local font = default
 local fonts = {}
+
+function M._frame(x, y)
+  font = default
+  if #fonts > 0 then fonts = {} end
+  g.pointer(x or -1e9, y or -1e9)
+end
 
 function M.font(size, weight, design)
   font = { size, weight, design }
@@ -17,7 +24,7 @@ function M.push()
 end
 
 function M.pop()
-  font = table.remove(fonts) or { 13 }
+  font = table.remove(fonts) or default
   g.pop()
 end
 
@@ -61,6 +68,7 @@ function M.path() return setmetatable({}, Path) end
 function M.draw(mode, p, x, y, s) g.path(mode, p, x, y, s) end
 
 local cache, cached = {}, 0
+zwei.option.watch("appearance", function() cache, cached = {}, 0 end)
 
 function M.measure(text, w, f)
   text = tostring(text)
@@ -72,7 +80,8 @@ function M.measure(text, w, f)
                                    style = type(font[1]) == "string" and font[1] or nil, weight = font[2],
                                    design = font[3] })
     if not hit then return #text * 7, 16 end
-    if cached >= 2000 then cache, cached = {}, 0 end
+    if #text > 4096 then return hit.w, hit.h end
+    if cached >= 1024 then cache, cached = {}, 0 end
     cache[key], cached = hit, cached + 1
   end
   return hit.w, hit.h

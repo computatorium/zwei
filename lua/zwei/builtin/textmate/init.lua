@@ -19,7 +19,11 @@ return {
       for _, p in ipairs(s) do tm.open(p) end
     end },
     { "TextMate: New Document from Clipboard", icon = ICON, keywords = { "paste" },
-      run = function() tm.new(zwei.clip.get() or "") end },
+      run = function()
+        local text = zwei.clip.safe_text()
+        if not text or text == "" then zwei.fail("Clipboard text is unavailable or protected") end
+        tm.new(text)
+      end },
     { "TextMate: Open File at Line…", icon = ICON, run = function()
       local spec = zwei.ask("File and line", { placeholder = "~/src/main.lua:42", icon = ICON })
       if not spec or spec == "" then return end

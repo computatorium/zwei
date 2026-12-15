@@ -2,7 +2,7 @@ local u = require("zwei.kit").util
 
 local DIR <const> = { "dir", "file", "Repository", dir = true }
 
-local ENV <const> = { GIT_TERMINAL_PROMPT = "0" }
+local ENV <const> = { GIT_TERMINAL_PROMPT = "0", LC_ALL = "C" }
 
 -- stdout only, for parsing
 local function git(dir, args, timeout)
@@ -23,12 +23,15 @@ local function say(dir, args, timeout)
   return u.exec(args, { cwd = dir, timeout = timeout or 30, env = ENV })
 end
 
+local function root(dir)
+  return (raw(dir, { "rev-parse", "--show-toplevel" }):gsub("\n$", ""))
+end
+
 local function web(url)
-  if not url then return nil end
-  url = url:gsub("%.git$", "")
+  url = url:gsub("[?#].*$", ""):gsub("^([%a][%w+%.%-]*://)[^/]*@", "%1"):gsub("%.git/?$", "")
   local host, path = url:match("^git@([^:]+):(.+)$")
   if host then return "https://" .. host .. "/" .. path end
-  return (url:gsub("^ssh://git@", "https://"))
+  return (url:gsub("^ssh://", "https://"))
 end
 
 local function status(dir)
@@ -64,7 +67,7 @@ return {
       run = function(p)
         local st = zwei.fs.stat(p.path)
         if not st then error("Path does not exist: " .. p.path, 0) end
-        return git(st.dir and p.path or zwei.path.dir(p.path), { "rev-parse", "--show-toplevel" })
+        return root(st.dir and p.path or zwei.path.dir(p.path))
       end },
     { "remote", "Remote URL", params = { DIR }, returns = "web URL of origin",
       run = function(p) return web(git(p.dir, { "remote", "get-url", "origin" })) end },
@@ -78,7 +81,7 @@ return {
         return say(p.dir, { "commit", "-m", p.message })
       end },
     { "checkout", "Switch Branch", params = { DIR, { "branch", "string" } }, returns = "git output",
-      run = function(p) return say(p.dir, { "switch", p.branch }) end },
+      run = function(p) return say(p.dir, { "switch", "--", p.branch }) end },
   },
   sources = {
     { "branches", "Branches", params = { DIR }, returns = "{name, current, upstream, date}", ttl = 10,
@@ -94,7 +97,7 @@ return {
       item = function(b)
         return { title = b.name, subtitle = (b.upstream ~= "" and (b.upstream .. " · ") or "") .. zwei.time.ago(b.date or 0),
                  badge = b.current and "current" or nil, icon = "symbol:arrow.triangle.branch",
-                 run = function() git(b.dir, { "switch", b.name }) end, action = "Switch" }
+                 run = function() git(b.dir, { "switch", "--", b.name }) end, action = "Switch" }
       end },
     { "log", "Log", params = { DIR, { "count", "number", default = 30 } }, returns = "{hash, subject, author, date}", ttl = 10,
       run = function(p)
@@ -113,8 +116,9 @@ return {
       end },
     { "changes", "Changes", params = { DIR }, returns = "{status, path, old}", ttl = 5,
       run = function(p)
-        local s = status(p.dir)
-        for _, c in ipairs(s.changes) do c.full = zwei.path.join(p.dir, c.path) end
+        local base = root(p.dir)
+        local s = status(base)
+        for _, c in ipairs(s.changes) do c.full = zwei.path.join(base, c.path) end
         return s.changes
       end,
       item = function(c)
@@ -138,7 +142,19 @@ return {
       end,
       item = function(r)
         return { title = r.name, subtitle = zwei.path.short(r.path), file = r.path, icon = "symbol:folder.badge.gearshape",
-                 run = function() zwei.open(r.path) end }
+                 run = function() zwei.open(r.path) end,
+                 actions = {
+                   { "View Changes", icon = "symbol:doc.badge.ellipsis", run = function()
+                     zwei.kit.browse("git", "changes", { dir = r.path })
+                   end },
+                   { "View Branches", icon = "symbol:arrow.triangle.branch", run = function()
+                     zwei.kit.browse("git", "branches", { dir = r.path })
+                   end },
+                   { "View Commits", icon = "symbol:clock", run = function()
+                     zwei.kit.browse("git", "log", { dir = r.path })
+                   end },
+                   { "Open in Terminal", icon = "symbol:terminal", key = "cmd+t", run = function() u.term(nil, r.path) end },
+                 } }
       end },
   },
 }

@@ -38,11 +38,19 @@ final class FlowList: ObservableObject {
 
     lazy var view: NSView = NSHostingView(rootView: FlowSidebar(list: self))
 
-    func reload() {
-        flows = Core.call("flow.list") as? [[String: Any]] ?? []
+    func reload(changed path: String? = nil) {
+        guard let current = Core.call("flow.list") as? [[String: Any]] else {
+            editor?.problem("Could not load workflows. Reopen the editor to retry.")
+            return
+        }
+        flows = current
         var next: [String: FlowRow] = [:]
         rows = flows.map { f in
             let p = f.str("path")
+            if let path, path != p, let row = cache[p] {
+                next[p] = row
+                return row
+            }
             let date = (try? FileManager.default.attributesOfItem(atPath: p)[.modificationDate] as? Date) ?? .distantPast
             let hit = cache[p].flatMap { $0.date == date && $0.name == f.str("name") && $0.icon == f.str("icon")
                 && $0.off == f.bool("disabled") && $0.broken == f.bool("broken") ? $0 : nil }
@@ -51,8 +59,6 @@ final class FlowList: ObservableObject {
             return r
         }
         cache = next
-        let retained = favs.filter { next[$0] != nil }
-        if favs != retained { favs = retained }
         if let p = editor?.path { select(p) }
     }
 
@@ -306,6 +312,15 @@ struct TemplateGallery: View {
     let items: [Template]
     let done: (String?) -> Void
     @State private var sel: String?
+    @State private var query = ""
+    @FocusState private var searching: Bool
+
+    private var matches: [Template] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return q.isEmpty ? items : items.filter {
+            $0.name.localizedStandardContains(q) || $0.summary.localizedStandardContains(q)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -315,13 +330,30 @@ struct TemplateGallery: View {
             }
             .padding(.top, UI.Space.xl)
             .padding(.bottom, UI.Space.l)
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search templates", text: $query).textFieldStyle(.plain).focused($searching)
+                    .onSubmit { if let sel { done(sel) } }
+                if !query.isEmpty {
+                    Button("Clear", systemImage: "xmark.circle.fill") { query = ""; searching = true }
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                }
+            }
+            .padding(UI.Space.s)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, UI.Space.xl).padding(.bottom, UI.Space.m)
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 196), spacing: UI.Space.m)], spacing: UI.Space.m) {
-                    ForEach(items) { t in card(t) }
+                    ForEach(matches) { t in
+                        Button { sel = t.id } label: { card(t) }
+                            .buttonStyle(.plain)
+                            .simultaneousGesture(TapGesture(count: 2).onEnded { done(t.id) })
+                    }
                 }
                 .padding(.horizontal, UI.Space.xl)
                 .padding(.bottom, UI.Space.xl)
             }
+            .overlay { if matches.isEmpty { ContentUnavailableView.search(text: query) } }
             Divider()
             HStack {
                 Button("Blank Workflow") { done("") }
@@ -332,7 +364,8 @@ struct TemplateGallery: View {
             .padding(UI.Space.l)
         }
         .frame(width: 680, height: 540)
-        .onAppear { sel = items.first?.id }
+        .onAppear { sel = items.first?.id; searching = true }
+        .onChange(of: query) { _, _ in sel = matches.first?.id }
     }
 
     private func card(_ t: Template) -> some View {
@@ -348,8 +381,6 @@ struct TemplateGallery: View {
         .background(RoundedRectangle(cornerRadius: UI.Radius.card, style: .continuous).fill(.quaternary.opacity(on ? 0.9 : 0.5)))
         .overlay(RoundedRectangle(cornerRadius: UI.Radius.card, style: .continuous).strokeBorder(on ? Color.accentColor : .clear, lineWidth: 2))
         .contentShape(RoundedRectangle(cornerRadius: UI.Radius.card, style: .continuous))
-        .onTapGesture(count: 2) { done(t.id) }
-        .onTapGesture { sel = t.id }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }

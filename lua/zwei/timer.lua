@@ -25,11 +25,14 @@ function Timer:reset(secs)
   self.id = N.timer(self.secs, self.every, task.tasked(self.fn))
 end
 
-local off = os.time() - N.now()
+local off
 ---Unix time with monotonic precision, re-anchored after sleep.
 function M.wall()
   local m, wall = N.now(), os.time()
-  if math.abs(m + off - wall) > 1.5 then off = wall - m end
+  if not off or math.abs(m + off - wall) > 1.5 then
+    local t = not zwei.headless and N.host("bar", { op = "clock" })
+    off = (type(t) == "number" and t or wall) - m
+  end
   return m + off
 end
 
@@ -38,13 +41,19 @@ At.__index = At
 
 local function arm(t)
   if t.id then N.timer_cancel(t.id) end
-  t.off = t.off or zwei.on("sys.wake", function() if t.id then arm(t) end end)
-  t.id = N.timer(math.max(0, t.at - M.wall()), false, function()
+  if not t.off then
+    local function rearm() if t.id then arm(t) end end
+    t.off, t.clock = zwei.on("sys.wake", rearm), zwei.on("sys.clock", rearm)
+  end
+  local id
+  id = N.timer(math.max(0, t.at - M.wall()), false, function()
+    if t.id ~= id then return end
     t.id = nil
-    if t.at - M.wall() > 0.5 then return arm(t) end
+    if t.at - M.wall() > 0.001 then return arm(t) end
     t:stop()
     task.act(t.fn)
   end)
+  t.id = id
 end
 
 ---Run `fn` at a wall-clock unix time; re-armed after the Mac wakes. `:stop()`, `:reset(unix)`.
@@ -56,8 +65,8 @@ end
 
 function At:stop()
   if self.id then N.timer_cancel(self.id) end
-  if self.off then self.off() end
-  self.id, self.off = nil, nil
+  if self.off then self.off() self.clock() end
+  self.id, self.off, self.clock = nil, nil, nil
 end
 
 function At:reset(unix)

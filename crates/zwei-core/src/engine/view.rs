@@ -140,7 +140,8 @@ fn remove_at(lua: &Lua, st: &State, pos: usize) -> String {
 
 pub fn reset_views(lua: &Lua, st: &State) {
     st.action_snapshot.take();
-    for _ in 0..64 {
+    let depth = st.views.borrow().len();
+    for _ in 0..depth.max(64) {
         if pop_view(lua, st).is_none() {
             break;
         }

@@ -89,7 +89,10 @@ return {
         return out
       end,
       item = function(p)
-        return { title = p.title, icon = "symbol:gearshape", keywords = { p.key }, run = function() open(p.id) end }
+        return { title = p.title, icon = "symbol:gearshape", keywords = { p.key }, run = function() open(p.id) end,
+                 actions = { { "Copy Settings Link", key = "cmd+shift+c", icon = "symbol:link", run = function()
+                   zwei.clip.copy("x-apple.systempreferences:" .. p.id)
+                 end } } }
       end },
   },
 }

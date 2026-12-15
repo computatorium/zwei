@@ -3,8 +3,13 @@ local task <const> = zwei._task
 
 local M = {}
 local App = {}
+
+local function identity(a)
+  return { pid = a.pid, id = a.id, bundle_path = a.path, _started = a._started }
+end
+
 App.__index = function(a, k)
-  if k == "running" then return N.host("app.running.one", { id = a.id, path = a.path }) ~= nil end
+  if k == "running" then return N.host("app.running.one", identity(a)) ~= nil end
   if k == "icon" then return "app:" .. (a.path or "") end
   return App[k]
 end
@@ -56,7 +61,7 @@ function M.prev() return prev and wrap(zwei.tbl.copy(prev)) or nil end
 function M.find(q)
   local want = q:lower()
   for _, a in ipairs(M.running()) do
-    if a.id == q or (a.name or ""):lower() == want then return a end
+    if a.id == q or a.path == q or (a.name or ""):lower() == want then return a end
   end
   for _, a in ipairs(M.list()) do
     if a.name:lower() == want or a.path == q then return a end
@@ -67,46 +72,55 @@ end
 
 -- Polls `ok()` every 50 ms for up to `secs`; true once it holds.
 local function until_(secs, ok)
-  for _ = 1, math.max(1, math.ceil(secs / 0.05)) do
+  for _ = 1, math.ceil(secs / 0.05) do
     if ok() then return true end
     task.wait(0.05)
   end
   return ok()
 end
 
+local function focused(a)
+  local f = M.front()
+  return f and a.pid and f.pid == a.pid and (not a.path or a.path == f.path)
+    and (not a.id or a.id == f.id) and (not a._started or a._started == f._started)
+end
+
 ---`wait = secs` resumes once the app is running and frontmost (not with `hide`).
 function M.open(target, o, cb)
   if type(o) == "function" then cb, o = o, nil end
   o = o or {}
+  if cb and o.wait and not o.hide then
+    return task.call(function(done)
+      local t = task.go(function() done(M.open(target, o)) end)
+      return function() t:cancel() end
+    end, cb)
+  end
   local a, err = task.call(function(done)
-    N.host_async("app.open", { target = target, files = o.files, hide = o.hide, new = o.new, args = o.args }, function(r)
-      if type(r) == "table" and r.error then done(nil, r.error) else done(wrap(r)) end
+    N.host_async("app.open", { target = target, files = o.files, hide = o.hide, new = o.new, args = o.args }, function(r, why)
+      if type(r) == "table" and r.error then done(nil, r.error) else done(wrap(r), why) end
     end)
   end, cb)
   if a and o.wait and not o.hide and not cb then
-    until_(o.wait, function()
-      local f = M.front()
-      return f ~= nil and (f.pid == a.pid or f.id == a.id)
-    end)
+    if not until_(o.wait, function() return focused(a) end) then
+      return nil, "Couldn’t bring " .. (a.name or target) .. " to the front"
+    end
   end
   return a, err
 end
 
 ---Focus `id`, press `chord`, then return to the app that was in front.
-function M.keys(id, chord)
-  local back = M.front()
-  local a = M.open(id, { wait = 2 })
-  if not a then return false end
-  local ok = zwei.key.tap(chord)
-  if back and back.id ~= a.id and back.path ~= M.self() then
+function M.keys(id, chord, o)
+  local back = (not o or o.restore ~= false) and M.front()
+  local a, err = M.open(id, { wait = 2 })
+  if not a then return false, err end
+  if not focused(a) then return false, "The frontmost app changed" end
+  local ok = zwei.key.tap(chord, identity(a))
+  if back and back.pid ~= a.pid and back.path ~= M.self() then
     task.wait(0.1)
-    back:focus()
+    if focused(a) then back:focus() end
   end
-  return ok
-end
-
-local function identity(a)
-  return { pid = a.pid, id = a.id, bundle_path = a.path, _started = a._started }
+  if not ok then return false, "Couldn't send " .. chord .. " to " .. (a.name or id) end
+  return true
 end
 
 local function op(name)
@@ -135,7 +149,7 @@ function App.restart(a, o)
 end
 App.hide = op("hide")
 App.show = op("show")
-App.focus = op("focus")
+App.focus = function(a) return zwei.win._host("app.focus", identity(a)) end
 App.menu = function(a) return zwei.win._host("app.menu", identity(a)) or {} end
 App.click = function(a, path)
   local args = identity(a)
@@ -143,7 +157,7 @@ App.click = function(a, path)
   return zwei.win._host("app.click", args)
 end
 App.windows = function(a)
-  local pid = N.host("app.running.one", { id = a.id, path = a.path, pid = a.pid, _started = a._started })
+  local pid = N.host("app.running.one", identity(a))
   return pid and zwei.win.list { pid = pid } or {}
 end
 App.reveal = function(a) zwei.open(a.path, { reveal = true }) end

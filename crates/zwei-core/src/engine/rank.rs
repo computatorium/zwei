@@ -51,6 +51,7 @@ pub struct Pattern {
     atoms: Vec<Atom>,
     ideal: f32,
     pub(super) lower: String,
+    folded: String,
     words: Vec<String>,
     keywords: f32,
     strictness: f32,
@@ -80,19 +81,13 @@ impl Pattern {
         let atoms: Vec<Atom> = text
             .split_whitespace()
             .map(|w| {
-                let normalized;
-                let word = if w.is_ascii() {
-                    w
-                } else {
-                    normalized = graphemes(w).map(normalize).collect::<String>();
-                    normalized.as_str()
-                };
-                let atom = Atom::new(word, case, Normalization::Smart, kind, false);
+                let atom = Atom::new(&fold(w), case, Normalization::Smart, kind, false);
                 ideal += 26.0 * atom.needle_text().len() as f32 + 18.0;
                 atom
             })
             .collect();
         let lower = super::alias_key(text);
+        let folded = fold(&lower).into_owned();
         let typos = !t.substring
             && t.strictness <= TYPO
             && match case {
@@ -103,7 +98,8 @@ impl Pattern {
         (!atoms.is_empty()).then_some(Pattern {
             atoms,
             ideal,
-            words: words(&lower).map(String::from).collect(),
+            words: words(&folded).map(String::from).collect(),
+            folded,
             lower,
             keywords: t.keywords,
             strictness: t.strictness,
@@ -166,16 +162,6 @@ impl Pattern {
         out.dedup();
     }
 
-    fn exact(&self, item: &Item) -> bool {
-        match &item.title {
-            Utf32String::Ascii(s) => s.eq_ignore_ascii_case(&self.lower),
-            Utf32String::Unicode(_) => item
-                .display
-                .as_deref()
-                .is_some_and(|s| s.to_lowercase() == self.lower),
-        }
-    }
-
     /// The whole text names this item outright: an exact alias, or its words start the title's words in order.
     pub fn strong(&self, item: &Item) -> bool {
         !item.disabled
@@ -221,30 +207,37 @@ impl Pattern {
                 }
             })
     }
+}
 
-    fn prefix(&self, item: &Item) -> bool {
-        match &item.title {
-            Utf32String::Ascii(s) => s
-                .get(..self.lower.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&self.lower)),
-            Utf32String::Unicode(_) => item
-                .display
-                .as_deref()
-                .is_some_and(|s| s.to_lowercase().starts_with(&self.lower)),
-        }
+fn fold(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.is_ascii() {
+        std::borrow::Cow::Borrowed(s)
+    } else {
+        std::borrow::Cow::Owned(graphemes(s).map(normalize).collect())
     }
 }
 
 fn title(item: &Item) -> std::borrow::Cow<'_, str> {
-    match (&item.title, item.display.as_deref()) {
-        (Utf32String::Ascii(s), _) => std::borrow::Cow::Borrowed(s),
-        (_, Some(d)) => std::borrow::Cow::Borrowed(d),
-        (t, None) => std::borrow::Cow::Owned(t.to_string()),
+    match &item.title {
+        Utf32String::Ascii(s) => std::borrow::Cow::Borrowed(s),
+        Utf32String::Unicode(chars) => {
+            std::borrow::Cow::Owned(chars.iter().copied().map(normalize).collect())
+        }
     }
 }
 
 fn lower_chars(s: &str) -> impl Iterator<Item = char> + '_ {
-    s.chars().flat_map(char::to_lowercase)
+    s.chars().map(normalize).flat_map(char::to_lowercase)
+}
+
+fn starts_with(s: &str, lower: &str) -> bool {
+    if s.is_ascii() {
+        s.get(..lower.len())
+            .is_some_and(|v| v.eq_ignore_ascii_case(lower))
+    } else {
+        let mut chars = lower_chars(s);
+        lower.chars().all(|c| chars.next() == Some(c))
+    }
 }
 
 /// Split at punctuation and at a capital following a lowercase letter.
@@ -271,15 +264,7 @@ fn word_match(q: &[String], title: &str, anchored: bool) -> bool {
     for (n, w) in q.iter().enumerate() {
         loop {
             let Some(tw) = words.next() else { return false };
-            let matches = if tw.is_ascii() {
-                tw.as_bytes()
-                    .get(..w.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(w.as_bytes()))
-            } else {
-                let mut lower = lower_chars(tw);
-                w.chars().all(|c| lower.next() == Some(c))
-            };
-            if matches {
+            if starts_with(tw, w) {
                 break;
             }
             if anchored && n == 0 {
@@ -318,6 +303,7 @@ fn near(a: &[u8], b: &[u8]) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Section {
     None,
+    Favorite,
     Suggested,
     Source,
     Fallback,
@@ -374,6 +360,7 @@ pub struct Scope<'a> {
     pub weights: &'a [Option<f32>],
     pub priorities: &'a [usize],
     pub reserves: &'a [usize],
+    pub favorites: &'a HashMap<String, usize>,
     pub client: Client,
 }
 
@@ -416,14 +403,18 @@ pub fn rank(
                     } else {
                         0.0
                     };
+                    let prefix =
+                        (t.prefix > 0.0 || t.exact != 0.0) && starts_with(&title, &p.folded);
+                    let exact = prefix
+                        && if title.is_ascii() {
+                            title.len() == p.folded.len()
+                        } else {
+                            lower_chars(&title).eq(p.folded.chars())
+                        };
                     let mut sc = q * (100.0 * weight + usage)
                         + it.boost
-                        + if t.exact != 0.0 && p.exact(it) {
-                            t.exact
-                        } else {
-                            0.0
-                        }
-                        + if t.prefix > 0.0 && p.prefix(it) {
+                        + if exact { t.exact } else { 0.0 }
+                        + if t.prefix > 0.0 && prefix {
                             t.prefix
                         } else {
                             0.0
@@ -445,7 +436,14 @@ pub fn rank(
                     } else {
                         0.0
                     };
-                    if used > 0.0 {
+                    let favorite = if rooted && !it.disabled && !scope.favorites.is_empty() {
+                        it.key.as_deref().and_then(|key| scope.favorites.get(key))
+                    } else {
+                        None
+                    };
+                    if let Some(&pos) = favorite {
+                        (-(pos as f32), Section::Favorite)
+                    } else if used > 0.0 {
                         (1.0e6 + used, Section::Suggested)
                     } else {
                         (
@@ -478,7 +476,11 @@ pub fn rank(
             } else if scope.pattern.is_none() || !rooted {
                 it.boost - ii as f32
             } else {
-                70.0 * weight + it.boost - ii as f32 * 0.01
+                let alias = !it.disabled
+                    && scope
+                        .pattern
+                        .is_some_and(|p| p.alias_match(it) == AliasMatch::Exact);
+                70.0 * weight + it.boost - ii as f32 * 0.01 + if alias { t.alias } else { 0.0 }
             };
             let section = if s.fallback {
                 Section::Fallback
@@ -505,17 +507,19 @@ pub fn rank(
             .unwrap_or(usize::MAX)
     };
     let group = |h: &Hit| match h.section {
-        Section::Suggested => 0,
-        Section::Fallback => 3,
-        _ if h.disabled && !empty => 2,
-        _ => 1,
+        Section::Favorite => 0,
+        Section::Suggested => 1,
+        Section::Fallback => 4,
+        _ if h.disabled && !empty => 3,
+        _ => 2,
     };
     let by_score = |a: &Hit, b: &Hit| {
         let compare = group(a).cmp(&group(b));
         if compare.is_ne() {
             return compare;
         }
-        let source_first = (empty || !scope.rooted) && a.section != Section::Suggested;
+        let source_first = (empty || !scope.rooted)
+            && !matches!(a.section, Section::Suggested | Section::Favorite);
         let prioritized = !empty && scope.rooted && a.section != Section::Fallback;
         (if source_first {
             a.order.cmp(&b.order)
@@ -561,26 +565,58 @@ pub fn rank(
     hits.retain(|hit| hit.src != u32::MAX);
     let total = hits.len();
     if scope.rooted && empty && !scope.browse {
-        hits.retain(|h| h.section == Section::Suggested);
-        top(&mut hits, scope.limit.min(scope.suggestions), &by_score);
+        let mut count = 0;
+        hits.retain(|h| {
+            count += usize::from(h.section == Section::Favorite);
+            matches!(h.section, Section::Suggested | Section::Favorite)
+        });
+        top(
+            &mut hits,
+            scope.limit.min(scope.suggestions.saturating_add(count)),
+            &by_score,
+        );
     } else if scope.rooted && empty {
         hits.sort_unstable_by(by_score);
-        let mut suggested = 0;
-        let mut per_source: HashMap<u32, usize> = HashMap::new();
-        let cap = (scope.limit.saturating_sub(scope.suggestions) / active.len().max(1)).max(4);
-        hits.retain_mut(|h| {
-            if h.section == Section::Suggested {
-                suggested += 1;
-                if suggested <= scope.suggestions {
+        let mut remaining = scope.limit;
+        let mut suggestions = scope.suggestions;
+        let mut counts = vec![0usize; active.len()];
+        for h in &mut hits {
+            match h.section {
+                Section::Favorite => {}
+                Section::Suggested if suggestions > 0 => suggestions -= 1,
+                _ => {
+                    if h.section == Section::Suggested {
+                        h.section = Section::Source;
+                        h.score = 0.0;
+                    }
+                    counts[h.order as usize] += 1;
+                    continue;
+                }
+            }
+            remaining = remaining.saturating_sub(1);
+        }
+        if hits.len() > scope.limit {
+            // Redistribute unused slots from small or empty sources.
+            counts.sort_unstable();
+            let mut cap = 4;
+            for (i, &n) in counts.iter().enumerate() {
+                let share = remaining.div_ceil(counts.len() - i);
+                if n >= share {
+                    cap = cap.max(share);
+                    break;
+                }
+                remaining -= n;
+            }
+            counts.fill(0);
+            hits.retain(|h| {
+                if matches!(h.section, Section::Favorite | Section::Suggested) {
                     return true;
                 }
-                h.section = Section::Source;
-                h.score = 0.0;
-            }
-            let n = per_source.entry(h.src).or_default();
-            *n += 1;
-            *n <= cap
-        });
+                let count = &mut counts[h.order as usize];
+                *count += 1;
+                *count <= cap
+            });
+        }
         top(&mut hits, scope.limit, &by_score);
     } else {
         let mut fallbacks = Vec::new();
@@ -591,8 +627,9 @@ pub fn rank(
             fallbacks.push(*h);
             false
         });
-        top(&mut fallbacks, scope.tune.fallbacks, &by_score);
-        let keep = scope.limit.saturating_sub(fallbacks.len()).max(1);
+        let spare = scope.limit.saturating_sub(hits.len().min(3));
+        top(&mut fallbacks, scope.tune.fallbacks.min(spare), &by_score);
+        let keep = scope.limit - fallbacks.len();
         let mut reserved = HashMap::<u32, Vec<Hit>>::new();
         if hits.len() > keep && keep > 1 && scope.reserves.iter().any(|&n| n != 0) {
             for hit in &hits {

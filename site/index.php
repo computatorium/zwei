@@ -50,19 +50,16 @@ if (!in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'HEAD'], true)) {
     header('Allow: GET, HEAD');
     stop(405, $shell);
 }
-if (!preg_match('~^[\w-]+/[\w.-]+$~D', $repo)) stop(503, $shell);
-if ($shell) {
-    header("Location: https://raw.githubusercontent.com/$repo/main/site/install.sh", true, 302);
+if (!in_array($path, [$base, "$base/", "$base/index.php", "$base/install.sh"], true)) stop(404, $shell);
+if (!preg_match('~^[\w-]+/[\w-][\w.-]*$~D', $repo)) stop(503, $shell);
+$script = "https://raw.githubusercontent.com/$repo/main/site/install.sh";
+if ($shell || $path === "$base/install.sh") {
+    header("Location: $script", true, 302);
     exit;
 }
-if (!in_array($path, ["$base/", "$base/index.php"], true) && $path !== $base) stop(404, false);
 
-$host = strtolower($_SERVER['HTTP_HOST'] ?? '');
-$host = preg_match('~^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$~D', $host) ? preg_replace('~:443$~', '', $host) : '';
-$site = $host !== '' && preg_match('~^(?:/[\w.-]+)*$~D', $base) ? $host . $base : '';
-$command = $site !== ''
-    ? 'curl -fsSL https://' . $site . ($base !== '' ? '/' : '') . ' | sh'
-    : "curl -fsSL https://raw.githubusercontent.com/$repo/main/site/install.sh | sh";
+$command = 'installer=$(curl -qfsSL --proto =https ' . $script . ') && sh -c "$installer" sh';
+if ($repo !== 'computatorium/zwei') $command .= ' --repo ' . $repo;
 $logo = file_get_contents(__DIR__ . '/logo.svg') ?: '';
 $e = static fn(string $s): string => htmlspecialchars($s, ENT_QUOTES);
 header('Content-Type: text/html; charset=utf-8');
@@ -92,10 +89,12 @@ body {
   margin: 0; display: grid; grid-template-rows: 1fr auto; place-items: center;
   color: var(--ink); background: var(--page); padding: 1.5rem;
 }
-main { display: grid; justify-items: center; text-align: center; animation: rise .7s cubic-bezier(.2, .8, .2, 1) both; }
+main { width: min(100%, 41rem); min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center; animation: rise .7s cubic-bezier(.2, .8, .2, 1) both; }
 .logo svg { display: block; width: 7.5rem; height: 7.5rem; }
 h1 { margin: 1.25rem 0 0; font-size: clamp(2.75rem, 7vw, 4rem); font-weight: 700; letter-spacing: -.035em; line-height: 1.05; }
-.tag { margin: .6rem 0 2.75rem; font-size: clamp(1.1rem, 2.4vw, 1.35rem); color: var(--muted); letter-spacing: -.01em; }
+.tag { margin: .6rem 0 1.6rem; font-size: clamp(1.1rem, 2.4vw, 1.35rem); color: var(--muted); letter-spacing: -.01em; }
+.info, #status { color: var(--muted); font-size: .95rem; line-height: 1.5; max-width: 36rem; margin: .6rem 0 1rem; }
+#status { min-height: 1.5em; color: var(--ink); }
 button {
   display: inline-flex; align-items: center; gap: 1.1rem; max-width: 100%;
   padding: .95rem 1rem .95rem 1.35rem; border: 1px solid var(--edge); border-radius: 1rem;
@@ -106,7 +105,7 @@ button {
 button:hover { background: var(--well-hover); }
 button:active { transform: scale(.985); }
 button:focus-visible { outline: 3px solid color-mix(in srgb, #0071e3 60%, transparent); outline-offset: 3px; }
-code { font: 500 clamp(.95rem, 2.3vw, 1.15rem)/1.4 ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; text-align: start; user-select: all; -webkit-user-select: all; }
+code { min-width: 0; font: 500 clamp(.875rem, 2.3vw, 1rem)/1.4 ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; text-align: start; user-select: all; -webkit-user-select: all; }
 .prompt { color: var(--muted); user-select: none; -webkit-user-select: none; margin-inline-end: .55em; }
 .icon { position: relative; flex: none; width: 1.25rem; height: 1.25rem; color: var(--muted); }
 .icon svg { position: absolute; inset: 0; transition: opacity .2s, transform .25s cubic-bezier(.2, .8, .2, 1); }
@@ -126,6 +125,7 @@ footer a:hover { color: var(--ink); }
   <div class="logo" aria-hidden="true"><?= $logo ?></div>
   <h1>Zwei</h1>
   <p class="tag">The keyboard launcher for macOS.</p>
+  <p class="info">Build from source in Terminal on macOS 26 or later. Allow a few minutes and 4 GB free. You’ll need Apple’s Command Line Tools with Swift 6.2 and the macOS 26 SDK, plus Rust 1.88 or later with rust-docs.</p>
   <button id="copy" type="button">
     <span class="sr">Copy the install command: </span><code><span class="prompt" aria-hidden="true">$</span><span id="command"><?= $e($command) ?></span></code>
     <span class="icon" aria-hidden="true">
@@ -133,9 +133,11 @@ footer a:hover { color: var(--ink); }
       <svg class="done" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>
     </span>
   </button>
-  <span id="status" class="sr" role="status"></span>
+  <span id="status" role="status">Copy the command and paste it into Terminal.</span>
+  <p class="info">After installation, open Settings from the Zwei menu bar icon to check your shortcut. Run the same command again to repair or update.</p>
+  <p class="info">Upgrading to 0.3.0 resets init.lua and init.lua.bak once. Find the old files in Trash or your configuration folder. Workflows, packages and data stay in place.</p>
 </main>
-<footer><a href="https://github.com/<?= $e($repo) ?>">GitHub</a></footer>
+<footer><a href="https://github.com/<?= $e($repo) ?>">GitHub</a> · <a href="https://github.com/<?= $e($repo) ?>/releases">Releases</a></footer>
 <script nonce="<?= $nonce ?>">
 const button = document.getElementById('copy');
 const command = document.getElementById('command');
@@ -148,16 +150,20 @@ function select() {
   getSelection().addRange(range);
 }
 button.addEventListener('click', async () => {
+  clearTimeout(timer);
+  button.classList.remove('copied');
   try {
     await navigator.clipboard.writeText(command.textContent);
   } catch {
-    select();
-    if (!document.execCommand('copy')) return;
+    status.textContent = 'Select the command and press ⌘C to copy it.';
+    try {
+      select();
+      if (!document.execCommand('copy')) return;
+    } catch { return; }
   }
-  clearTimeout(timer);
   button.classList.add('copied');
   status.textContent = 'Copied. Paste it into Terminal.';
-  timer = setTimeout(() => { button.classList.remove('copied'); status.textContent = ''; }, 1800);
+  timer = setTimeout(() => { button.classList.remove('copied'); status.textContent = 'Copy the command and paste it into Terminal.'; }, 3500);
 });
 </script>
 </body>

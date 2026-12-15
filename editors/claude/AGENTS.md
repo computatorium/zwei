@@ -73,7 +73,7 @@ Spec fields (`zwei.Package`):
 - `menus` is a list of `zwei.MenuSpec` for menu bar extras: `{ id, title, icon, tooltip, items=list|fn(menu), click, right_click, scroll, draw=fn(w,h,dt,menu), w }`.
 - `bar` is a `zwei.BarSpec` or a list of them: a menu bar status item `{ id, name, order, default, show, state=fn→{icon, title, tooltip, hidden}, on=events, every=secs, menu=list|fn, panel, draw=fn(w,h), click }`. Settings › Menu Bar gets a switch for each. `zwei.bar.add(spec)` adds one from code; `zwei.bar.get(id):update()` re-runs `state`.
 - `events` is a table: `{ ["app.launch"] = fn, ... }` (see `zwei.on`).
-- `intents` is a list of natural-language intents `{ "focus for {duration}", id, title, run=fn(slots, match) }` (see `zwei.nl.define`; `zwei.nl` also parses dates and durations).
+- `intents` is a list of natural-language intents `{ "focus for {duration}", id, title, run=fn(slots, match) }` (see `zwei.nl.define`). `zwei.nl.date("Friday 2–3pm", {past=false})` returns `{t, time, finish?, allday?, recur?, rel?}` or nil. `zwei.nl.duration("90m")` returns seconds. Set `actions` and `preview` directly or compute them with `fn(slots, match)`. Schedule a phrase with `zwei.nl.later(text, when)`, then use `scheduled()`, `reschedule(id, when)` or `cancel(id)` on the same module. Allow at least a minute for the first run and each interval.
 - `setup(pkg)` runs in a task after every package has loaded. `teardown(pkg)` runs before a reload or quit.
 
 An item (`zwei.Item`) has `title subtitle icon badge section keywords alias id score disabled fix action run actions preview file url text keep_open mark`. An action (`zwei.Action`) has `{ "Name", icon, key, run=fn(item), items, checked, disabled, keep_open, header }`.
@@ -97,19 +97,20 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **launcher**:
   - `zwei.command(spec) → item`, `zwei.source(spec)`, `zwei.package(spec)`
   - `zwei.push(view, args?)`, `zwei.pop(n?)`, `zwei.show(query?)`, `zwei.hide()` (in a task, waits until the previous app is in front), `zwei.visible() → bool`, `zwei.toggle()`, `zwei.reload()`, `zwei.refresh(source_or_package?)`, `zwei.query(text?) → string`
-- **prompts** (async): `zwei.pick(items, {title, placeholder, icon, preview}) → item?`, `zwei.ask(prompt, {default, placeholder, secret, verbatim}) → string?`, `zwei.confirm(text, {ok, danger, default = "cancel"}) → bool` (`default = "cancel"` puts Cancel first)
+- **Async prompts** include `zwei.pick(items, {title, placeholder, icon, preview}) → item?`, `zwei.ask(prompt, {default, placeholder, secret, verbatim}) → string?` and `zwei.confirm(text, {ok, danger, default = "cancel"}) → bool`. With `danger = true`, Cancel is the default. `zwei.form({{"Label", default, type="text"|"number"|"bool"|"hotkey"}}, opts)` returns a table keyed by field key or label, or nil on cancel.
 - **output**: `zwei.toast(text, {icon, kind="ok"|"warn"|"error", secs})`, `zwei.fail(msg)` (stop with a message for the user), `zwei.largetype(text)`, `zwei.notify(str|{title, body, subtitle, sound, click}) → id`, `zwei.notify.clear(id)`
-- **open**: `zwei.open(target, {with, reveal, background})`, `zwei.edit(path, line?)` (the user's editor), `zwei.term(cmd|argv?, {dir, app})` (the user's terminal), `zwei.quicklook(path)`, async `zwei.selection() → payload?`
+- **open**: `zwei.open(target, {with, reveal, background})`, `zwei.edit(path, line?)` (the user's editor), `zwei.term(cmd|argv?, {dir, app})` (the user's terminal), `zwei.quicklook(path)`, async `zwei.selection() → payload?, error?`
 - **tasks**:
   - `zwei.go(fn, ...) → task` (`:cancel() :done() :join()`)
   - async `zwei.wait(secs)`, `zwei.await(fn, ...)` (a function `fn` returns runs on cancel), `zwei.all(list) → results, errs`, `zwei.race(list)`, `zwei.timeout(secs, fn, ...)`, `zwei.worker(module, args, cb?)`
-- **events**: `zwei.on(event, fn) → off`, `zwei.emit(event, ...)`. Events include `app.launch app.quit app.focus sys.wake sys.sleep sys.lock sys.unlock sys.dark clip.change screen.change space.change zwei.show zwei.hide zwei.ready opt.change pkg.change`, plus any name you emit.
-- **misc**: `zwei.has(needs) → ok, reason, fix` (also `.why(item) → reason?`, `.define(kind, fn)`, `.reset(kind?)`), `zwei.inspect(v, depth?)`, `zwei.log(...)` and `.debug .warn .error` (`print` is `zwei.log`), `zwei.theme(name, values)`, `zwei.settings.open(page?)`, `zwei.version`, `zwei.paths`, `zwei.headless`
+- **events**: `zwei.on(event, fn) → off`, `zwei.emit(event, ...)`. Events include `app.launch app.quit app.focus sys.wake sys.sleep sys.clock sys.lock sys.unlock sys.dark clip.change screen.change space.change zwei.show zwei.hide zwei.ready opt.change pkg.change`, plus any name you emit.
+- **misc**: `zwei.has(needs) → ok, reason, fix` (also `.why(item) → reason?`, `.define(kind, fn)`, `.reset(kind?)`), `zwei.inspect(v, depth?)`, `zwei.log(...)` and `.debug .warn .error` (`print` is `zwei.log`), `zwei.theme(name, values)`, `zwei.settings.open(page?, focus?)`, `zwei.version`, `zwei.paths`, `zwei.headless`
 - **zwei.timer**: `after(secs, fn)`, `every(secs, fn) → {stop, reset}`, `at(unix, fn)` (wall clock, survives sleep), `wall()`, `debounce(secs, fn)`, `throttle(secs, fn)`
 - **zwei.proc**:
   - async `run(cmd, opts) → {ok, code, stdout, stderr}`. With `run(cmd, opts, cb)` or `run(cmd, cb)`, the callback receives the result and the call returns a handle with `cancel()`.
   - `sh(cmd, opts) → stdout?, err`; `check = true` raises instead. It blocks when called outside a task. `json(cmd, {lines, check}) → value?, err`.
   - `spawn(cmd, {cwd, env, on_out, on_err, on_exit, detach}) → {pid, write, kill}`, `which(name)`, `list()`. Use `spawn` for streams over 16 MiB. `write` returns false when busy or above 1 MiB. Detached commands have no pipes and survive quit and reload.
+  - `top(n?)` sorts processes by CPU. Pass the captured entry to `kill(entry.pid, force, entry)` to recheck the start time and executable.
   - `zwei.sh` is `proc.sh`. `cmd` is a string (run by sh) or an argv list.
 - **zwei.fs**:
   - `read(p, {max}) → data?, err`, `write(p, data, {append, atomic})` (atomic unless `atomic = false`), `exists`, `stat → {size, dir, file, link, mtime}`, `list(p, opts) → {name, path, dir}[]`, `glob(pat)`, `stamp(dir)`
@@ -120,7 +121,7 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **zwei.http** (async):
   - `get(url, opts)`, `post(url, body, opts)`, `request{url, method, headers, body, query, timeout, output}`, `download(url, path, cb?, exclusive?)` (exclusive preserves existing files)
   - These return `{ok, status, headers, body, json()}`.
-- **zwei.url**: `encode decode build(base, query) parse file(path)`, `is(s)`, `full(s, loose?)` (adds https:// to bare domains; `loose` takes `docs.rs` too), `handle(route, fn)` for `zwei://route?…`. It returns a function that unregisters the handler. The user confirms every link, seeing what it passes, before `fn` runs; `zwei://run/<command>` asks too, and only `zwei://help/<page>` opens directly. One link prompt at a time, Cancel first. `run` and `help` are reserved.
+- **zwei.url**: `encode decode build(base, query) file(path)`, `parse(s) → {scheme, host, path, query, fragment?}`, `is(s)`, `full(s, loose?)` (adds https:// to bare domains, including `docs.rs` in loose mode), `handle(route, fn)` for `zwei://route?…`. It returns a function that unregisters the handler. The user confirms every link and sees its arguments before `fn` runs. `zwei://run/<command>` asks too. Only `zwei://help/<page>` opens directly. One link prompt at a time, Cancel first. `run` and `help` are reserved.
 - **zwei.store**:
   - `zwei.store(ns?, defaults?)` returns a persistent table that saves itself (nested changes at reload, or call `save(t)`). Also `flush()`, `clear(ns)`.
   - async `cache(key, ttl, fn, {stale, mem}) → value?, err` (one call shared by concurrent callers), `secret(key, value?, {ns})` (Keychain)
@@ -128,9 +129,9 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **zwei.tbl**: `map filter find index keys sort(t, key) uniq merge copy(t, deep) slice sum`
 - **zwei.time**: `now()` (monotonic), `unix()`, `parse("1h 30m"|"1:30"|90, {min, max}) → secs?, err`, `fmt(secs, "clock"|"hm"|"short"|"long", {sign})`, `ago(unix)`, `date("tomorrow 9am", hour?) → unix?`, `stamp(unix, fmt)` (`"time"` follows the 12/24-hour setting), `countdown{secs, on_done, persist, keep} → {left running pause resume extend stop}`, `zone.{find at offset here city all wall}`
 - **zwei.calc**: `eval(expr, {env}?) → {value, unit, title, plain, short, subtitle, kind}?, reason?` evaluates launcher calculator text such as `1.8 m to ft` or `15% of 80`, offline; `env = {vars = {}, funcs = {}}` keeps `x = 5` and `f(t) = …` between calls. `pad(text) → {lines = {{kind, text, short, plain, err}}, spans}` works out a pad line by line (`prev`, `line3`, `total`, `average`); `zwei.ui.pad{value, answers, spans, on}` shows one.
-- **zwei.clip**: `get(kind?) set(v, {concealed, clear}) copy(v, {toast, paste, concealed, clear}) paste(v) files() image()`
+- **zwei.clip**: `get(kind?) set(v, {concealed, clear}) copy(v, {toast, paste, concealed, clear}) paste(v) files() image()`. Use `safe_text()` for suggestions, previews and actions. It skips private, temporary or ignored copies, verification links and headless reads. For other formats check `protected()` and compare `count()` before and after reading.
 - **zwei.app**:
-  - `list() running(id?) front() prev() self() find(name|id)`, async `open(target, {files, wait})`, async `keys(id, chord)`
+  - `list() running(id?) front() prev() self() find(name|id)`, async `open(target, {files, wait})`, async `keys(id, chord, opts?)`. Set `restore = false` to leave the target in front.
   - An app has `:quit({wait, force}) :restart :hide :show :focus :reveal :menu :click(path) :windows`.
 - **zwei.win**:
   - `list({pid, layout}?) front()`. List rows include `onscreen`. Use `layout = true` to read `fullscreen` when available.
@@ -141,19 +142,19 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 - **zwei.mouse**: `pos move click scroll`
 - **zwei.auto** (async): `osa(script, {lang, args, fill, timeout, check})` (`fill` passes `{placeholder}` values as script arguments), `jxa(script, opts)`, `tell(app|bundle_id, body, opts)`, `shortcut(name, input)`. They return `nil, err` with a readable message (Automation denials say how to allow them); `check = true` raises. `shortcuts()` and `rows(out, keys)` are not async.
 - **zwei.sys**:
-  - `dark(on?) battery lid idle thermal wifi(on?) bluetooth(on?) info perm(name)`
+  - `dark(on?) battery lid idle thermal wifi(on?) bluetooth(on?) info perm(name)`. State changes return the observed value or `nil, err`.
   - `lock sleep displaysleep screensaver logout restart shutdown emptytrash`
   - async `admin(cmd)`, `cli() → path?` of the zwei command
 - **zwei.audio**: `volume(v?) mute(on?) devices(kind) output(dev) input(dev) play(name) sounds() say(text)`
-- **zwei.media**: `now toggle play pause next prev`
+- **zwei.media** offers `player(app?) now(app?) toggle(app?) play(app?) pause(app?) next(app?) prev(app?) skip(seconds, app?)`. Pass `"Music"` or `"Spotify"` to control a specific player. Explicit play and pause require a running player.
 - **zwei.power**: `hold("display"|"system"|"ac"|"disk", reason) → {release}`, `poke holds source`, async `nosleep(on)`
-- **zwei.menu**: `add(spec) → {set, redraw, open, remove}`; `zwei.bar.update(id)` redraws a bar item
+- **zwei.menu**: `add(spec) → {set, redraw, open, remove}`. `zwei.bar.update(id)` redraws a bar item. `zwei.bar.focus()` returns `{on, mode?, name?, symbol?}` or `{error}` if the status is unavailable.
 - **zwei.pkg**: `list get open run install remove enable disable`; **zwei.flow**: `list() run(path, input?)`
-- **zwei.anim**: `tween(obj, to, secs, ease) → {stop, done}`, `spring(obj, to, opts)`, `ease(name, t)`, `busy()`
-- **zwei.preview**: `register{ext, kind, run=fn(path) → text|{text, lang, image, file, mono}}`, `file(path)`
+- **zwei.anim**: `tween(obj, to, secs, ease) → {stop, done}`, `spring(obj, to, {stiffness=, damping=})`, `stop(obj)`, `after(secs, fn)`, `ease(name, t)`, `busy()`. Call `stop(obj)` on close to release animations without running their callbacks.
+- **zwei.preview**: `register{ext, kind, run=fn(path) → text|{text, lang, image, file, mono}}`, `file(path)`, `dictionary(word, header?)`
 - **zwei.drag**: `actions(payload)`, `open(payload)`. Set an item's `drag` payload to drag it out of the launcher.
 - **zwei.dev**: `test(name, fn)` logs `pass` or `FAIL` with a traceback. Also `problems()`, `profile(fn, n, ...) → secs, label`, `watch(on)` (reload on save).
-- **zwei.game**: `new(spec)`, `board(spec)`, `play(g)`, async `search(opts)`. These are for board games; see `zwei.Game` in `gfx.lua`.
+- **zwei.game**: `new(spec)`, `board(spec)`, `play(g, {opponent="friend"})` (omit options for the default opponent), async `search(opts)`. Set `resume=true` to keep unfinished boards in the session and provide `actions(state, moves)` for extra menu items. See `zwei.Game` in `gfx.lua`.
 
 ## Mini-apps
 
@@ -171,28 +172,29 @@ You can also give a list view `query = fn(text, ctx)`.
 View fields:
 
 - `title icon placeholder`, and `size = { w, h }` (or a function).
-- `search = true` keeps the search field, and it calls `self:query(text)`.
+- `search = true` keeps the search field, and calls `self:query(text)`. A newer query cancels the previous one. Closing cancels a pending load or query.
 - `live = true` redraws every frame.
 - `escape = true` means you handle Escape yourself.
 - Callbacks: `load(self, args)`, `close(self)`, `menu(self) → actions` (right-click), `keypressed(self, chord, e) → handled`, `mousepressed/mousereleased/mousemoved(self, x, y, button, e)`, `wheelmoved(self, dx, dy, e)`, `drop(self, payload, x, y)`.
+- Set `shortcuts = { "cmd+enter", "shift+cmd+enter" }` to receive listed Command, Option or Control shortcuts while editing a field. Return `false` before waiting to let the control handle the key. Text composition takes priority.
 - `self:redraw()` requests a render after state changes outside a callback, for example from a timer or task. A UI event already re-renders.
 
-**Component tree (`ui(self)`)**: return a tree built from `zwei.ui`. Children are positional, and a string child becomes `text`. Every component also takes `w h grow hidden tip opacity`.
+**Component tree (`ui(self)`)**: return a tree built from `zwei.ui`. Children are positional, and a string child becomes `text`. Components accept `w h grow hidden tip opacity enabled`. Give siblings a stable string `key` if their order can change. Bound controls infer it. Use `label` to name controls for VoiceOver and `disabled = "reason"` to explain a disabled action.
 
 - Layout:
   - `col{gap, pad, align, equal, ...}` and `row{...}` (use `wrap = true` to continue onto another line as space runs out)
   - `card{style, radius, gap, pad, color, axis, align, ...}` and `glass{...}`
   - `scroll{gap, pad, ...}`, `section{title=, ...}`, `spacer{grow=true}`, `divider()`
-- `text{"s", style="title|headline|body|caption|label|mono|digits", size, weight, color, lines, align, selectable}`, `icon{"symbol:x", size, color}`
+- `text{"s", style="title|headline|body|caption|label|mono|digits", size, weight, design, color, lines, align, selectable}`, `icon{"symbol:x", size, color}`
 - `button{"Label", icon, style="push|glass|primary|plain", on=fn(self), menu=actions}`
-- Controls take `{ "Label"?, value=, bind=, on=fn(v) }`. `bind` is an option key, or `{ tbl, "field" }` for two-way binding. The controls are `toggle`, `slider{min, max, step}`, `stepper{min, max, step, unit}`, `picker{choices}`, `segmented{choices}`, `duration`, `hotkey` and `color`.
-- `field{placeholder, value, bind, change=fn(v), on=fn(submitted)}`, `editor{value, editable, bind, on}`, `progress{frac, ring=bool}`, `ring{frac, size, label, color}`
+- Controls take `{ "Label"?, value=, bind=, on=fn(v) }`. `bind` is an option key, or `{ tbl, "field" }` for two-way binding. The controls are `toggle`, `slider{min, max, step}`, `stepper{min, max, step, integer, unit}`, `picker{choices}`, `segmented{choices}`, `duration{min, max, step}`, `hotkey` and `color`.
+- `field{placeholder, value, bind, focus=true, change=fn(v), on=fn(submitted), submit_on_return=true}`, `editor{value, editable, bind, focus, on}`, `progress{frac, ring=bool}`, `ring{frac, size, label, color}`
 - `option("pkg.key")` renders the same native control as Settings.
-- `canvas{draw=fn(w, h), w, h, animate, mousepressed, ...}` embeds a gfx canvas in the tree.
+- `canvas{draw=fn(w, h), w, h, animate, mousepressed, menu, ...}` embeds a gfx canvas. Handle `dropped(payload, x, y)` to accept drops. Return false from `dragmoved(x, y)` or `dropped` to reject a drop.
 
 **Immediate-mode drawing (`draw(self, w, h)`)** works like LÖVE: `update(self, dt)` then `draw`. Use `zwei.gfx`:
 
-- Style: `color(c, a?)`, `alpha`, `width`, `dash`, `cap`, `join`, `font(size|"title"|"headline"|"caption"|"mono", weight?, design?)`, `shadow(blur, dx, dy, color)`, `palette{}`
+- Style: `color(c, a?)`, `alpha`, `width`, `dash`, `cap`, `join`, `font(size|"title"|"headline"|"caption"|"mono"|"digits"|"label", weight?, design?)`, `shadow(blur, dx, dy, color)`, `palette{}`
 - Transforms: `push pop with(fn) move rotate scale clip(x, y, w, h, r)`
 - Shapes: `rect(mode, x, y, w, h, r)`, `circle(mode, x, y, r)`, `ellipse`, `arc`, `poly(mode, ...)`, `line(...)`, `curve`, `path():move():line():curve():close()` with `draw(mode, path, x, y, s)`
 - `text(s, x, y, {w, align, valign, lines})`, `measure(s, w, font) → w, h`, `symbol(name, x, y, size)`, `image(src, x, y, w, h)`, `glass(x, y, w, h, r, {style, tint})`, `ring(x, y, r, frac, {width, color, track})`
@@ -222,7 +224,7 @@ return f
 
 ### Designed forms
 
-Start from **Collect Project Brief** in the workflow template gallery. Its `designer_form` block opens an interactive panel. Submit and Continue pass a table of bound values to `out`. Cancel and Back pass the incoming value to `no`. In the next block, use a value such as `{input.project}`.
+Start from **Collect Project Brief** in the workflow template gallery. Each workflow supports one `designer_form` block with a literal `design` table. Open Design to initialize an empty block. Forms allow up to 256 components and 24 levels, with a 16,384-byte UTF-8 limit on text fields. Submit and Continue pass a table of bound values to `out`. Cancel and Back pass the incoming value to `no`. In the next block, use a value such as `{input.project}`.
 
 Each component is `{ id, kind, props, children }`. Set `props.bind` on a control to share its state with compatible controls and include the value in the result. An input supplies the initial value for its displays. Inputs sharing a key use matching defaults and value limits. A button's `on_click` and a text field's `on_submit` take `none`, `continue`, `submit` or `cancel`. Text fields submit on Return when configured.
 
@@ -231,16 +233,16 @@ The tree is stored as Lua in the block's `design` argument (older files keep a `
 Node kinds and their positional field `[1]` (named fields use `key =`):
 
 - **Triggers**:
-  - `start`, `hotkey{chord}`, `command{title, icon=}`, `schedule{every="1h"}`, `event{name}`
+  - `start`, `hotkey{chord, app=, except=false, input="none"|"app name"|"bundle id"}`, `command{title, icon=, alias=, id=}`, `schedule{every="1h"}`, `event{name}`
   - `copied`, `watch{path}`, `link{route}` for `zwei://route`
-- **Inputs**: `selection`, `clipboard`, `ask{prompt}`, `pick{title}`, `confirm{text}` (ports `out`, `no`), `text{"{input}"}`
+- **Inputs** include `selection` (wire `.no` for an empty selection), `clipboard`, `ask{prompt}`, `pick{title}`, `confirm{text}` (ports `out`, `no`), `text{"{input}"}`
 - **Logic**:
   - `when{test}` and `filter{test}` (ports `out`, `no`; `test` is a Lua expression or `fn(input)`), `map{with}`
   - `replace{find=, with=, plain=}`, `split{sep}`, `join{sep}`, `tablekeys` (sorted field names), `json{mode="decode"|"encode"}`, `delay{secs}`, `set{name, value=}`
   - `lua{fn(input, ctx)}`
 - **Actions**:
   - `shell{cmd, each=}`, `open{target}`, `reveal`, `launch{app}`, `quit{app}`, `applescript{script}`, `shortcut{name}`
-  - `keys{chord}`, `type{text}`, `paste{text}`, `http{url, method=}`, `window{position}`, `run{command}`, `write{path, append=}`
+  - `keys{chord}`, `type{text}`, `paste{text}`, `http{url, method=}`, `window{position}`, `dnd{on, shortcut=, managed=}`, `run{command}`, `write{path, append=}`
 - **Outputs**: `notify{text, title=}`, `toast`, `largetype`, `copy`, `show{title}`, `say`, `sound{name}`, `emit{event}`
 
 How data moves:
@@ -267,7 +269,7 @@ Round-trip rules:
 - `kit.list()`, `kit.meta(name)` (actions with params and returns), `kit.available(name?)`
 - `kit.get(name).<action>(params)` and `kit.run(name, action, params)`
 - `kit.source(name, src, {prefix, query="param", params, ttl})` returns a `zwei.Source` spec
-- `kit.define{ name, app="bundle.id"|{…}, cli=, title, summary, needs, actions = { {"name", "Title", params = { {"p", "string|number|bool|enum|file|url|date|duration", "Title", default=, choices=, opt=} }, returns="…", run=fn(p)} }, sources = { {…, run=fn(p) → rows, item=fn(row) → item, ttl} } }`
+- `kit.define{ name, app="bundle.id"|{…}, cli=, title, summary, needs, actions = { {"name", "Title", params = { {"p", "string|number|bool|enum|file|url|date|duration", "Title", default=, choices=, opt=} }, returns="…", run=fn(p)} }, sources = { {…, run=fn(p) → rows, item=fn(row) → item, row_type="table"|"string", ttl} } }`
 
 Gate on `needs = "kit:<name>"`. Kit calls yield inside a task.
 
@@ -277,9 +279,9 @@ Two builtin packages own coding-agent and editor support. Reuse them; don't re-i
 
 - `require("zwei.builtin.agents")` covers coding agents:
   - `targets() → {id, title, icon, ok, reason}[]` lists the harnesses: claude, codex, pi, omp, hermes, opencode, cursor-agent and gemini.
-  - `launch(id, dir, prompt?)` starts one in the user's terminal. It writes AGENTS.md and CLAUDE.md into `dir` first.
+  - `launch(id, dir, prompt?)` starts one in the user's terminal. It uses existing project instructions. Only call `prepare(dir)` to add missing Zwei guides when requested.
   - `menu(dir) → actions` gives the harness entries for an "Open in" menu.
-  - `prepare(dir)`, `install(id)` (installs the skill and MCP), `today()` and `registered(id)`.
+  - `install(id)` installs supported integrations. `registered(id)` checks setup and returns a boolean, or nil on failure or unsupported harnesses. `today()` returns available usage.
   - `ax(args)` runs async and returns agent tricks' JSON.
 - `require("zwei.builtin.develop")` covers editors:
   - `menu(dir, prep?) → actions` is the full "Open in ▸" list: Finder, editors, then the agent harnesses.
@@ -291,8 +293,8 @@ Two builtin packages own coding-agent and editor support. Reuse them; don't re-i
 - `async` functions must run inside a task. Actions, package `setup`, event handlers, timers, hotkeys, menu clicks, mini-app `load` and control events, and a source's `items` and `query` already run in one. Keep predicates, menu builders, drawing, key handlers and mini-app `close` synchronous. In other callbacks, start a task with `zwei.go(function() ... end)` or use the operation's callback form.
 - Yielding outside a task raises `can't wait here: wrap the call in zwei.go(function() ... end)`.
 - Use `zwei.all`, `zwei.race` and `zwei.timeout` for parallel and bounded work. Cancel stale work with `task:cancel()`. A source's `query` cancels its previous run on each keystroke.
-- Move CPU-heavy pure Lua to `zwei.worker("mod", args)`, which runs a separate Lua state. The module returns `function(args) … end`.
-- Use `zwei.store.cache(key, ttl, fn)` for slow lookups, and `ttl` on sources so `items` aren't recomputed per keystroke.
+- Move CPU-heavy pure Lua to `zwei.worker("mod", args)`, which runs a separate Lua state. The module returns `function(args) … end`. Pass JSON-compatible values, with `zwei.json.null` for gaps in arrays.
+- Use `zwei.store.cache(key, ttl, fn)` for slow lookups. Pass `{stale=true, on_refresh=updated}` as the fourth argument to receive `updated(value, err)` after a background refresh. Use `ttl` on sources to reuse `items` across keystrokes.
 - After background work, call `self:redraw()` or `zwei.refresh(source)`.
 
 ## Testing
@@ -305,7 +307,7 @@ Two builtin packages own coding-agent and editor support. Reuse them; don't re-i
 | `zwei query <text>` | `query`, `commands` | See what the launcher shows. |
 | `zwei run <title or id>` | `run` | Run a command (needs the app). |
 | `zwei config list/get/set/schema` | `config_*` | Work with options. |
-| `zwei pkg new/add/rm/enable/disable` | `pkg_*` | Manage packages. |
+| `zwei pkg new/add/rm/enable/disable` | `pkg_*` | Manage packages. Removal unlinks local sources or returns a recovery path. |
 | `zwei flow fmt/check/run <file>` | `flow_*` | Workflows. `flow_trace` shows block inputs and outputs until a private prompt or secret block runs. |
 | `zwei doctor` | `doctor`, `status` | Check installation, permissions and errors. |
 | none | `help_search`, `guide` | Search the bundled docs, or read this guide. |

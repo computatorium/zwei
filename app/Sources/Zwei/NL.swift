@@ -21,8 +21,9 @@ extension Host {
         on("nl.similar") { a in
             let text = a.str("text"), name = a["name"] as? String, cands = a["candidates"] as? [[String: Any]]
             let k = min(1000, max(0, a.int("k", 8)))
+            let request = a.bool("interactive") ? NLKit.request() : nil
             NLKit.queue.async {
-                let r = NLKit.similar(text, name: name, candidates: cands, k: k)
+                let r = NLKit.similar(text, name: name, candidates: cands, k: k, request: request)
                 DispatchQueue.main.async { reply(a, r) }
             }
             return nil

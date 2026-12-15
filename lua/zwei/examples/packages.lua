@@ -23,20 +23,13 @@ local function list()
   return out
 end
 
-local function create(name, dir, src)
-  for _, entry in ipairs(zwei.fs.list(zwei.paths.plugins, { hidden = true })) do
-    if entry.name == name then
-      zwei.toast("Package folder already exists", { kind = "warn" })
-      return false
-    end
-  end
-  local ok, err = zwei.fs.write(dir .. "/init.lua", src)
-  if not ok then
+local function create(name, src)
+  local result, err = N.pkg_new(name, src)
+  if not result then
     zwei.toast("Could not create package: " .. err, { kind = "error" })
     return false
   end
-  local rc = zwei.paths.config .. "/.luarc.json"
-  if zwei.fs.exists(rc) then zwei.fs.copy(rc, dir .. "/.luarc.json") end
+  local dir = result.path
   zwei.toast("Created " .. zwei.path.short(dir))
   open_source(dir)
   zwei.reload()
@@ -50,16 +43,17 @@ local function items()
       local name = "example_" .. e.id
       local dir = zwei.path.join(zwei.paths.plugins, name)
       local function copy() zwei.clip.set(src) end
-      local actions = {
-        { "Create Local Package", key = "cmd+enter", icon = "symbol:plus.square.dashed",
-          run = function() return create(name, dir, src) end },
-      }
-      if zwei.fs.exists(dir .. "/init.lua") then
-        actions[#actions + 1] = { "Open Local Source", icon = "symbol:doc.text", run = function() open_source(dir) end }
-        actions[#actions + 1] = { "Open Local Package Folder", icon = "symbol:folder", run = function() zwei.open(dir) end }
+      local actions = {}
+      local existing = zwei.fs.exists(dir .. "/init.lua")
+      if existing then
+        actions[1] = { "Open Local Source", key = "cmd+enter", icon = "symbol:doc.text", run = function() open_source(dir) end }
+        actions[2] = { "Open Local Package Folder", icon = "symbol:folder", run = function() zwei.open(dir) end }
+      else
+        actions[1] = { "Create Local Package", key = "cmd+enter", icon = "symbol:plus.square.dashed",
+                        run = function() return create(name, src) end }
       end
       out[#out + 1] = { id = e.id, title = e.name, subtitle = e.summary, icon = e.icon, keywords = { e.keywords },
-                        preview = zwei.preview.text(src, "lua", { title = "init.lua" }),
+                        badge = existing and "Local copy" or nil, preview = zwei.preview.text(src, "lua", { title = "init.lua" }),
                         action = "Copy Lua Source", run = copy, actions = actions }
     end
   end

@@ -31,12 +31,14 @@ end
 function M.parse(s)
   local scheme, rest = s:match("^([%a][%w+.-]*):/?/?(.*)$")
   if not scheme then return nil end
-  local body, q = rest:match("^([^?]*)%??(.*)$")
+  local main, fragment = rest:match("^([^#]*)(.*)$")
+  local body, q = main:match("^([^?]*)%??(.*)$")
   local host, path = body:match("^([^/]*)(.*)$")
   host, path = pct(host), pct(path)
   local query = {}
   for k, v in q:gmatch("([^&=]+)=?([^&]*)") do query[M.decode(k)] = M.decode(v) end
-  return { scheme = scheme, host = host, path = path, query = query }
+  return { scheme = scheme, host = host, path = path, query = query,
+           fragment = fragment ~= "" and pct(fragment:sub(2)) or nil }
 end
 
 local FILES <const> = {}
@@ -68,12 +70,18 @@ function M.full(s, loose)
 end
 
 local reserved <const> = { run = true, help = true }
+
+function M._verification(text)
+  local i = type(text) == "string" and text:find("%S")
+  if i and text:sub(i, i + 9):lower() == "otpauth://" then return zwei.str.trim(text) end
+end
+
 local function key(route) return (route:gsub("^[^/]*", string.lower)) end
 
 function M.handle(route, fn)
   local k <const> = key(route)
   assert(not reserved[k:match("^[^/]*")], "zwei://" .. route .. " is reserved")
-  local entry <const> = { fn = fn, key = k, owner = _zwei_native.owner() }
+  local entry <const> = { fn = zwei._task.bind(fn), key = k, owner = _zwei_native.owner() }
   routes[k] = entry
   return function()
     if routes[k] == entry then routes[k] = nil end
@@ -154,7 +162,7 @@ zwei._rpc.url = function(a)
     local help = require "zwei.help"
     local page, anchor = u.path:match("^/([%w-]+)#([%w-]+)$")
     page = page or u.path:match("^/([%w-]+)/?$") or u.query.page
-    anchor = anchor or u.query.anchor
+    anchor = anchor or u.fragment or u.query.anchor
     if page and anchor then help.open(page, anchor) else help.open(page or u.query.topic or "") end
     return true
   end
@@ -169,10 +177,10 @@ zwei._rpc.url = function(a)
   end
   local e = routes[host .. u.path] or routes[host]
   if not e then return false end
-  local extra <const> = u.path:sub(#e.key - #host + 1)
+  local extra <const> = u.path:sub(#e.key - #host + 1) .. (u.fragment and "#" .. u.fragment or "")
   zwei.go(function()
     local what = ("open zwei://%s%s"):format(clean(e.key, 80), e.owner and (" in " .. clean(e.owner, 60)) or "")
-    if allowed(from, what, "Open", payload(extra, u.query)) then e.fn(u.query, u) end
+    if allowed(from, what, "Open", payload(extra, u.query)) and routes[e.key] == e then e.fn(u.query, u) end
   end)
   return true
 end

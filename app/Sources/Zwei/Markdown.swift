@@ -1,20 +1,7 @@
 import AppKit
+import ImageIO
 
-enum Markdown {
-    static func frontMatter(_ t: String) -> ([(String, String)], String) {
-        guard t.hasPrefix("---\n"), let r = t.range(of: "\n---", range: t.index(t.startIndex, offsetBy: 4)..<t.endIndex) else { return ([], t) }
-        let head = t[t.index(t.startIndex, offsetBy: 4)..<r.lowerBound]
-        var out: [(String, String)] = []
-        for l in head.split(separator: "\n") {
-            guard let c = l.firstIndex(of: ":"), !l.hasPrefix(" "), !l.hasPrefix("-") else { continue }
-            let v = l[l.index(after: c)...].trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-            if !v.isEmpty { out.append((String(l[..<c]), v)) }
-        }
-        var rest = t[r.upperBound...]
-        if let nl = rest.firstIndex(of: "\n") { rest = rest[rest.index(after: nl)...] } else { rest = "" }
-        return (out, String(rest))
-    }
-
+extension Markdown {
     static func round(_ img: NSImage, _ size: CGFloat) -> NSImage {
         NSImage(size: NSSize(width: size, height: size), flipped: false) { r in
             NSBezierPath(ovalIn: r).addClip()
@@ -93,18 +80,34 @@ enum Markdown {
             para = []
         }
 
+        var images: [URL: NSImage] = [:], pixels = 0
+        func thumbnail(_ url: URL) -> NSImage? {
+            if let image = images[url] { return image }
+            guard images.count < 64, pixels < 8_000_000, !Preview.cancelled,
+                  let attrs = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  attrs.isRegularFile == true, let length = attrs.fileSize, length < 32 << 20,
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                            kCGImageSourceCreateThumbnailWithTransform: true,
+                                            kCGImageSourceThumbnailMaxPixelSize: 960]
+            guard let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            pixels += bitmap.width * bitmap.height
+            let image = NSImage(cgImage: bitmap, size: .zero)
+            images[url] = image
+            return image
+        }
+
         func image(_ line: String) -> NSAttributedString? {
             guard line.hasPrefix("!["), let a = line.range(of: "]("), line.hasSuffix(")") else { return nil }
             let src = String(line[a.upperBound..<line.index(before: line.endIndex)]).split(separator: " ").first.map(String.init) ?? ""
-            guard !src.isEmpty, !src.hasPrefix("http"), let base else { return nil }
+            guard !src.isEmpty, !src.hasPrefix("http"), let base, base.isFileURL else { return nil }
             // Only regular files beside the document, so a preview can't be pointed at devices or far-off paths.
             let dir = base.standardizedFileURL.resolvingSymlinksInPath()
             let url = dir.appendingPathComponent(src).standardizedFileURL.resolvingSymlinksInPath()
             let prefix = dir.path.hasSuffix("/") ? dir.path : dir.path + "/"
-            guard url.path.hasPrefix(prefix) else { return nil }
-            let size = (try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])).flatMap { $0.isRegularFile == true ? $0.fileSize : nil }
-            guard let size, size < 32 << 20, let img = NSImage(contentsOf: url) else { return nil }
-            let w = min(img.size.width, 320), h = img.size.height * w / max(img.size.width, 1)
+            guard url.path.hasPrefix(prefix), let img = thumbnail(url) else { return nil }
+            let scale = min(1, 320 / max(img.size.width, 1), 480 / max(img.size.height, 1))
+            let w = img.size.width * scale, h = img.size.height * scale
             let att = NSTextAttachment()
             att.image = img
             att.bounds = NSRect(x: 0, y: 0, width: w, height: h)
@@ -114,13 +117,14 @@ enum Markdown {
         }
 
         while i < lines.count {
+            if Preview.cancelled { return out }
             let line = lines[i]
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.isEmpty { flush(); i += 1; continue }
             if t.hasPrefix("```") || t.hasPrefix("~~~") {
                 flush()
-                let fence = String(t.prefix(3))
-                let lang = String(t.dropFirst(3)).trimmingCharacters(in: CharacterSet(charactersIn: " {}.")).split(separator: " ").first.map(String.init) ?? ""
+                let fence = String(t.prefix { $0 == t.first })
+                let lang = String(t.dropFirst(fence.count)).trimmingCharacters(in: CharacterSet(charactersIn: " {}.")).split(separator: " ").first.map(String.init) ?? ""
                 var code: [String] = []
                 i += 1
                 while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(fence) { code.append(lines[i]); i += 1 }
@@ -173,17 +177,18 @@ enum Markdown {
             }
             if t.hasPrefix("|"), i + 1 < lines.count, lines[i + 1].contains("-"), lines[i + 1].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
                 flush()
-                var rows: [[String]] = []
-                while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
-                    let cells = lines[i].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "|")).components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-                    if !cells.allSatisfy({ Set($0).isSubset(of: Set("-: ")) }) { rows.append(cells) }
-                    i += 1
+                let start = i
+                guard let rows = table(lines, from: &i), !rows.isEmpty else {
+                    let source = lines[start..<i].joined(separator: "\n") + "\n"
+                    out.append(NSAttributedString(string: source, attributes: [.font: Syntax.font(size - 1), .foregroundColor: th.text]))
+                    continue
                 }
                 let cols = rows.map(\.count).max() ?? 1
                 let table = NSTextTable()
                 table.numberOfColumns = cols
                 table.collapsesBorders = true
                 for (r, row) in rows.enumerated() {
+                    if Preview.cancelled { return out }
                     for c in 0..<cols {
                         let block = NSTextTableBlock(table: table, startingRow: r, rowSpan: 1, startingColumn: c, columnSpan: 1)
                         block.setWidth(5, type: .absoluteValueType, for: .padding)
@@ -230,7 +235,9 @@ enum Markdown {
             i += 1
         }
         flush()
-        while out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+        var end = out.length
+        while end > 0, out.mutableString.character(at: end - 1) == 10 { end -= 1 }
+        if end < out.length { out.deleteCharacters(in: NSRange(location: end, length: out.length - end)) }
         return out
     }
 }

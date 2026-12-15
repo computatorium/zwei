@@ -37,8 +37,9 @@ zwei._task = task
 
 function zwei.worker(module, args, cb)
   if type(args) == "function" then cb, args = args, nil end
+  if args == nil then args = {} end
   return task.call(function(done)
-    local id = N.worker(module, args or {}, function(r)
+    local id = N.worker(module, args, function(r)
       if r.ok then done(r.value) else done(nil, r.error) end
     end)
     return function() N.worker_cancel(id) end
@@ -152,6 +153,11 @@ zwei.option = setmetatable({
     N.opt_set(key, value, not o or o.save ~= false)
     changed(key)
   end,
+  _set_many = function(values)
+    if not next(values) then return end
+    N.opt_set_many(values)
+    for _, key in ipairs(zwei.tbl.keys(values)) do changed(key) end
+  end,
   reset = function(key)
     N.opt_unset(key)
     changed(key)
@@ -193,7 +199,7 @@ zwei.option = setmetatable({
 
 local managed_settings
 zwei.settings = setmetatable({
-  open = function(page) N.host("settings.open", { page = page }) end,
+  open = function(page, focus) N.host("settings.open", { page = page, focus = focus }) end,
 }, { __call = function(_, tree)
   if managed_settings then
     assert(type(tree) == "table", "zwei.settings expects a table")
@@ -220,7 +226,7 @@ zwei.has = require "zwei.has"
 require "zwei.launcher"
 
 local function guarded(origin, fn, ...)
-  local ok, err = xpcall(fn, debug.traceback, ...)
+  local ok, err = xpcall(fn, task.traceback, ...)
   if not ok then N.report(origin, err) end
   return ok, err
 end

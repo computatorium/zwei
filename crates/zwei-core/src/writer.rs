@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 type Job = Box<dyn FnOnce() + Send>;
 
-static TX: OnceLock<Sender<Job>> = OnceLock::new();
+static TX: OnceLock<Option<Sender<Job>>> = OnceLock::new();
 static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
 
 pub fn submit(job: Job) {
@@ -22,15 +22,22 @@ pub fn submit(job: Job) {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                 }
             })
-            .expect("writer thread");
-        tx
+            .ok()
+            .map(|_| tx)
     });
-    let _ = tx.send(job);
+    // Keep saves working under thread pressure.
+    if let Some(tx) = tx {
+        if let Err(e) = tx.send(job) {
+            e.0();
+        }
+    } else {
+        job();
+    }
 }
 
 /// Wait until everything submitted so far has been written.
 pub fn sync() {
-    if TX.get().is_none() {
+    if !matches!(TX.get(), Some(Some(_))) {
         return;
     }
     let (tx, rx) = channel();
@@ -78,17 +85,48 @@ pub fn atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 
 /// `atomic`, creating a missing file with `mode` (less the umask).
 pub fn atomic_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
-    let real = fs::canonicalize(path).ok().filter(|_| path.is_symlink());
+    atomic_with(path, mode, |file| file.write_all(data))
+}
+
+pub fn json(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
+    atomic_with(path, 0o600, |file| {
+        let mut out = io::BufWriter::new(file);
+        serde_json::to_writer(&mut out, value)?;
+        out.flush()
+    })
+}
+
+fn atomic_with(
+    path: &Path,
+    mode: u32,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let real = path
+        .is_symlink()
+        .then(|| fs::canonicalize(path).ok())
+        .flatten();
     let path = real.as_deref().unwrap_or(path);
+    replace(path, mode, |file| {
+        if let Ok(m) = fs::metadata(path) {
+            file.set_permissions(m.permissions())?;
+        }
+        write(file)
+    })
+}
+
+/// Replace the directory entry itself, leaving linked files alone.
+pub fn replace(
+    path: &Path,
+    mode: u32,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     let (tmp, mut file) = temp(dir, mode)?;
-    let result = fs::metadata(path)
-        .map_or(Ok(()), |m| file.set_permissions(m.permissions()))
-        .and_then(|_| file.write_all(data))
+    let result = write(&mut file)
         .and_then(|_| file.sync_all())
         .and_then(|_| fs::rename(&tmp, path));
     if result.is_err() {

@@ -40,7 +40,9 @@ final class Backdrop: NSView {
     let content = NSView()
     var onDrop: ((NSDraggingInfo) -> Bool)?
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { onDrop == nil ? [] : .copy }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        onDrop == nil || sender.draggingSource is Drag.Source ? [] : .copy
+    }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { onDrop?(sender) ?? false }
     private var surface: NSView?
     private var material = ""
@@ -83,6 +85,11 @@ final class Backdrop: NSView {
         applyCorner()
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if let theme { apply(theme) }
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         applyCorner()
@@ -93,27 +100,33 @@ final class Backdrop: NSView {
         applyCorner()
     }
 
-    /// Liquid Glass tints by size: short views come out denser and greyer. The glass keeps at least this
-    /// height, reaching above the clipped bounds, so a one-line surface tints as a full one does.
+    /// Keep the glass anchored to the search field as results grow down. Its rim stays outside
+    /// the clip on all four sides so expanding the list never exposes a second edge.
     var glassFloor: CGFloat = 80 { didSet { if glassFloor != oldValue { applyCorner() } } }
 
     private func applyCorner() {
+        let inset = UI.Space.s
         if let g = surface as? NSGlassEffectView {
-            let f = NSRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height, glassFloor))
+            let cap = window?.screen?.frame.height ?? NSScreen.main?.frame.height ?? 1080
+            let h = max(bounds.height, min(glassFloor, cap))
+            let f = NSRect(x: 0, y: bounds.height - h, width: bounds.width, height: h).insetBy(dx: -inset, dy: -inset)
             if g.frame != f { g.frame = f }
+            let visible = bounds.offsetBy(dx: -f.minX, dy: -f.minY)
+            if content.frame != visible { content.frame = visible }
         }
         let r = shape == nil ? Theme.clampedRadius(requestedRadius, for: bounds.size) : 0
         let glass = surface as? NSGlassEffectView
         let surfaceRadius = glass?.cornerRadius ?? surface?.layer?.cornerRadius
+        let inner = glass == nil ? r : requestedRadius
         let changesLayer = layer.map { $0.cornerRadius != r } ?? false
-        let changesSurface = surfaceRadius.map { $0 != r } ?? false
+        let changesSurface = surfaceRadius.map { $0 != inner } ?? false
         guard changesLayer || changesSurface else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         if changesLayer { layer?.cornerRadius = r }
         if changesSurface {
-            if let glass { glass.cornerRadius = r }
+            if let glass { glass.cornerRadius = inner }
             else { surface?.layer?.cornerRadius = r }
         }
     }
@@ -153,11 +166,18 @@ final class Backdrop: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let bg = t.background ?? .windowBackgroundColor
             let overlay = Self.overlay(t)
-            content.layer?.backgroundColor = overlay?.cgColor
+            let glass = surface as? NSGlassEffectView
+            content.layer?.backgroundColor = glass == nil ? overlay?.cgColor : nil
+            layer?.borderWidth = 0
             let ink = material == "solid" ? nil : overlay.flatMap(Theme.glassContentAppearance(over:))
             if content.appearance != ink { content.appearance = ink }
-            if let g = surface as? NSGlassEffectView {
+            if let g = glass {
                 g.tintColor = t.tint
+                g.contentView?.layer?.backgroundColor = overlay?.cgColor
+                if shape == nil && (!t.shadow || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast) {
+                    layer?.borderColor = t.line.cgColor
+                    layer?.borderWidth = px
+                }
             } else if let v = surface as? NSVisualEffectView {
                 v.material = effectiveAppearance.isDark ? .hudWindow : .popover
             } else if let s = surface {
@@ -221,6 +241,7 @@ final class Backdrop: NSView {
 
     private func make(_ t: Theme) -> NSView {
         content.frame = bounds
+        content.autoresizingMask = [.width, .height]
         switch t.material {
         case "blur":
             let v = NSVisualEffectView()
@@ -237,7 +258,11 @@ final class Backdrop: NSView {
         default:
             let g = NSGlassEffectView()
             g.style = t.material == "clear" ? .clear : .regular
-            g.contentView = content
+            let host = NSView(frame: bounds)
+            host.wantsLayer = true
+            content.autoresizingMask = []
+            host.addSubview(content)
+            g.contentView = host
             return g
         }
     }

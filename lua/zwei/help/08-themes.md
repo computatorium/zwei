@@ -8,7 +8,11 @@ The launcher uses Liquid Glass by default. A theme changes its material and colo
 
 ## Choose a theme
 
-Run **Themes** in the launcher and press Return on one. The launcher stays open, so you can try several in a row. Or choose a theme in Settings › Appearance › Theme, or in Terminal:
+Run **Themes** and move with ↑ and ↓ or type part of a name. The launcher previews the highlighted theme with your existing overrides. Return saves it. Escape restores the previous look.
+
+Use **Customize Launcher** to preview a layout, density, width, installed font, color or shortcut style. In a color picker, choose a swatch or type a hex value such as `#2969FF` or `#2969FF80`. Open Actions on a setting to reset it to its inherited value.
+
+You can also choose a theme in Settings › Appearance › Theme or from Terminal.
 
 ```sh
 zwei theme              # list themes, ● marks the current one
@@ -89,13 +93,17 @@ They sit above the menu bar and above menu bar managers such as Ice and Bartende
 In Settings › Appearance › **Results**:
 
 - `appearance.density`: `comfortable`, `compact` or `dense`. Each density has its own row height and icon size (`appearance.row_height.compact`, `appearance.icon_size.compact` and so on).
-- `appearance.icons`, `appearance.subtitles`, `appearance.badges` and `appearance.sections` show or hide those parts of each row.
+- `appearance.icons`, `appearance.subtitles`, `appearance.aliases`, `appearance.badges` and `appearance.shortcuts` control what each result shows. Hiding aliases or shortcuts keeps them available from the keyboard.
+- **File Breadcrumbs** (`appearance.file_breadcrumbs`) shows parent folders for matching names in `automatic` mode. Choose `always` for a path on every file row or `never` to turn it off. The rofi preset uses `always` and shows a shortcut footer below the list.
+- `appearance.shortcut_style` shows each shortcut as one keycap (`grouped`), separate keys (`individual`) or text (`plain`). Separate keys regroup when space is tight.
+- `appearance.row_separators` draws a line between results in each group. Choose `inset` to line it up with titles, `full` for the full row, or `none` to hide it.
+- `appearance.sections` groups results under headings. `appearance.section_icons` adds symbols to familiar groups like Favorites and Recent Searches.
 - `appearance.subtitle_position` places the subtitle alongside the title (`inline`) or on a second line (`stacked`). List rows grow to fit the text. Single-line bars stay inline.
 - `appearance.icon_style`: `plain` draws standalone symbols. Choose `tile` to add a tile to custom plugin and user command symbols.
 - `appearance.scrollbar`: `overlay`, `always` or `hidden`.
-- `appearance.footer` and `appearance.footer_hints` show the footer and its shortcut hints.
+- `appearance.footer` and `appearance.footer_hints` show the footer and its shortcut hints. Click an action in the footer or press its keys.
 - `appearance.result_count` displays the total number of matches when the footer has room. Notices and problems take priority.
-- The preview pane: `launcher.preview`, `appearance.preview_position` and `appearance.preview_width`.
+- `launcher.preview` sets when previews appear. Use ⇧⌘I (`keys.preview`) to toggle the pane. Set its side and size with `appearance.preview_position` and `appearance.preview_width`.
 
 ## Text
 
@@ -108,7 +116,7 @@ Choose `bold`, `underline` or `color` for `appearance.match_style`. Color uses t
 In Settings › Appearance › **Motion**:
 
 - `appearance.motion` scales animation time, from 0 (no animation) to 2.
-- `appearance.motion_style`: `fluid`, `snappy` or `subtle`.
+- `appearance.motion_style` offers `fluid`, `snappy`, `subtle` or `fade`. **Fade Only** keeps opacity changes and turns off movement, as does the Mac’s Reduce Motion setting.
 - `appearance.animate_results` animates rows as results change.
 - `appearance.glide` slides the selection from row to row.
 

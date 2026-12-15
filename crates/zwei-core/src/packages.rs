@@ -1,9 +1,11 @@
 //! Installed packages: directories under `<data>/plugins`, each an `init.lua`
 //! that returns a package spec. Installed from git or linked from a folder.
-use crate::paths::Paths;
+use crate::paths::{move_exclusive, Paths};
 use serde_json::{json, Map, Value as JV};
 use std::fs::{self, File};
+use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirEntryExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -26,7 +28,20 @@ fn read_lock(p: &Paths) -> Result<Map<String, JV>, String> {
         Ok(JV::Object(m)) => Ok(m),
         _ => {
             let bad = path.with_extension("json.bad");
-            let _ = fs::copy(&path, &bad);
+            if let Err(e) = File::create_new(&bad).and_then(|mut f| f.write_all(&bytes)) {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    return Err(format!(
+                        "{} is damaged. Kept the existing {}. Fix the lock file and try again.",
+                        path.display(),
+                        bad.display()
+                    ));
+                }
+                return Err(format!(
+                    "{} is damaged. Could not save {}: {e}",
+                    path.display(),
+                    bad.display()
+                ));
+            }
             Err(format!(
                 "{} is damaged (copy saved as {}). Fix or delete it, then try again.",
                 path.display(),
@@ -272,8 +287,71 @@ pub fn is_installed(p: &Paths, name: &str) -> Result<bool, String> {
     Ok(fs::symlink_metadata(p.plugins.join(name)).is_ok())
 }
 
+// The lock keys use the directory entry's spelling even on case-insensitive volumes.
+fn installed_name(p: &Paths, name: &str) -> Result<String, String> {
+    valid(name)?;
+    let absent = || format!("`{name}` is not installed");
+    let meta = fs::symlink_metadata(p.plugins.join(name)).map_err(|_| absent())?;
+    let entries = fs::read_dir(&p.plugins).map_err(|e| e.to_string())?;
+    entries
+        .flatten()
+        .find(|entry| entry.ino() == meta.ino())
+        .and_then(|entry| entry.file_name().into_string().ok())
+        .ok_or_else(absent)
+}
+
 pub fn installed_alias<'a>(catalog: &'a JV, name: &str) -> Option<&'a str> {
     catalog.as_array()?.iter().find(|p| p["name"] == name)?["install_name"].as_str()
+}
+
+fn check_init(src: &[u8], name: &str) -> Result<(), String> {
+    if src.starts_with(b"\x1bLua") {
+        return Err(format!("{name}: use Lua source text"));
+    }
+    mlua::Lua::new()
+        .load(src)
+        .set_name(name)
+        .into_function()
+        .map(|_| ())
+        .map_err(|e| format!("Fix {name}: {e}"))
+}
+
+fn validate(dir: &Path) -> Result<(), String> {
+    let path = dir.join("init.lua");
+    if !path.is_file() {
+        return Err(format!("{} has no init.lua", dir.display()));
+    }
+    check_init(
+        &fs::read(&path).map_err(|e| e.to_string())?,
+        &path.to_string_lossy(),
+    )
+}
+
+fn clone_package(root: &Path, dest: &Path, url: &str) -> Result<String, String> {
+    let tmp = crate::writer::temp_dir(root).map_err(|e| e.to_string())?;
+    let result = (|| {
+        git(
+            None,
+            &[
+                "clone",
+                "--depth",
+                "1",
+                "--quiet",
+                "--",
+                url,
+                &tmp.to_string_lossy(),
+            ],
+        )
+        .map_err(|e| format!("git clone failed: {e}"))?;
+        validate(&tmp).map_err(|e| format!("{url}: {e}"))?;
+        let rev = git(Some(&tmp), &["rev-parse", "--short", "HEAD"])?;
+        move_exclusive(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        Ok(rev)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(tmp);
+    }
+    result
 }
 
 pub fn install(p: &Paths, source: &str) -> Result<JV, String> {
@@ -305,39 +383,14 @@ pub fn install(p: &Paths, source: &str) -> Result<JV, String> {
     }
     let mut entry = Map::new();
     if is_local {
-        if !abs.join("init.lua").is_file() {
-            return Err(format!("{} has no init.lua", abs.display()));
-        }
+        validate(&abs)?;
         std::os::unix::fs::symlink(&abs, &dest).map_err(|e| e.to_string())?;
         entry.insert("source".into(), json!(abs.to_string_lossy()));
     } else {
         let url = remote(source)?;
-        git(
-            None,
-            &[
-                "clone",
-                "--depth",
-                "1",
-                "--quiet",
-                "--",
-                &url,
-                &dest.to_string_lossy(),
-            ],
-        )
-        .map_err(|e| {
-            // A clone cut short leaves a partial folder that would block the retry.
-            let _ = fs::remove_dir_all(&dest);
-            format!("git clone failed: {e}")
-        })?;
-        if !dest.join("init.lua").is_file() {
-            discard(&dest, false)?;
-            return Err(format!("{url} has no init.lua at its root"));
-        }
+        let rev = clone_package(&p.plugins, &dest, &url)?;
         entry.insert("source".into(), json!(url));
-        entry.insert(
-            "rev".into(),
-            json!(git(Some(&dest), &["rev-parse", "--short", "HEAD"]).unwrap_or_default()),
-        );
+        entry.insert("rev".into(), json!(rev));
     }
     lock.insert(name.clone(), JV::Object(entry.clone()));
     if let Err(e) = write_lock(p, &lock) {
@@ -357,8 +410,9 @@ fn discard(path: &Path, linked: bool) -> Result<(), String> {
 }
 
 pub fn remove(p: &Paths, name: &str) -> Result<JV, String> {
-    valid(name)?;
     let _guard = lock_packages(p)?;
+    let installed = installed_name(p, name)?;
+    let name = installed.as_str();
     let dest = p.plugins.join(name);
     let meta = fs::symlink_metadata(&dest).map_err(|_| format!("`{name}` is not installed"))?;
     let linked = meta.file_type().is_symlink();
@@ -366,27 +420,58 @@ pub fn remove(p: &Paths, name: &str) -> Result<JV, String> {
         return Err(format!("`{name}` is not an installed package"));
     }
     let mut lock = read_lock(p)?;
-    if let Some(entry) = lock.remove(name) {
-        write_lock(p, &lock)?;
-        if let Err(e) = discard(&dest, linked) {
-            lock.insert(name.into(), entry);
-            write_lock(p, &lock)?;
-            return Err(e);
-        }
-    } else {
-        discard(&dest, linked)?;
+    if !linked && !lock.contains_key(name) && !dest.join("init.lua").is_file() {
+        return Err(format!(
+            "{} has no init.lua and isn't tracked",
+            dest.display()
+        ));
     }
-    Ok(json!({ "name": name }))
+    let recovery = if linked {
+        None
+    } else {
+        let dir = p.data.join("removed-packages");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Some(dir.join(format!("{name}-{}", time.as_nanos())))
+    };
+    let entry = lock.remove(name);
+    if entry.is_some() {
+        write_lock(p, &lock)?;
+    }
+    let result = match &recovery {
+        Some(path) => move_exclusive(&dest, path),
+        None => fs::remove_file(&dest),
+    };
+    if let Err(e) = result {
+        if let Some(v) = entry {
+            lock.insert(name.into(), v);
+            write_lock(p, &lock)?;
+        }
+        return Err(format!("{}: {e}", dest.display()));
+    }
+    Ok(json!({ "name": name, "recovery": recovery }))
+}
+
+fn advance(dir: &Path) -> Result<(), String> {
+    git(Some(dir), &["fetch", "--quiet"])?;
+    let rev = git(Some(dir), &["rev-parse", "--verify", "@{upstream}"])?;
+    let mode = git(Some(dir), &["ls-tree", &rev, "--", "init.lua"])?;
+    if !mode.starts_with("100") {
+        return Err("Upstream has no regular init.lua. Kept the current version.".into());
+    }
+    let text = git(Some(dir), &["show", &format!("{rev}:init.lua")])?;
+    check_init(text.as_bytes(), "upstream init.lua")?;
+    git(Some(dir), &["merge", "--ff-only", "--quiet", &rev])?;
+    Ok(())
 }
 
 pub fn update(p: &Paths, only: Option<&str>) -> Result<JV, String> {
     let _guard = lock_packages(p)?;
     let mut lock = read_lock(p)?;
     let names: Vec<String> = match only {
-        Some(n) => {
-            valid(n)?;
-            vec![n.to_string()]
-        }
+        Some(n) => vec![installed_name(p, n)?],
         None => lock.keys().cloned().collect(),
     };
     let mut out = Vec::new();
@@ -397,9 +482,6 @@ pub fn update(p: &Paths, only: Option<&str>) -> Result<JV, String> {
         }
         let dir = p.plugins.join(&name);
         let installed = fs::symlink_metadata(&dir).ok();
-        if only.is_some() && installed.is_none() {
-            return Err(format!("`{name}` is not installed"));
-        }
         if !installed.is_some_and(|m| m.is_dir() && !m.file_type().is_symlink())
             || !dir.join(".git").exists()
         {
@@ -410,7 +492,7 @@ pub fn update(p: &Paths, only: Option<&str>) -> Result<JV, String> {
         }
         let rev = |d: &Path| git(Some(d), &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
         let before = rev(&dir);
-        match git(Some(&dir), &["pull", "--ff-only", "--quiet"]) {
+        match advance(&dir) {
             Ok(_) => {
                 let after = rev(&dir);
                 if let Some(JV::Object(e)) = lock.get_mut(&name) {
@@ -429,21 +511,70 @@ pub fn update(p: &Paths, only: Option<&str>) -> Result<JV, String> {
 }
 
 pub fn scaffold(p: &Paths, name: &str) -> Result<JV, String> {
+    create(p, name, None)
+}
+
+pub(crate) fn create(p: &Paths, name: &str, source: Option<String>) -> Result<JV, String> {
     let name = name_of(name);
     installable(&name)?;
     p.ensure();
     // The app calls this on its main thread, so it never waits behind an install.
     let _guard = lock_dir(p, false)?;
     let dir = p.plugins.join(&name);
-    fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let template = crate::runtime::file("zwei/scaffold.lua").unwrap_or_default();
-    let title = crate::options::title_case(&name);
-    let init = template.replace("{name}", &name).replace("{title}", &title);
-    let path = dir.join("init.lua");
-    if let Err(e) = fs::write(&path, init) {
-        discard(&dir, false)?;
-        return Err(format!("{}: {e}", path.display()));
+    let init = source.unwrap_or_else(|| {
+        let template = crate::runtime::file("zwei/scaffold.lua").unwrap_or_default();
+        let title = crate::options::title_case(&name);
+        template.replace("{name}", &name).replace("{title}", &title)
+    });
+    check_init(init.as_bytes(), "init.lua")?;
+    let tmp = crate::writer::temp_dir(&p.plugins).map_err(|e| e.to_string())?;
+    let publish = fs::write(tmp.join("init.lua"), init)
+        .and_then(|_| crate::runtime::editor_luarc(p, &tmp))
+        .and_then(|_| move_exclusive(&tmp, &dir));
+    if let Err(e) = publish {
+        discard(&tmp, false)?;
+        return Err(format!("{}: {e}", dir.display()));
     }
-    crate::runtime::write_luarc(p, &dir);
-    Ok(json!({ "name": name, "path": dir.to_string_lossy() }))
+    Ok(json!({"name":name,"path":dir}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_once_and_keep_edits() {
+        let root = crate::writer::temp_dir(Path::new("/tmp")).unwrap();
+        let p = Paths::in_dirs(root.join("config"), root.join("data"));
+        assert!(create(&p, "demo", Some("return {".into())).is_err());
+        create(&p, "demo", Some("return {}".into())).unwrap();
+        let path = p.plugins.join("demo/init.lua");
+        fs::write(&path, b"-- local edits").unwrap();
+        assert!(scaffold(&p, "demo").is_err());
+        let out = remove(&p, "demo").unwrap();
+        let saved = Path::new(out["recovery"].as_str().unwrap()).join("init.lua");
+        assert_eq!(fs::read(saved).unwrap(), b"-- local edits");
+        fs::create_dir(p.plugins.join("other")).unwrap();
+        assert!(remove(&p, "other").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unlink_matches_on_disk_spelling() {
+        let root = crate::writer::temp_dir(Path::new("/tmp")).unwrap();
+        let p = Paths::in_dirs(root.join("config"), root.join("data"));
+        let project = root.join("zwei-demo");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("init.lua"), b"return {}").unwrap();
+        install(&p, project.to_str().unwrap()).unwrap();
+        let alias = if p.plugins.join("Demo").exists() {
+            "Demo"
+        } else {
+            "demo"
+        };
+        assert_eq!(remove(&p, alias).unwrap()["name"], "demo");
+        assert!(read_lock(&p).unwrap().is_empty());
+        assert!(project.join("init.lua").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

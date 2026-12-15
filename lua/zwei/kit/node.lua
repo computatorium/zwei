@@ -12,8 +12,14 @@ end
 local function scripts(dir)
   local raw = zwei.fs.read(zwei.path.join(dir, "package.json"))
   if not raw then error("no package.json in " .. zwei.path.short(dir), 0) end
+  local meta = zwei.json.decode(raw)
+  if type(meta) ~= "table" then error("Check the JSON in package.json", 0) end
+  if meta.scripts == nil then return {} end
+  if type(meta.scripts) ~= "table" then error("Expected a scripts object in package.json", 0) end
   local out = {}
-  for name, cmd in pairs((zwei.json.decode(raw) or {}).scripts or {}) do out[#out + 1] = { name = name, cmd = cmd, dir = dir } end
+  for name, cmd in pairs(meta.scripts) do
+    if type(name) == "string" and type(cmd) == "string" then out[#out + 1] = { name = name, cmd = cmd, dir = dir } end
+  end
   table.sort(out, function(a, b) return a.name < b.name end)
   return out
 end
@@ -26,7 +32,7 @@ return {
     { "eval", "Evaluate", params = { { "code", "string" } }, returns = "printed result",
       run = function(p) return u.exec { "node", "-p", p.code } end },
     { "run", "Run File", params = { { "file", "file" } }, returns = "output",
-      run = function(p) return u.exec({ "node", p.file }, { cwd = zwei.path.dir(p.file), timeout = 300 }) end },
+      run = function(p) return u.exec({ "node", "./" .. zwei.path.base(p.file) }, { cwd = zwei.path.dir(p.file), timeout = 300 }) end },
     { "script", "Run Script", params = { DIR, { "name", "string" } }, returns = "output",
       run = function(p) return u.exec({ manager(p.dir), "run", p.name }, { cwd = p.dir, timeout = 900 }) end },
   },

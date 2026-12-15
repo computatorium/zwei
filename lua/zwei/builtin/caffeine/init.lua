@@ -7,6 +7,7 @@ local function active() return S.holds ~= nil end
 local function left() return S.ends and math.max(0, S.ends - os.time()) or nil end
 
 local function label()
+  if not active() and saved.lid then return "Restore lid sleep" end
   if not active() then return "Caffeine is off" end
   local l = left()
   local s = l and ("Awake · " .. time.fmt(l, "long") .. " left") or "Awake until turned off"
@@ -41,8 +42,7 @@ local function lid_off()
   return true
 end
 
-local function lid_allowed(o)
-  local b = zwei.sys.battery()
+local function lid_allowed(o, b)
   return not b or b.plugged or (o.lid.on_battery and not o.stop.on_battery
     and (o.stop.battery == 0 or b.percent > o.stop.battery))
 end
@@ -79,7 +79,7 @@ local function set_lid(on)
         else
           S.lid = true
           S.lid_until = os.time() + opt().lid.max
-          if not lid_allowed(opt()) then S.wants_lid = false end
+          if not lid_allowed(opt(), zwei.bar.battery()) then S.wants_lid = false end
         end
       else
         local ok, err = lid_off()
@@ -107,29 +107,34 @@ local function stop(reason)
   release()
   set_lid(false)
   S.ends, saved.ends = nil, nil
-  if reason == "done" and opt().notify.done then zwei.notify { title = "Caffeine", body = "Your Mac can sleep again" } end
+  if reason == "done" and opt().notify.done then zwei.notify { title = "Caffeine", body = "Session finished" } end
   if reason and reason ~= "done" and reason ~= "user" then zwei.toast("Caffeine off: " .. reason) end
   zwei.emit("caffeine.stop", reason)
   refresh()
 end
 
-local function watch()
+local function watch(holds)
+  if not holds or S.holds ~= holds then return end
   if S.ends and os.time() >= S.ends then return stop("done") end
   local o = opt()
-  local b = zwei.sys.battery()
+  local b = zwei.bar.battery()
   if b and not b.plugged then
     if o.stop.on_battery then return stop("unplugged") end
     if o.stop.battery > 0 and b.percent <= o.stop.battery then return stop("battery low") end
   end
-  if S.wants_lid and (not lid_allowed(o) or S.lid_until and os.time() >= S.lid_until) then set_lid(false) end
+  if S.wants_lid and (not lid_allowed(o, b) or S.lid_until and os.time() >= S.lid_until) then set_lid(false) end
   refresh()
 end
 
-local function start(secs)
-  release()
+local function start(secs, deadline)
   local o = opt()
-  local b = zwei.sys.battery()
+  secs = secs or o.duration
+  if deadline and deadline <= os.time() then return zwei.toast("Choose a time in the future") end
+  secs = time.parse(secs, { min = 0, max = 3e9 })
+  if not secs then return zwei.toast("Choose a valid duration") end
+  local b = zwei.bar.battery()
   if b and not b.plugged and (o.stop.on_battery or o.stop.battery > 0 and b.percent <= o.stop.battery) then
+    if active() then stop("user") end
     set_lid(false)
     S.ends, saved.ends = nil, nil
     zwei.toast(o.stop.on_battery and "Plug in to use Caffeine" or "Battery is too low for Caffeine")
@@ -141,21 +146,29 @@ local function start(secs)
     local h, err = power.hold(kind, "Zwei Caffeine")
     if h then holds[#holds + 1] = h else zwei.log.warn("caffeine", err) end
   end
-  if o.keep.display then hold("display") elseif o.keep.system then hold("system") end
+  if o.keep.display then hold("display") end
+  if o.keep.system then hold("system") end
   if o.keep.ac then hold("ac") end
   if o.keep.disk then hold("disk") end
-  if #holds == 0 and not o.keep.active then hold("system") end
-  S.holds = holds
-  if o.keep.active then
-    power.poke("Zwei Caffeine")
-    S.poke = zwei.timer.every(30, function() power.poke("Zwei Caffeine") end)
+  local poke = o.keep.active and power.poke("Zwei Caffeine")
+  if #holds == 0 and not poke then
+    if active() then stop("user") end
+    saved.ends = nil
+    return zwei.toast("Enable an available sleep protection in Caffeine settings", { kind = "warn" })
   end
-  secs = secs or o.duration
-  S.ends = secs > 0 and os.time() + secs or nil
+  release()
+  S.holds = holds
+  if poke then
+    S.poke = zwei.timer.every(30, function()
+      if S.holds == holds and not power.poke("Zwei Caffeine") and #holds == 0 then stop("activity unavailable") end
+    end)
+  end
+  S.ends = deadline or secs > 0 and os.time() + secs or nil
   saved.ends = S.ends or 0
-  if S.ends then S.timer = zwei.timer.at(S.ends, function() stop("done") end) end
-  S.watch = zwei.timer.every(60, watch)
-  set_lid(o.lid.awake and lid_allowed(o) and zwei.has { "hw:lid" } == true)
+  if S.ends then S.timer = zwei.timer.at(S.ends, function() if S.holds == holds then stop("done") end end) end
+  S.watch = zwei.timer.every(60, function() watch(holds) end)
+  if not S.power then S.power = zwei.on("power.change", function() watch(S.holds) end) end
+  set_lid(o.lid.awake and lid_allowed(o, b) and zwei.has { "hw:lid" } == true)
   zwei.emit("caffeine.start", S.ends)
   refresh()
 end
@@ -164,18 +177,15 @@ local function toggle()
   if active() then stop("user") else start() end
 end
 
-local function at_hour(h, m)
-  local t = os.date("*t")
-  t.hour, t.min, t.sec = h, m or 0, 0
-  local at = os.time(t)
-  if at <= os.time() then at = at + 86400 end
-  return at
+local function at_hour(hour, tomorrow)
+  local d = os.date("*t")
+  return os.time { year = d.year, month = d.month, day = d.day + (tomorrow and 1 or 0), hour = hour }
 end
 
 local function presets()
   local items = {}
   for _, p in ipairs(opt().presets) do
-    local secs = p == "" and 0 or time.parse(p)
+    local secs = p == "" and 0 or time.parse(p, { min = 0, max = 3e9 })
     if secs then
       items[#items + 1] = { secs > 0 and ("For " .. time.fmt(secs, "long")) or "Until Turned Off",
                             run = function() start(secs) end }
@@ -185,20 +195,24 @@ local function presets()
 end
 
 local function untils()
-  local out, h = {}, tonumber(os.date("%H"))
-  for i = 1, 6 do
-    local at = at_hour((h + i) % 24)
-    out[#out + 1] = { "Until " .. time.stamp(at, "time"), detail = time.fmt(at - os.time(), "long"),
-                      run = function() start(at - os.time()) end }
+  local out, h, last = {}, tonumber(os.date("%H")), os.time()
+  for i = 1, 8 do
+    local at = at_hour(h + i)
+    if at > last then
+      out[#out + 1] = { "Until " .. time.stamp(at, "time"), detail = time.fmt(at - os.time(), "long"),
+                        run = function() start(0, at) end }
+      if #out == 6 then break end
+      last = at
+    end
   end
   out[#out + 1] = "-"
-  local morning = at_hour(9)
-  out[#out + 1] = { "Until Tomorrow Morning", detail = os.date("%a ", morning) .. time.stamp(morning, "time"), run = function() start(morning - os.time()) end }
+  local morning = at_hour(9, true)
+  out[#out + 1] = { "Until Tomorrow Morning", detail = os.date("%a ", morning) .. time.stamp(morning, "time"), run = function() start(0, morning) end }
   return out
 end
 
 -- Restart with the new settings, keeping the time left (0 means until turned off).
-local function restart() if active() then start(S.ends and math.max(1, left()) or 0) end end
+local function restart() if active() then start(0, S.ends) end end
 
 local function protection(name, key)
   return { name, toggle = "caffeine." .. key, run = restart }
@@ -206,6 +220,9 @@ end
 
 local function menu()
   local out = { { header = label() } }
+  if saved.lid and not S.wants_lid then
+    out[#out + 1] = { "Restore Lid Sleep", icon = "symbol:arrow.clockwise", run = function() set_lid(false) end }
+  end
   if active() then out[#out + 1] = { "Turn Off", icon = "symbol:cup.and.saucer", run = function() stop("user") end } end
   for _, p in ipairs(presets()) do out[#out + 1] = p end
   out[#out + 1] = { "Until…", items = untils }
@@ -263,7 +280,7 @@ return {
   needs = { "host" },
   options = {
     { "duration", "1h", type = "duration", group = "Session" },
-    { "presets", { "15m", "30m", "1h", "2h", "4h", "0" }, group = "Session" },
+    { "presets", { "15m", "30m", "1h", "2h", "4h", "0" }, type = "list", group = "Session" },
     { "start_on_launch", false, group = "Session" },
     { "restore", true, title = "Resume After Restart", group = "Session" },
     { "keep.display", true, title = "Keep Display Awake", group = "Protection" },
@@ -288,12 +305,13 @@ return {
     state = function()
       local o, l = opt().menu, left()
       return {
-        on = active(), active = active(), lid = S.lid or false, tooltip = label(),
+        on = active(), active = active() or saved.lid == true, lid = S.lid or false, tooltip = label(),
         title = (active() and l and o.title == "remaining") and time.fmt(l, "hm") or nil,
         animate = active() and o.steam, every = (active() and l) and 1 or nil,
       }
     end,
     click = function()
+      if saved.lid and not S.wants_lid then return "menu" end
       if opt().menu.click == "toggle" then toggle() else return "menu" end
     end,
   },
@@ -303,25 +321,28 @@ return {
       state = function() return active() and label() or nil end,
       when = function() return not active() end, run = function() start() end },
     { "Caffeinate for…", icon = "symbol:timer", keywords = { "awake", "caffeine" },
-      run = function()
+      run = function(_, args)
+        if args and args.secs then return start(args.secs) end
         local item = zwei.pick(presets(), { title = "Caffeinate", placeholder = "Duration" })
         if item then item.run() end
       end },
     { "Decaffeinate", icon = "symbol:cup.and.saucer", keywords = { "sleep", "caffeine", "off" },
       state = label, when = active, run = function() stop("user") end },
+    { "Restore Lid Sleep", icon = "symbol:laptopcomputer", when = function() return saved.lid and not S.wants_lid end,
+      run = function() set_lid(false) end },
   },
   setup = function()
     local o = opt()
     if saved.lid then shutdown() end
     if o.restore and saved.ends == 0 then
       start(0)
-    elseif o.restore and saved.ends and saved.ends > os.time() then
-      start(saved.ends - os.time())
+    elseif o.restore and type(saved.ends) == "number" and saved.ends > os.time() then
+      start(0, saved.ends)
     elseif o.start_on_launch then
       start()
     end
     zwei.on("zwei.quit", shutdown)
-    zwei.on("sys.wake", function() if active() then watch() end end)
+    zwei.on("sys.wake", function() watch(S.holds) end)
   end,
   teardown = function()
     release()

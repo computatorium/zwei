@@ -11,10 +11,7 @@ return {
       run = function(p)
         local argv = { "bru", "run" }
         if p.env then argv[3], argv[4] = "--env", p.env end
-        local r = zwei.proc.run(argv, { cwd = p.dir, timeout = 600 })
-        local out = (r.stdout .. "\n" .. r.stderr):gsub("%s+$", "")
-        if not r.ok then error(out, 0) end
-        return out
+        return u.exec(argv, { cwd = p.dir, timeout = 600 })
       end },
   },
 }

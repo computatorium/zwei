@@ -4,7 +4,7 @@ use crate::options::Options;
 use crate::paths::Paths;
 use mlua::{Function, RegistryKey};
 use serde_json::Value as JV;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, LazyCell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::ffi::{c_char, CStr, CString};
@@ -182,6 +182,7 @@ pub struct Results {
     pub gen: u64,
     pub view: u64,
     pub refs: Vec<ResultRef>,
+    pub loading: Vec<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -202,13 +203,14 @@ pub struct State {
     pub depth: Cell<u32>,
 
     pub sources: RefCell<Vec<Source>>,
+    pub(crate) search_policy: RefCell<Option<Rc<crate::engine::Policy>>>,
     pub views: RefCell<Vec<View>>,
     pub view_gen: Cell<u64>,
     pub results: RefCell<[Results; 2]>,
     pub(crate) action_snapshot: RefCell<Option<ActionSnapshot>>,
     pub query_text: RefCell<String>,
     pub frecency: RefCell<Frecency>,
-    pub matcher: RefCell<nucleo_matcher::Matcher>,
+    pub matcher: Rc<LazyCell<RefCell<nucleo_matcher::Matcher>>>,
     pub options: RefCell<Options>,
     pub tramp: RefCell<Option<Trampolines>>,
 
@@ -240,6 +242,10 @@ pub(crate) fn new_matcher() -> nucleo_matcher::Matcher {
     let mut config = nucleo_matcher::Config::DEFAULT;
     config.prefer_prefix = true;
     nucleo_matcher::Matcher::new(config)
+}
+
+pub(crate) fn shared_matcher() -> Rc<LazyCell<RefCell<nucleo_matcher::Matcher>>> {
+    Rc::new(LazyCell::new(|| RefCell::new(new_matcher())))
 }
 
 impl Drop for State {
@@ -281,12 +287,13 @@ impl State {
             ids: Cell::new(1),
             depth: Cell::new(0),
             sources: RefCell::default(),
+            search_policy: RefCell::default(),
             views: RefCell::default(),
             view_gen: Cell::new(1),
             results: RefCell::default(),
             action_snapshot: RefCell::default(),
             query_text: RefCell::default(),
-            matcher: RefCell::new(new_matcher()),
+            matcher: shared_matcher(),
             tramp: RefCell::new(None),
             callbacks: RefCell::default(),
             timers: RefCell::default(),
@@ -424,6 +431,11 @@ impl State {
             log.pop_front();
         }
         log.push_back(line);
+    }
+
+    pub fn clear_errors(&self) {
+        self.errors.borrow_mut().clear();
+        self.last_report.replace((String::new(), Instant::now()));
     }
 
     pub fn report(&self, origin: &str, msg: &str) {

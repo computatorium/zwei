@@ -7,6 +7,7 @@ protocol Node: NSView {
 
 final class NodeBox {
     var id = 0
+    var key = ""
     var width: NSLayoutConstraint?
     var height: NSLayoutConstraint?
     var declaredWidth: NSLayoutConstraint?
@@ -45,10 +46,13 @@ extension NSView {
 final class StageView: NSView {
     private(set) var app = 0
     private(set) var wantsEscape = false
+    private var shortcuts = Set<String>()
     private var root: NSView?
+    private var rendering = false
     private var size = NSSize(width: 480, height: 320)
     weak var focusCanvas: CanvasView?
     private weak var primaryButton: ButtonNode?
+    private weak var initialFocus: NSView?
     var onClose: (() -> Void)?
 
     override var isFlipped: Bool { true }
@@ -71,11 +75,14 @@ final class StageView: NSView {
     }
 
     func clear() {
+        app = 0
         root?.removeFromSuperview()
         root = nil
-        app = 0
+        wantsEscape = false
+        shortcuts.removeAll()
         focusCanvas = nil
         primaryButton = nil
+        initialFocus = nil
     }
 
     func preferredSize(view: [String: Any]) -> NSSize {
@@ -97,11 +104,21 @@ final class StageView: NSView {
     }
 
     func render() {
-        guard app != 0 else { return }
-        let r = Core.dict("ui.render", ["app": app])
-        guard let tree = r["tree"] as? [String: Any] else { return }
+        guard app != 0, !rendering else { return }
+        rendering = true
+        defer { rendering = false }
+        let owner = app
+        let r = Core.dict("ui.render", ["app": owner])
+        guard app == owner else {
+            if app != 0 { DispatchQueue.main.async { [weak self] in self?.redraw() } }
+            return
+        }
+        guard let tree = r["tree"] as? [String: Any] else { return clear() }
         wantsEscape = r.bool("escape")
+        shortcuts = Set((r["shortcuts"] as? [String] ?? []).map(Keys.canon))
         primaryButton = nil
+        let opening = root == nil
+        initialFocus = nil
         let v = build(tree, reuse: root)
         if v !== root {
             root?.removeFromSuperview()
@@ -122,69 +139,101 @@ final class StageView: NSView {
         let width = w > 0 ? CGFloat(w) : max(fit.width, 320)
         let height = h > 0 ? CGFloat(h) : (v as? ScrollNode)?.contentHeight(width: width) ?? fit.height
         size = NSSize(width: width, height: height)
-        if let focused = focusCanvas, !focused.isDescendant(of: v) {
+        if let focused = focusCanvas, !focused.isDescendant(of: v) || focused.isHiddenOrHasHiddenAncestor
+            || (focused.superview as? CanvasNode)?.keyboard != true {
             focusCanvas = nil
         }
-        if focusCanvas == nil, let c = firstCanvas(v) {
-            focusCanvas = c
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.focusCanvas === c, c.window === self.window,
-                      self.window?.firstResponder === self || self.window?.firstResponder === self.window
-                else { return }
-                self.window?.makeFirstResponder(c)
+        if focusCanvas == nil { focusCanvas = firstCanvas(v) }
+        if let target = initialFocus ?? focusCanvas, target.isDescendant(of: v),
+           opening || window?.firstResponder === self || window?.firstResponder === window {
+            DispatchQueue.main.async { [weak self, weak target] in
+                guard let self, let target, let window = self.window, target.window === window,
+                      target.isDescendant(of: self), !target.isHiddenOrHasHiddenAncestor,
+                      window.firstResponder === self || window.firstResponder === window else { return }
+                window.makeFirstResponder(target)
             }
         }
     }
 
     private func firstCanvas(_ v: NSView) -> CanvasView? {
+        guard !v.isHidden else { return nil }
         if let c = v as? CanvasNode, c.keyboard { return c.canvas }
         for s in v.subviews { if let c = firstCanvas(s) { return c } }
         return nil
     }
 
-    func emit(_ node: Int, _ type: String, _ args: [String: Any] = [:]) {
+    @discardableResult
+    func emit(_ sender: NSView, _ type: String, _ args: [String: Any] = [:]) -> Bool {
+        guard sender.isDescendant(of: self) else { return false }
+        return emit(sender.box.id, type, args)
+    }
+
+    @discardableResult
+    private func emit(_ node: Int, _ type: String, _ args: [String: Any]) -> Bool {
+        guard app != 0, !rendering else { return false }
+        let owner = app
         var a = args
-        a["app"] = app
+        a["app"] = owner
         a["node"] = node
         a["type"] = type
         let r = Core.dict("ui.event", a)
+        guard app == owner else { return r.bool("handled") }
         if r.bool("close") {
             onClose?()
+        } else if r.bool("popup"), let canvas = focusCanvas {
+            return popMenu(in: canvas)
         } else if r["render"] as? Bool != false {
             render()
             if window === Launcher.shared.panel, Launcher.shared.visible { Launcher.shared.layout(animated: true) }
         }
+        return r.bool("handled")
+    }
+
+    func isShortcut(_ chord: String, _ event: NSEvent) -> Bool {
+        shortcuts.contains(chord) && !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
     }
 
     func key(_ chord: String, _ e: NSEvent) -> Bool {
+        guard app != 0, !rendering, (window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        let shortcut = isShortcut(chord, e)
         if let r = window?.firstResponder as? NSView {
+            if let editor = (r as? NSTextField)?.currentEditor() as? NSTextView, editor.hasMarkedText() { return false }
             if let choice = r as? SegmentedNode, choice.move(chord) { return true }
-            if r is NSTextView || r is NSTextField { return false }
-            if let c = r as? NSControl, c.isDescendant(of: self) { return false }
+            if !shortcut {
+                if let editor = r as? NSTextView, editor !== Launcher.shared.header.field.currentEditor() { return false }
+                if r is NSTextField { return false }
+                if let c = r as? NSControl, c.isDescendant(of: self) { return false }
+            }
         }
-        let canvas = (window?.firstResponder as? CanvasView) ?? focusCanvas
-        let node = (canvas?.superview as? CanvasNode)?.box.id ?? 0
+        let canvas = focusCanvas, owner = app
+        let node = shortcut ? 0 : (canvas?.superview as? CanvasNode)?.box.id ?? 0
         let reply = Core.dict("ui.event", ["app": app, "node": node, "type": "keypressed", "key": chord,
                                          "text": e.characters ?? "", "repeat": e.isARepeat])
+        guard app == owner else { return true }
         if reply.bool("handled") {
             if reply.bool("render") { render() }
             canvas?.needsDisplay = true
             return true
         }
+        if shortcut { return false }
         if chord == "enter", let button = primaryButton, button.isEnabled, !button.isHiddenOrHasHiddenAncestor {
             button.performClick(nil)
             return true
         }
-        if chord == "cmd+k", let canvas, let host = canvas.superview as? CanvasNode, host.box.hasMenu {
-            let id = host.box.id
-            let items = Core.dict("ui.event", ["app": app, "node": id, "type": "menu"]).list("menu")
-            guard !items.isEmpty else { return false }
-            Menus.popUp(items, in: canvas, at: NSPoint(x: canvas.bounds.midX, y: 12)) { [weak self] path in
-                self?.emit(id, "menupick", ["path": path])
-            }
-            return true
-        }
+        if chord == "cmd+k", let canvas { return popMenu(in: canvas) }
         return false
+    }
+
+    private func popMenu(in canvas: CanvasView) -> Bool {
+        guard let host = canvas.superview as? CanvasNode, host.box.hasMenu else { return false }
+        let id = host.box.id, owner = app
+        let items = Core.dict("ui.event", ["app": app, "node": id, "type": "menu"]).list("menu")
+        guard !items.isEmpty else { return false }
+        Menus.popUp(items, in: canvas, at: NSPoint(x: canvas.bounds.midX, y: 12)) { [weak self] path in
+            guard let self, self.app == owner else { return }
+            self.emit(id, "menupick", ["path": path])
+        }
+        return true
     }
 
     // MARK: tree
@@ -222,27 +271,42 @@ final class StageView: NSView {
     func build(_ n: [String: Any], reuse: NSView?) -> NSView {
         let kind = n.str("t")
         let view: NSView & Node
-        if let r = reuse as? (NSView & Node), r.kind == kind,
-           (r as? CanvasNode).map({ $0.canvas.target == canvasTarget(n) }) != false {
+        if let r = reuse as? (NSView & Node), r.kind == kind, r.box.key == n.str("key") {
             view = r
         } else {
             view = make(kind, n)
         }
         view.box.id = n.int("id")
+        view.box.key = n.str("key")
+        if let canvas = view as? CanvasNode { canvas.canvas.target = canvasTarget(n) }
         view.apply(n, self)
-        if let button = view as? ButtonNode, n.str("style") == "primary", primaryButton == nil { primaryButton = button }
+        if initialFocus == nil, n.bool("focus"), !n.bool("hidden"), n["enabled"] as? Bool != false {
+            if let field = view as? FieldNode { initialFocus = field }
+            if let editor = view as? EditorNode, n["editable"] as? Bool != false { initialFocus = editor.documentView }
+        }
+        if let button = view as? ButtonNode, button.isEnabled, !n.bool("hidden"), n.str("style") == "primary",
+           primaryButton == nil { primaryButton = button }
         if let c = view as? Container {
             let old = c.children
             let kids = n.list("c")
-            let new = kids.enumerated().map { build($1, reuse: $0 < old.count ? old[$0] : nil) }
+            var keyed: [String: NSView] = [:]
+            for child in old where !child.box.key.isEmpty { keyed[child.box.key] = child }
+            let new = kids.enumerated().map { i, item in
+                let key = item.str("key")
+                let candidate = key.isEmpty ? (i < old.count ? old[i] : nil) : keyed.removeValue(forKey: key)
+                return build(item, reuse: candidate)
+            }
             if new.count != old.count || zip(new, old).contains(where: { $0 !== $1 }) { c.children = new }
         }
         (view as? FillColumn)?.fitColumns()
         view.pin(.width, (n["w"] as? NSNumber).map { CGFloat(min(max($0.doubleValue, 0), 4000)) }, \.declaredWidth)
         view.pin(.height, (n["h"] as? NSNumber).map { CGFloat(min(max($0.doubleValue, 0), 4000)) }, \.declaredHeight)
         view.isHidden = n.bool("hidden")
-        view.toolTip = n.str("tip").isEmpty ? nil : n.str("tip")
-        view.alphaValue = CGFloat(n.num("opacity", 1))
+        view.toolTip = n.str("disabled").nilIfEmpty ?? n.str("tip").nilIfEmpty
+        view.alphaValue = CGFloat(max(0, min(1, n.num("opacity", 1))))
+        if view is NSControl && !(view is TextNode || view is ButtonNode) {
+            view.setAccessibilityLabel(n.str("label").nilIfEmpty ?? n.str("placeholder").nilIfEmpty)
+        }
         let grow = n.bool("grow")
         for o in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
             view.setContentHuggingPriority(grow ? .init(1) : .init(n.str("t") == "spacer" ? 1 : 750), for: o)
@@ -255,9 +319,12 @@ final class StageView: NSView {
         var v = window?.contentView?.hitTest(event.locationInWindow)
         while let cur = v, cur !== self {
             if cur.box.hasMenu {
-                let id = cur.box.id
+                let id = cur.box.id, owner = app
                 let items = Core.dict("ui.event", ["app": app, "node": id, "type": "menu"]).list("menu")
-                return Menus.build(items) { [weak self] path in self?.emit(id, "menupick", ["path": path]) }
+                return Menus.build(items) { [weak self] path in
+                    guard let self, self.app == owner else { return }
+                    self.emit(id, "menupick", ["path": path])
+                }
             }
             v = cur.superview
         }
@@ -267,6 +334,27 @@ final class StageView: NSView {
 
 protocol Container: AnyObject {
     var children: [NSView] { get set }
+}
+
+private extension NSStackView {
+    func reconcile(_ children: [NSView]) {
+        let keep = Set(children.map(ObjectIdentifier.init))
+        var current = arrangedSubviews.filter {
+            if keep.contains(ObjectIdentifier($0)) { return true }
+            removeArrangedSubview($0)
+            $0.removeFromSuperview()
+            return false
+        }
+        for (i, v) in children.enumerated() {
+            if i < current.count, current[i] === v { continue }
+            if let j = current[i...].firstIndex(where: { $0 === v }) {
+                removeArrangedSubview(v)
+                current.remove(at: j)
+            }
+            insertArrangedSubview(v, at: i)
+            current.insert(v, at: i)
+        }
+    }
 }
 
 func insets(_ v: Any?) -> NSEdgeInsets {
@@ -337,10 +425,7 @@ final class StackNode: NSStackView, Node, Container, FillColumn {
 
     var children: [NSView] {
         get { arrangedSubviews }
-        set {
-            arrangedSubviews.forEach { removeArrangedSubview($0); $0.removeFromSuperview() }
-            newValue.forEach { addArrangedSubview($0) }
-        }
+        set { reconcile(newValue) }
     }
 
     func apply(_ n: [String: Any], _ stage: StageView) {
@@ -388,8 +473,7 @@ final class WrapNode: NSView, Node, Container {
     var children: [NSView] {
         get { subviews }
         set {
-            subviews.forEach { $0.removeFromSuperview() }
-            newValue.forEach { addSubview($0) }
+            subviews = newValue
             invalidateIntrinsicContentSize()
         }
     }
@@ -507,14 +591,13 @@ final class ButtonNode: NSButton, Node {
         image = Icons.image(n.str("icon"), size: CGFloat(n.num("icon_size", 16)))
         if title.isEmpty, isBordered { contentTintColor = Theme.of(stage.window).text }
         imagePosition = title.isEmpty ? .imageOnly : (image == nil ? .noImage : .imageLeading)
-        setAccessibilityLabel(title.isEmpty ? n.str("tip").nilIfEmpty : nil)
-        isEnabled = n.str("disabled").isEmpty && n["enabled"] as? Bool != false
-        toolTip = n.str("disabled").isEmpty ? nil : n.str("disabled")
+        setAccessibilityLabel(n.str("label").nilIfEmpty ?? (title.isEmpty ? n.str("tip").nilIfEmpty : nil))
+        isEnabled = !n.bool("disabled") && n.str("disabled").isEmpty && n["enabled"] as? Bool != false
         target = self
         action = #selector(clicked)
     }
 
-    @objc private func clicked() { stage?.emit(box.id, "click") }
+    @objc private func clicked() { stage?.emit(self, "click") }
 }
 
 final class ToggleNode: NSSwitch, Node {
@@ -530,17 +613,20 @@ final class ToggleNode: NSSwitch, Node {
         action = #selector(changed)
     }
 
-    @objc private func changed() { stage?.emit(box.id, "change", ["value": state == .on]) }
+    @objc private func changed() { stage?.emit(self, "change", ["value": state == .on]) }
 }
 
 final class SliderNode: NSSlider, Node {
     let kind = "slider"
     weak var stage: StageView?
+    private var step = 0.0
 
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
         minValue = n.num("min", 0)
-        maxValue = n.num("max", 1)
+        maxValue = max(minValue, n.num("max", 1))
+        step = n.num("step")
+        altIncrementValue = max(0, step)
         if window?.firstResponder !== self || NSEvent.pressedMouseButtons == 0 { doubleValue = n.num("value") }
         isContinuous = true
         controlSize = .small
@@ -549,7 +635,13 @@ final class SliderNode: NSSlider, Node {
         action = #selector(changed)
     }
 
-    @objc private func changed() { stage?.emit(box.id, "change", ["value": doubleValue]) }
+    @objc private func changed() {
+        if step > 0 {
+            let value = minValue + ((doubleValue - minValue) / step).rounded() * step
+            doubleValue = min(max(value, minValue), maxValue)
+        }
+        stage?.emit(self, "change", ["value": doubleValue])
+    }
 }
 
 final class SegmentedNode: NSSegmentedControl, Node {
@@ -592,7 +684,7 @@ final class SegmentedNode: NSSegmentedControl, Node {
 
     @objc private func changed() {
         guard selectedSegment >= 0, selectedSegment < options.count else { return }
-        stage?.emit(box.id, "change", ["value": options[selectedSegment]])
+        stage?.emit(self, "change", ["value": options[selectedSegment]])
     }
 }
 
@@ -623,7 +715,7 @@ final class PickerNode: NSPopUpButton, Node {
 
     @objc private func changed() {
         guard options.indices.contains(indexOfSelectedItem) else { return }
-        stage?.emit(box.id, "change", ["value": options[indexOfSelectedItem]])
+        stage?.emit(self, "change", ["value": options[indexOfSelectedItem]])
     }
 }
 
@@ -631,12 +723,22 @@ final class FieldNode: NSTextField, Node, NSTextFieldDelegate {
     let kind = "field"
     weak var stage: StageView?
     private var submitOnReturn = false
+    private var previous = ""
 
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
         delegate = self
         submitOnReturn = n.bool("submit_on_return")
-        if currentEditor() == nil { stringValue = n.str("value") }
+        let value = n.str("value")
+        if let editor = currentEditor() as? NSTextView {
+            if value != previous, value != editor.string, !editor.hasMarkedText() {
+                editor.string = value
+                editor.setSelectedRange(NSRange(location: value.utf16.count, length: 0))
+            }
+        } else if value != stringValue {
+            stringValue = value
+        }
+        previous = value
         placeholderString = n.str("placeholder")
         controlSize = n.str("size") == "regular" ? .regular : .small
         font = UI.textStyle(n.bool("mono") ? "mono" : "").font
@@ -645,10 +747,13 @@ final class FieldNode: NSTextField, Node, NSTextFieldDelegate {
         setContentHuggingPriority(.init(200), for: .horizontal)
     }
 
-    func controlTextDidChange(_ obj: Notification) { stage?.emit(box.id, "change", ["value": stringValue]) }
+    func controlTextDidChange(_ obj: Notification) {
+        guard (currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+        stage?.emit(self, "change", ["value": stringValue])
+    }
     func controlTextDidEndEditing(_ obj: Notification) {
         if submitOnReturn, (obj.userInfo?["NSTextMovement"] as? NSNumber)?.intValue != NSTextMovement.return.rawValue { return }
-        stage?.emit(box.id, "submit", ["value": stringValue])
+        stage?.emit(self, "submit", ["value": stringValue])
     }
 }
 
@@ -656,6 +761,7 @@ final class EditorNode: NSScrollView, Node, NSTextViewDelegate {
     let kind = "editor"
     weak var stage: StageView?
     private let text = NSTextView(usingTextLayoutManager: false)
+    private var previous = ""
 
     init() {
         super.init(frame: .zero)
@@ -682,13 +788,18 @@ final class EditorNode: NSScrollView, Node, NSTextViewDelegate {
 
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
-        text.isEditable = n["editable"] as? Bool != false
-        if window?.firstResponder !== text || !text.isEditable, text.string != n.str("value") {
-            text.string = n.str("value")
+        text.isEditable = n["editable"] as? Bool != false && n["enabled"] as? Bool != false
+        text.setAccessibilityLabel(n.str("label").nilIfEmpty)
+        let value = n.str("value")
+        if window?.firstResponder !== text || !text.isEditable || value != previous, !text.hasMarkedText(), text.string != value {
+            text.string = value
         }
+        previous = value
     }
 
-    func textDidChange(_ notification: Notification) { stage?.emit(box.id, "change", ["value": text.string]) }
+    func textDidChange(_ notification: Notification) {
+        if !text.hasMarkedText() { stage?.emit(self, "change", ["value": text.string]) }
+    }
 }
 
 final class ProgressNode: NSProgressIndicator, Node {
@@ -701,7 +812,7 @@ final class ProgressNode: NSProgressIndicator, Node {
         minValue = 0
         maxValue = 1
         doubleValue = n.num("value")
-        if isIndeterminate { startAnimation(nil) }
+        if isIndeterminate && !n.bool("hidden") { startAnimation(nil) } else { stopAnimation(nil) }
     }
 }
 
@@ -737,10 +848,7 @@ final class CardNode: NSView, Node, Container, FillColumn {
 
     var children: [NSView] {
         get { inner.arrangedSubviews }
-        set {
-            inner.arrangedSubviews.forEach { inner.removeArrangedSubview($0); $0.removeFromSuperview() }
-            newValue.forEach { inner.addArrangedSubview($0) }
-        }
+        set { inner.reconcile(newValue) }
     }
 
     func apply(_ n: [String: Any], _ stage: StageView) {
@@ -853,8 +961,7 @@ final class ScrollNode: NSScrollView, Node, Container {
         get { inner.arrangedSubviews }
         set {
             NSLayoutConstraint.deactivate(fillWidths)
-            inner.arrangedSubviews.forEach { inner.removeArrangedSubview($0); $0.removeFromSuperview() }
-            newValue.forEach { inner.addArrangedSubview($0) }
+            inner.reconcile(newValue)
             let pad = inner.edgeInsets.left + inner.edgeInsets.right
             fillWidths = newValue.map { $0.widthAnchor.constraint(equalTo: inner.widthAnchor, constant: -pad) }
             NSLayoutConstraint.activate(fillWidths)
@@ -891,8 +998,9 @@ final class CanvasNode: NSView, Node {
         canvas.plates = plates
         translatesAutoresizingMaskIntoConstraints = false
         canvas.onEvent = { [weak self] args in
-            guard let self, let stage = self.stage else { return }
-            stage.emit(self.box.id, args.str("type"), args)
+            guard let self, let stage = self.stage else { return false }
+            if self.keyboard, args.str("type") == "mousepressed" { stage.focusCanvas = self.canvas }
+            return stage.emit(self, args.str("type"), args)
         }
     }
 
@@ -900,10 +1008,15 @@ final class CanvasNode: NSView, Node {
 
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
-        if n.bool("animate") { canvas.animates = true }
+        let enabled = n["enabled"] as? Bool != false
+        canvas.animates = enabled && n.bool("animate")
+        canvas.drops = enabled && n.bool("drops")
+        canvas.trackDrag = enabled && n.bool("drag")
+        canvas.wheel = enabled && n.bool("wheel")
         canvas.needsDisplay = true
-        keyboard = n.bool("keyboard") || n.bool("focus")
-        if n.bool("focus") { stage.focusCanvas = canvas }
+        keyboard = enabled && (n.bool("keyboard") || n.bool("focus"))
+        canvas.keyboard = keyboard
+        if keyboard && n.bool("focus") { stage.focusCanvas = canvas }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? { stage?.menu(for: event) }
@@ -920,6 +1033,8 @@ final class KeyNode: NSButton, Node {
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
         chord = n.str("value")
+        isEnabled = n["enabled"] as? Bool != false
+        if recording && (!isEnabled || n.bool("hidden")) { stop() }
         bezelStyle = Theme.of(stage.window).material == "solid" ? .push : .glass
         controlSize = .small
         target = self
@@ -948,7 +1063,7 @@ final class KeyNode: NSButton, Node {
             if c == "escape" { return nil }
             self.chord = c == "delete" ? "" : c
             self.refresh()
-            self.stage?.emit(self.box.id, "change", ["value": self.chord])
+            self.stage?.emit(self, "change", ["value": self.chord])
             return nil
         }
     }
@@ -956,6 +1071,11 @@ final class KeyNode: NSButton, Node {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if recording, newWindow !== window { stop() }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        if recording { stop() }
     }
 
     private func stop() {
@@ -979,6 +1099,8 @@ final class ColorNode: NSColorWell, Node {
     func apply(_ n: [String: Any], _ stage: StageView) {
         self.stage = stage
         colorWellStyle = .minimal
+        isEnabled = n["enabled"] as? Bool != false
+        if isActive && (!isEnabled || n.bool("hidden")) { deactivate() }
         if !isActive { color = NSColor(hex: n.str("value")) ?? Theme.of(stage.window).accent }
         target = self
         action = #selector(changed)
@@ -987,10 +1109,20 @@ final class ColorNode: NSColorWell, Node {
     }
 
     @objc private func changed() {
-        guard let c = color.usingColorSpace(.sRGB) else { return }
-        let hex = String(format: "#%02x%02x%02x", Int(round(c.redComponent * 255)), Int(round(c.greenComponent * 255)),
-                         Int(round(c.blueComponent * 255)))
-        stage?.emit(box.id, "change", ["value": hex])
+        guard isEnabled, let c = color.usingColorSpace(.sRGB) else { return }
+        func channel(_ value: CGFloat) -> Int { Int((max(0, min(1, value)) * 255).rounded()) }
+        let hex = String(format: "#%02x%02x%02x", channel(c.redComponent), channel(c.greenComponent), channel(c.blueComponent))
+        stage?.emit(self, "change", ["value": hex])
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        if isActive { deactivate() }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if isActive && newWindow !== window { deactivate() }
+        super.viewWillMove(toWindow: newWindow)
     }
 }
 
@@ -1072,8 +1204,7 @@ final class StepperNode: NSStackView, Node, NSTextFieldDelegate {
     }
 
     private var stepSize: Double {
-        guard isDuration else { return inc }
-        return Self.durationStep(value)
+        inc > 0 ? inc : Self.durationStep(value)
     }
 
     static func durationStep(_ value: Double) -> Double {
@@ -1092,16 +1223,15 @@ final class StepperNode: NSStackView, Node, NSTextFieldDelegate {
     }
 
     func configure(_ n: [String: Any]) {
-        integer = n.bool("integer", true)
         lo = n.num("min", isDuration ? 0 : -1e9)
         hi = max(lo, n.num("max", 1e9))
-        inc = max(n.num("step", 1), 0.0001)
+        inc = max(n.num("step", isDuration ? 0 : 1), isDuration ? 0 : 0.0001)
+        integer = n.bool("integer", inc == inc.rounded() && lo == lo.rounded() && hi == hi.rounded())
         unit.stringValue = n.str("unit")
         unit.isHidden = unit.stringValue.isEmpty
-        if let label = n["accessibilityLabel"] as? String {
-            field.setAccessibilityLabel(label)
-            stepper.setAccessibilityLabel(label)
-        }
+        let label = n.str("accessibilityLabel").nilIfEmpty ?? n.str("label").nilIfEmpty
+        field.setAccessibilityLabel(label)
+        stepper.setAccessibilityLabel(label)
         let enabled = n["enabled"] as? Bool != false
         field.isEnabled = enabled
         stepper.isEnabled = enabled
@@ -1113,10 +1243,9 @@ final class StepperNode: NSStackView, Node, NSTextFieldDelegate {
 
     private func commit(_ v: Double) {
         guard v.isFinite else { show(); return }
-        value = min(max(v, lo), hi)
-        if integer && !isDuration { value = value.rounded() }
+        value = min(max(integer && !isDuration ? v.rounded() : v, lo), hi)
         show()
-        if let changed { changed(value) } else { stage?.emit(box.id, "change", ["value": value]) }
+        if let changed { changed(value) } else { stage?.emit(self, "change", ["value": value]) }
     }
 
     private func step(_ direction: Double) {

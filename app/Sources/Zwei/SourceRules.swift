@@ -24,6 +24,8 @@ private struct SourceRuleEditor: View {
     let key: String
     let title: String
     @State var values: [String]
+    @State private var original: [String]?
+    @State private var changed = false
     let commit: ([String]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Int?
@@ -57,7 +59,7 @@ private struct SourceRuleEditor: View {
                     TextField("Find or enter a source", text: $search)
                         .textFieldStyle(.roundedBorder)
                         .focused($searching)
-                        .onSubmit { if let first = matches.first { add(first.id) } else { add(term) } }
+                        .onSubmit { if let choice = matches.preferred(term) { add(choice.id) } }
                     List(matches, id: \.id) { source in
                         Button { add(source.id) } label: {
                             HStack {
@@ -86,12 +88,30 @@ private struct SourceRuleEditor: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Done") { commit(values); dismiss() }.keyboardShortcut(.return, modifiers: .command)
+                Button("Done") {
+                    guard let current = Core.option(key) as? [String], current == original else { changed = true; return }
+                    if current != values { commit(values) }
+                    dismiss()
+                }
+                .keyboardShortcut(.return, modifiers: .command)
             }
         }
         .padding(20)
         .frame(width: 600)
+        .alert("Sources Changed", isPresented: $changed) {
+            Button("Load Latest") {
+                if let current = Core.option(key) as? [String] {
+                    original = current
+                    values = current
+                    selected = nil
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Review the latest sources before saving. Loading them discards your edits in this sheet.")
+        }
         .onAppear {
+            if original == nil { original = values }
             names = SourceChoice.load { d in
                 key == "search.disabled" || (d.bool("root") && (!ordered || !d.bool("fallback")))
             }
@@ -165,7 +185,15 @@ private struct SourceRuleEditor: View {
     }
 }
 
-struct SourceChoice {
+extension Array where Element == SourceChoice {
+    func preferred(_ text: String) -> Element? {
+        first { $0.id.caseInsensitiveCompare(text) == .orderedSame }
+            ?? first { $0.title.caseInsensitiveCompare(text) == .orderedSame }
+            ?? first
+    }
+}
+
+struct SourceChoice: Identifiable, Sendable {
     let id: String
     let title: String
 

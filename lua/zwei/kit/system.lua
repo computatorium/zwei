@@ -2,9 +2,19 @@ local u = require("zwei.kit").util
 
 local STATE <const> = { "toggle", "on", "off" }
 
-local function want(state, current)
-  if state == "toggle" then return not current end
-  return state == "on"
+local function change(fn)
+  return function(p)
+    local on = p.state == "on"
+    if p.state == "toggle" then
+      local current, err = fn()
+      if current == nil then error(err, 0) end
+      if type(current) == "table" then current = current.on end
+      on = not current
+    end
+    local value, err = fn(on)
+    if value == nil then error(err, 0) end
+    return value
+  end
 end
 
 local function bytes(n)
@@ -19,20 +29,13 @@ return {
   actions = {
     { "dark", "Dark Mode", params = { { "state", "enum", choices = STATE, default = "toggle" } },
       returns = "true when dark mode is on",
-      run = function(p) return zwei.sys.dark(want(p.state, zwei.sys.dark())) end },
+      run = change(zwei.sys.dark) },
     { "wifi", "Wi-Fi", params = { { "state", "enum", choices = STATE, default = "toggle" } },
       returns = "{on, ssid, device}",
-      run = function(p)
-        local w = zwei.sys.wifi()
-        if not w then error("this Mac has no Wi-Fi", 0) end
-        return zwei.sys.wifi(want(p.state, w.on))
-      end },
+      run = change(zwei.sys.wifi) },
     { "bluetooth", "Bluetooth", needs = "cli:blueutil", params = { { "state", "enum", choices = STATE, default = "toggle" } },
       returns = "true when Bluetooth is on",
-      run = function(p)
-        zwei.sys.bluetooth(want(p.state, zwei.sys.bluetooth()))
-        return zwei.sys.bluetooth()
-      end },
+      run = change(zwei.sys.bluetooth) },
     { "nightshift", "Night Shift", needs = "cli:nightlight",
       params = { { "state", "enum", choices = STATE, default = "toggle" } },
       run = function(p) u.sh { "nightlight", p.state } end },
@@ -45,7 +48,15 @@ return {
         return out
       end },
     { "volume", "Volume", params = { { "level", "number", hint = "0–100" } },
-      run = function(p) zwei.audio.volume(math.max(0, math.min(100, p.level)) / 100) end },
+      returns = "output volume, 0–100",
+      run = function(p)
+        if p.level < 0 or p.level > 100 then error("Choose a volume from 0 to 100", 0) end
+        local level, err = zwei.audio.volume(p.level / 100)
+        if not level then error(err, 0) end
+        return level * 100
+      end },
+    { "mute", "Mute Sound", params = { { "state", "enum", choices = STATE, default = "toggle" } },
+      returns = "true when output is muted", run = change(zwei.audio.mute) },
     { "displaysleep", "Sleep Displays", run = function() zwei.sys.displaysleep() end },
     { "lock", "Lock Screen", run = function() zwei.sys.lock() end },
     { "sleep", "Sleep", run = function() zwei.sys.sleep() end },

@@ -26,7 +26,10 @@ zwei._rpc["key.fired"] = function(a)
   if h and (not h.when or h.when()) then task.act(h.fn) end
 end
 
-function M.tap(chord, o) return N.host("key.tap", { chord = chord, pid = o and o.pid }) end
+function M.tap(chord, o)
+  return N.host("key.tap", { chord = chord, pid = o and o.pid, id = o and o.id,
+                             bundle_path = o and o.bundle_path, _started = o and o._started })
+end
 function M.type(text) return N.host("key.type", { text = text }) end
 function M.paste(text) return zwei.clip.paste(text) end
 function M.mods() return N.host("key.mods", {}) or {} end
@@ -37,6 +40,7 @@ local glyphs <const> = { cmd = "⌘", alt = "⌥", ctrl = "⌃", shift = "⇧", 
 function M.display(chord)
   local out = {}
   for part in (chord or ""):gmatch("[^+]+") do out[#out + 1] = glyphs[part] or part:upper() end
+  if chord and (chord == "+" or chord:sub(-2) == "++") then out[#out + 1] = "+" end
   return table.concat(out)
 end
 

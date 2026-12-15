@@ -1,10 +1,13 @@
 use super::rank::{rank, EmptyKey, Pattern, Scope, Section, Tuning};
-use super::{cancel_dynamic, ensure_loaded, run_dynamic, view_info, ResultRef};
+use super::{cancel_inactive, ensure_loaded, run_dynamic, view_info, ResultRef};
 use crate::conv::{json_str, str_field};
 use crate::state::{Client, State};
 use mlua::{Lua, Table, Value as LV};
+use std::collections::HashMap;
 use std::fmt::Write;
+use std::rc::Rc;
 use std::time::Instant;
+use unicode_segmentation::UnicodeSegmentation;
 
 struct Row {
     id: String,
@@ -18,26 +21,165 @@ struct Row {
     item: Option<LV>,
 }
 
+fn tight(prefix: &str) -> bool {
+    let mut chars = prefix.chars();
+    chars.next().is_some_and(|c| !c.is_alphanumeric()) && chars.next().is_none()
+}
+
+fn keyword(st: &State, word: &str) -> Option<String> {
+    st.options.borrow().with("launcher.keywords", |m| {
+        m.get(word.to_lowercase())?.as_str().map(String::from)
+    })
+}
+
 fn expand(st: &State, text: &str) -> Option<String> {
     let (word, rest) = text.split_once(' ')?;
-    let to = st.options.borrow().with("launcher.keywords", |m| {
-        m.get(word.to_lowercase())?.as_str().map(String::from)
-    })?;
+    let to = keyword(st, word)?;
     let rest = rest.trim_start();
-    let tight = to.chars().count() == 1 && !to.chars().all(char::is_alphanumeric);
-    Some(if tight {
+    Some(if tight(&to) {
         format!("{to}{rest}")
     } else {
         format!("{} {rest}", to.trim_end())
     })
 }
 
-/// Whether a `search.*` list names this source, by name or title.
-fn named(name: &str, s: &super::Source, sources: &[super::Source]) -> bool {
-    if sources.iter().any(|candidate| candidate.name == name) {
-        return s.name == name;
+pub(super) struct Rule {
+    disabled: bool,
+    pub(super) root: bool,
+    pub(super) items: Option<usize>,
+    dynamic: Option<usize>,
+}
+
+impl Rule {
+    fn eligible(&self, len: usize) -> bool {
+        self.root
+            && (self.items.is_some_and(|n| len >= n) || self.dynamic.is_some_and(|n| len >= n))
     }
-    name.eq_ignore_ascii_case(&s.name) || name.eq_ignore_ascii_case(&s.title)
+}
+
+#[derive(Default)]
+pub(crate) struct Policy {
+    by_name: HashMap<String, usize>,
+    pub(super) by_uid: HashMap<u64, usize>,
+    pub(super) rules: Vec<Rule>,
+    pub(super) root: Vec<usize>,
+    prefixes: Vec<usize>,
+    weights: Vec<Option<f32>>,
+    priorities: Vec<usize>,
+    reserves: Vec<usize>,
+    favorites: HashMap<String, usize>,
+}
+
+fn length(text: &str) -> usize {
+    let text = text.trim();
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.graphemes(true).count()
+    }
+}
+
+pub(super) fn policy(st: &State) -> Rc<Policy> {
+    if let Some(policy) = st.search_policy.borrow().as_ref() {
+        return policy.clone();
+    }
+    let sources = st.sources.borrow();
+    let mut p = Policy::default();
+    for (i, s) in sources.iter().enumerate() {
+        p.by_name.insert(s.name.clone(), i);
+        p.by_uid.insert(s.uid, i);
+    }
+    let disabled = names(st, "search.disabled");
+    let hidden = names(st, "search.hidden");
+    let order = names(st, "search.order");
+    let min_query = st.opt("search.min_query");
+    let weights = st.opt("search.weights");
+    let reserves = st.opt("search.reserve");
+    for (i, s) in sources.iter().enumerate() {
+        // An exact source name takes precedence over a shared display title.
+        let named = |key: &str| {
+            p.by_name.get(key).map_or_else(
+                || key.eq_ignore_ascii_case(&s.name) || key.eq_ignore_ascii_case(&s.title),
+                |&idx| idx == i,
+            )
+        };
+        let lookup = |map: &serde_json::Value| {
+            let v = map.get(&s.name).or_else(|| {
+                map.as_object()?
+                    .iter()
+                    .find(|(k, _)| named(k))
+                    .map(|(_, value)| value)
+            })?;
+            v.as_f64()
+                .or_else(|| v.as_str()?.trim().parse().ok())
+                .filter(|n| n.is_finite())
+        };
+        let disabled = disabled.iter().any(|key| named(key));
+        let root =
+            s.root && s.prefix.is_empty() && !disabled && !hidden.iter().any(|key| named(key));
+        let min = lookup(&min_query).map(|n| n as usize);
+        p.rules.push(Rule {
+            disabled,
+            root,
+            items: s
+                .has_items
+                .then(|| min.unwrap_or(if s.has_query { 0 } else { s.min_query })),
+            dynamic: s.has_query.then(|| min.unwrap_or(s.min_query)),
+        });
+        if root {
+            p.root.push(i);
+        } else if !disabled && !s.prefix.is_empty() {
+            p.prefixes.push(i);
+        }
+        p.weights
+            .push(lookup(&weights).and_then(super::rank::weight));
+        if order.is_empty() {
+            p.reserves
+                .push(lookup(&reserves).unwrap_or_default() as usize);
+        } else {
+            p.priorities
+                .push(order.iter().position(|k| named(k)).unwrap_or(usize::MAX));
+        }
+    }
+    if !order.is_empty() {
+        p.root.sort_by_key(|&i| p.priorities[i]);
+    }
+    p.prefixes
+        .sort_by_key(|&i| std::cmp::Reverse(sources[i].prefix.len()));
+    for (i, key) in names(st, "launcher.favorites").into_iter().enumerate() {
+        p.favorites.entry(key).or_insert(i);
+    }
+    let p = Rc::new(p);
+    st.empty_rank.take();
+    st.search_policy.replace(Some(p.clone()));
+    p
+}
+
+fn prefix(st: &State, policy: &Policy, text: &str) -> Option<(usize, usize)> {
+    let sources = st.sources.borrow();
+    policy.prefixes.iter().find_map(|&i| {
+        let p = &sources[i].prefix;
+        let rest = text.strip_prefix(p.as_str())?;
+        (tight(p) || rest.starts_with(char::is_whitespace)).then_some((i, p.len()))
+    })
+}
+
+pub(crate) fn query_prefix(st: &State, raw: &str) -> (usize, usize) {
+    let text = raw.trim_start();
+    let offset = raw.len() - text.len();
+    let len = prefix(st, &policy(st), text).map(|(_, n)| n).or_else(|| {
+        let (word, _) = text.split_once(' ')?;
+        keyword(st, word).map(|_| word.len())
+    });
+    len.map_or((0, 0), |n| (offset + 1, offset + n))
+}
+
+pub(crate) fn source_eligible(st: &State, name: &str, query: Option<&str>) -> bool {
+    let policy = policy(st);
+    policy.by_name.get(name).is_some_and(|&i| {
+        let rule = &policy.rules[i];
+        query.map_or(rule.root, |text| rule.eligible(length(text)))
+    })
 }
 
 fn names(st: &State, key: &str) -> Vec<String> {
@@ -50,35 +192,9 @@ fn names(st: &State, key: &str) -> Vec<String> {
     })
 }
 
-fn lookup(map: &serde_json::Value, s: &super::Source, sources: &[super::Source]) -> Option<f64> {
-    let v = map.get(&s.name).or_else(|| {
-        let (_, v) = map
-            .as_object()?
-            .iter()
-            .find(|(k, _)| named(k, s, sources))?;
-        Some(v)
-    })?;
-    v.as_f64()
-        .or_else(|| v.as_str()?.trim().parse().ok())
-        .filter(|n| n.is_finite())
-}
-
-fn exact_root_alias(
-    lua: &Lua,
-    st: &State,
-    raw: &str,
-    disabled: &[String],
-    hidden: &[String],
-) -> bool {
+fn exact_root_alias(lua: &Lua, st: &State, raw: &str) -> bool {
     let alias = super::alias_key(raw);
-    let available = |s: &super::Source, sources: &[super::Source]| {
-        s.root
-            && s.prefix.is_empty()
-            && !disabled
-                .iter()
-                .chain(hidden)
-                .any(|name| named(name, s, sources))
-    };
+    let len = length(raw);
     let configured = st.opt("launcher.aliases");
     let target = configured
         .as_object()
@@ -95,12 +211,14 @@ fn exact_root_alias(
         .and_then(|f| f.call::<Table>((alias.as_str(), target)));
     let pending: Vec<_> = {
         let sources = st.sources.borrow();
-        sources
+        let policy = policy(st);
+        policy
+            .root
             .iter()
+            .filter(|&&i| policy.rules[i].items.is_some_and(|min| len >= min))
+            .map(|&i| &sources[i])
             .filter(|s| {
-                s.has_items
-                    && (s.loaded.is_none() || s.dirty)
-                    && available(s, &sources)
+                (s.loaded.is_none() || s.dirty)
                     && (s.aliases.contains_key(alias.as_str())
                         || hints
                             .as_ref()
@@ -115,91 +233,66 @@ fn exact_root_alias(
         ensure_loaded(lua, st, uid, true);
     }
     let sources = st.sources.borrow();
-    sources
-        .iter()
-        .any(|s| available(s, &sources) && s.aliases.contains_key(alias.as_str()))
+    let policy = policy(st);
+    policy.root.iter().any(|&i| {
+        policy.rules[i].items.is_some_and(|min| len >= min)
+            && sources[i].aliases.contains_key(alias.as_str())
+    })
 }
 
-fn exact_command(
-    lua: &Lua,
-    st: &State,
-    text: &str,
-    disabled: &[String],
-    hidden: &[String],
-) -> bool {
+fn exact_command(lua: &Lua, st: &State, text: &str) -> bool {
     let candidate = lua
         .globals()
         .raw_get::<Table>("zwei")
         .and_then(|z| z.raw_get::<Table>("_command_titles"))
         .and_then(|t| t.raw_get::<String>(text.trim().to_lowercase()));
     let Ok(name) = candidate else { return false };
-    let uid = {
-        let sources = st.sources.borrow();
-        let Some(s) = sources.iter().find(|s| s.name == name) else {
-            return false;
-        };
-        if disabled.iter().chain(hidden).any(|n| named(n, s, &sources)) {
-            return false;
-        }
-        s.uid
-    };
+    if !source_eligible(st, &name, Some(text)) {
+        return false;
+    }
+    let uid = st.sources.borrow()[policy(st).by_name[&name]].uid;
     ensure_loaded(lua, st, uid, false);
-    st.sources
-        .borrow()
-        .iter()
-        .find(|s| s.uid == uid)
-        .is_some_and(|s| {
-            s.items.iter().any(|it| match &it.title {
-                nucleo_matcher::Utf32String::Ascii(t) => t.eq_ignore_ascii_case(text.trim()),
-                _ => it
-                    .display
-                    .as_ref()
-                    .is_some_and(|t| t.to_lowercase() == text.trim().to_lowercase()),
-            })
+    super::source(st, uid).is_some_and(|s| {
+        s.items.iter().any(|it| {
+            !it.disabled
+                && match &it.title {
+                    nucleo_matcher::Utf32String::Ascii(t) => t.eq_ignore_ascii_case(text.trim()),
+                    _ => it
+                        .display
+                        .as_ref()
+                        .is_some_and(|t| t.to_lowercase() == text.trim().to_lowercase()),
+                }
         })
+    })
 }
 
 /// Whether the whole text names a root item outright, such as "find my" for Find My. A keyword then
 /// stays a word: the normal results show, with its expansion as a row of its own.
-fn direct(lua: &Lua, st: &State, text: &str, disabled: &[String], hidden: &[String]) -> bool {
+fn direct(lua: &Lua, st: &State, text: &str) -> bool {
     let Some(p) = Pattern::tuned(text.trim(), &tuning(st)) else {
         return false;
     };
     let uids: Vec<u64> = {
         let sources = st.sources.borrow();
-        sources
+        let policy = policy(st);
+        let len = length(text);
+        policy
+            .root
             .iter()
-            .filter(|s| {
-                s.root
-                    && s.prefix.is_empty()
-                    && s.has_items
-                    && !disabled.iter().chain(hidden).any(|n| named(n, s, &sources))
-            })
-            .map(|s| s.uid)
+            .filter(|&&i| policy.rules[i].items.is_some_and(|min| len >= min))
+            .map(|&i| sources[i].uid)
             .collect()
     };
     for uid in uids {
         ensure_loaded(lua, st, uid, true);
-        if st
-            .sources
-            .borrow()
-            .iter()
-            .find(|s| s.uid == uid)
-            .is_some_and(|s| s.items.iter().any(|it| p.strong(it)))
-        {
+        if super::source(st, uid).is_some_and(|s| s.items.iter().any(|it| p.strong(it))) {
             return true;
         }
     }
     false
 }
 
-fn workflow_command(
-    lua: &Lua,
-    st: &State,
-    raw: &str,
-    disabled: &[String],
-    hidden: &[String],
-) -> (Vec<String>, Option<String>) {
+fn workflow_command(lua: &Lua, st: &State, raw: &str) -> (Vec<String>, Option<String>) {
     let matches = lua
         .globals()
         .raw_get::<Table>("zwei")
@@ -208,21 +301,11 @@ fn workflow_command(
     let Ok((mut commands, input)) = matches else {
         return Default::default();
     };
-    {
-        let sources = st.sources.borrow();
-        commands.retain(|id| {
-            sources.iter().any(|s| {
-                &s.name == id && !disabled.iter().chain(hidden).any(|n| named(n, s, &sources))
-            })
-        });
-    }
+    commands.retain(|id| source_eligible(st, id, Some(raw)));
     if commands.is_empty() {
         return Default::default();
     }
-    if input.is_some()
-        && (exact_command(lua, st, raw, disabled, hidden)
-            || exact_root_alias(lua, st, raw, disabled, hidden))
-    {
+    if input.is_some() && (exact_command(lua, st, raw) || exact_root_alias(lua, st, raw)) {
         return (commands, None);
     }
     (commands, input)
@@ -230,22 +313,14 @@ fn workflow_command(
 
 pub fn alias_conflicts(lua: &Lua, st: &State, load: bool) -> serde_json::Value {
     use std::collections::BTreeMap;
-    let hidden = names(st, "search.hidden");
-    let disabled = names(st, "search.disabled");
-    let visible = |s: &super::Source, all: &[super::Source]| {
-        s.root
-            && !hidden
-                .iter()
-                .chain(&disabled)
-                .any(|name| named(name, s, all))
-    };
     if load {
         let ids: Vec<_> = {
             let sources = st.sources.borrow();
-            sources
+            policy(st)
+                .root
                 .iter()
-                .filter(|s| s.has_items && visible(s, &sources))
-                .map(|s| s.uid)
+                .filter(|&&i| sources[i].has_items)
+                .map(|&i| sources[i].uid)
                 .collect()
         };
         for uid in ids {
@@ -254,10 +329,15 @@ pub fn alias_conflicts(lua: &Lua, st: &State, load: bool) -> serde_json::Value {
     }
     let sources = st.sources.borrow();
     let mut owners = BTreeMap::<&str, BTreeMap<&str, String>>::new();
-    for s in sources.iter().filter(|s| visible(s, &sources)) {
+    let policy = policy(st);
+    for &i in &policy.root {
+        let s = &sources[i];
         let d = &s.dynamic[Client::Ui as usize];
         for (index, items) in [(&s.aliases, &s.items), (&d.aliases, &d.items)] {
             for (alias, rows) in index {
+                if !policy.rules[i].eligible(length(alias)) {
+                    continue;
+                }
                 for &i in rows {
                     let item = &items[i];
                     let title = item
@@ -271,7 +351,11 @@ pub fn alias_conflicts(lua: &Lua, st: &State, load: bool) -> serde_json::Value {
                         s.title,
                         item.key.as_deref().unwrap_or(&title)
                     );
-                    owners.entry(alias).or_default().insert(&item.id, owner);
+                    owners
+                        .entry(alias)
+                        .or_default()
+                        .entry(item.identity())
+                        .or_insert(owner);
                 }
             }
         }
@@ -329,118 +413,98 @@ pub fn query(
         None
     };
     let mut rooted = view_sources.is_none();
-    let (disabled, hidden, order) = (
-        names(st, "search.disabled"),
-        names(st, "search.hidden"),
-        names(st, "search.order"),
-    );
     let (commands, input) = if rooted && raw.contains(char::is_whitespace) {
-        workflow_command(lua, st, raw, &disabled, &hidden)
+        workflow_command(lua, st, raw)
     } else {
         Default::default()
     };
     let expanded = if rooted && commands.is_empty() {
         expand(st, raw.trim_start()).filter(|_| {
-            !exact_command(lua, st, raw, &disabled, &hidden)
-                && !exact_root_alias(lua, st, raw, &disabled, &hidden)
-                && !direct(lua, st, raw, &disabled, &hidden)
+            !exact_command(lua, st, raw) && !exact_root_alias(lua, st, raw) && !direct(lua, st, raw)
         })
     } else {
         None
     };
     let mut text = expanded.as_deref().unwrap_or(raw.trim_start());
-    let min_query = st.opt("search.min_query");
-    let plan: Vec<(u64, Option<usize>, Option<usize>)> = {
-        let sources = st.sources.borrow();
-        let disabled = |s| disabled.iter().any(|name| named(name, s, &sources));
-        let hidden = |s| hidden.iter().any(|name| named(name, s, &sources));
-        let tight = |p: &str| p.chars().count() == 1 && !p.chars().all(char::is_alphanumeric);
-        let prefixed = sources
-            .iter()
-            .filter(|s| {
-                rooted
-                    && commands.is_empty()
-                    && !disabled(s)
-                    && !s.prefix.is_empty()
-                    && text.starts_with(s.prefix.as_str())
-                    && (tight(&s.prefix) || text[s.prefix.len()..].starts_with(char::is_whitespace))
-            })
-            .min_by_key(|s| std::cmp::Reverse(s.prefix.len()));
-        let pick = |s: &super::Source| {
-            let min = lookup(&min_query, s, &sources).map(|n| n.max(0.0) as usize);
-            (
-                s.uid,
-                s.has_items.then(|| min.unwrap_or_default()),
-                s.has_query.then(|| min.unwrap_or(s.min_query)),
-            )
-        };
+    let initial = policy(st);
+    let plan = {
+        let prefixed = (rooted && commands.is_empty())
+            .then(|| prefix(st, &initial, text))
+            .flatten();
         if input.is_some() {
             text = "";
             rooted = false;
-            sources
+            commands
                 .iter()
-                .filter(|s| commands.contains(&s.name))
-                .map(pick)
+                .filter_map(|k| initial.by_name.get(k).copied())
                 .collect()
-        } else if let Some(s) = prefixed {
-            text = text[s.prefix.len()..].trim_start();
+        } else if let Some((i, n)) = prefixed {
+            text = text[n..].trim_start();
             rooted = false;
-            vec![pick(s)]
+            vec![i]
         } else if let Some(uids) = &view_sources {
             uids.iter()
-                .filter_map(|u| sources.iter().find(|s| s.uid == *u))
-                .filter(|s| !disabled(s))
-                .map(pick)
+                .filter_map(|uid| initial.by_uid.get(uid).copied())
+                .filter(|&i| !initial.rules[i].disabled)
                 .collect()
         } else {
-            let mut root: Vec<&super::Source> = sources
-                .iter()
-                .filter(|s| s.root && s.prefix.is_empty() && !disabled(s) && !hidden(s))
-                .collect();
-            if !order.is_empty() {
-                root.sort_by_key(|s| {
-                    order
-                        .iter()
-                        .position(|n| named(n, s, &sources))
-                        .unwrap_or(usize::MAX)
-                });
-            }
-            root.into_iter().map(pick).collect()
+            initial.root.clone()
         }
     };
     let text = text.trim_end();
-    let chars = text.chars().count();
+    let chars = length(if input.is_some() { raw } else { text });
     let slot = client as usize;
-    let inactive: Vec<u64> = st
-        .sources
-        .borrow_mut()
-        .iter_mut()
-        .filter(|s| s.dynamic[slot].request != 0)
-        .filter(|s| {
-            !plan
-                .iter()
-                .any(|p| p.0 == s.uid && p.2.is_some_and(|min| chars >= min))
-        })
-        .map(|s| {
-            s.dynamic[slot] = Default::default();
-            s.uid
-        })
-        .collect();
-    for uid in inactive {
-        cancel_dynamic(st, uid, Some(client));
-    }
-    for (uid, items, dynamic) in &plan {
-        if items.is_some_and(|min| chars >= min) {
-            ensure_loaded(lua, st, *uid, false);
+    let mut active = Vec::with_capacity(plan.len());
+    let mut run = vec![false; initial.rules.len()];
+    let mut jobs = Vec::new();
+    {
+        let sources = st.sources.borrow();
+        for i in plan {
+            let s = &sources[i];
+            let rule = &initial.rules[i];
+            let items = rule.items.is_some_and(|min| chars >= min);
+            run[i] = rule.dynamic.is_some_and(|min| chars >= min);
+            if items || run[i] {
+                active.push(i);
+            }
+            let load = items && s.needs_load();
+            let query = run[i] && (s.dynamic[slot].request == 0 || s.dynamic[slot].text != text);
+            if load || query {
+                jobs.push((s.uid, load, query));
+            }
         }
-        if dynamic.is_some_and(|min| chars >= min) {
-            run_dynamic(lua, st, *uid, client, text);
+    }
+    cancel_inactive(st, client, &run);
+    for (uid, load, query) in jobs {
+        if load {
+            ensure_loaded(lua, st, uid, client == Client::Remote);
+        }
+        if query {
+            run_dynamic(lua, st, uid, client, text);
         }
     }
 
     let tune = tuning(st);
-    let weight_map = st.opt("search.weights");
-    let reserve_map = st.opt("search.reserve");
+    let current = policy(st);
+    // Providers may add or remove sources while answering.
+    if !Rc::ptr_eq(&initial, &current) {
+        let mut remap = vec![None; initial.rules.len()];
+        for (uid, &old) in &initial.by_uid {
+            remap[old] = current.by_uid.get(uid).copied();
+        }
+        active = active
+            .into_iter()
+            .filter_map(|i| remap[i])
+            .filter(|&i| {
+                let r = &current.rules[i];
+                if rooted {
+                    r.eligible(chars)
+                } else {
+                    !r.disabled
+                }
+            })
+            .collect();
+    }
     let pattern = Pattern::tuned(text, &tune);
     let mut refs = Vec::new();
     let mut rows = Vec::new();
@@ -449,11 +513,6 @@ pub fn query(
         let sources = st.sources.borrow();
         let frec = st.frecency.borrow();
         let mut matcher = st.matcher.borrow_mut();
-        let active: Vec<usize> = plan
-            .iter()
-            .filter(|p| p.1.is_some_and(|min| chars >= min) || p.2.is_some_and(|min| chars >= min))
-            .filter_map(|p| sources.iter().position(|s| s.uid == p.0))
-            .collect();
         let alias_query = pattern.as_ref().map_or("", |p| p.lower.as_str());
         let mut first_owner: Option<&str> = None;
         let mut conflict = false;
@@ -467,7 +526,7 @@ pub fn query(
                 ] {
                     if let Some(rows) = index.get(alias_query) {
                         for &row in rows {
-                            let id = items[row].id.as_ref();
+                            let id = items[row].identity();
                             if first_owner.is_some_and(|first| first != id) {
                                 conflict = true;
                                 break 'owners;
@@ -483,36 +542,6 @@ pub fn query(
         } else {
             Vec::new()
         };
-        let weights: Vec<Option<f32>> =
-            if pattern.is_some() && weight_map.as_object().is_some_and(|m| !m.is_empty()) {
-                sources
-                    .iter()
-                    .map(|s| lookup(&weight_map, s, &sources).and_then(super::rank::weight))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        let priorities: Vec<usize> = if rooted && pattern.is_some() && !order.is_empty() {
-            sources
-                .iter()
-                .map(|s| {
-                    order
-                        .iter()
-                        .position(|n| named(n, s, &sources))
-                        .unwrap_or(usize::MAX)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let reserves: Vec<usize> = if rooted && pattern.is_some() && order.is_empty() {
-            sources
-                .iter()
-                .map(|s| lookup(&reserve_map, s, &sources).unwrap_or(0.0) as usize)
-                .collect()
-        } else {
-            Vec::new()
-        };
         let scope = Scope {
             pattern: pattern.as_ref(),
             rooted,
@@ -521,9 +550,10 @@ pub fn query(
             browse: st.opt_is("launcher.empty", "all"),
             limit,
             tune: &tune,
-            weights: &weights,
-            priorities: &priorities,
-            reserves: &reserves,
+            weights: &current.weights,
+            priorities: &current.priorities,
+            reserves: if rooted { &current.reserves } else { &[] },
+            favorites: &current.favorites,
             client,
         };
         let (hits, n, seen) = {
@@ -566,16 +596,16 @@ pub fn query(
         total = n;
         scanned = seen;
         let highlight = st.opt_bool("appearance.highlight_matches", true);
-        let tables: Vec<(Option<Table>, Option<Table>)> = active
-            .iter()
-            .map(|&i| {
-                let s = &sources[i];
-                let get = |k: &Option<mlua::RegistryKey>| {
-                    k.as_ref().and_then(|k| lua.registry_value(k).ok())
-                };
-                (get(&s.table), get(&s.dynamic[slot].table))
-            })
-            .collect();
+        if client == Client::Remote {
+            let mut results = st.results.borrow_mut();
+            let loading = &mut results[slot].loading;
+            loading.clear();
+            loading.extend(
+                active
+                    .iter()
+                    .filter_map(|&i| sources[i].loading.then_some(sources[i].uid)),
+            );
+        }
         for h in &hits {
             let s = &sources[h.src as usize];
             let it = if h.dynamic {
@@ -584,9 +614,9 @@ pub fn query(
                 &s.items[h.idx as usize]
             };
             let table = if h.dynamic {
-                &tables[h.order as usize].1
+                &s.dynamic[slot].table
             } else {
-                &tables[h.order as usize].0
+                &s.table
             };
             let mut hl = Vec::new();
             if let (Some(p), true, false) = (&pattern, highlight, h.dynamic) {
@@ -622,6 +652,7 @@ pub fn query(
                 hl,
                 item: table
                     .as_ref()
+                    .and_then(|key| lua.registry_value::<Table>(key).ok())
                     .and_then(|t| t.raw_get::<LV>(h.idx as usize + 1).ok()),
             });
             refs.push(ResultRef {
@@ -695,6 +726,7 @@ pub fn query(
             },
         );
         put(&mut out, "mark", &field("mark"));
+        put(&mut out, "shortcut", &field("shortcut"));
         put(&mut out, "matched_alias", &row.matched_alias);
         put(&mut out, "alias_match", row.alias_match);
         if let Some(t) = t {
@@ -711,6 +743,7 @@ pub fn query(
         }
         let explicit = field("section");
         let section = match row.section {
+            Section::Favorite => "Favorites".to_string(),
             Section::Suggested => "Suggestions".to_string(),
             Section::Source => row.source_title.clone(),
             Section::Fallback => format!("Use “{text}” with"),
@@ -718,6 +751,13 @@ pub fn query(
         };
         put(&mut out, "section", &section);
         if let Some(t) = t {
+            if matches!(
+                t.raw_get::<LV>("disabled"),
+                Ok(LV::String(_) | LV::Boolean(true))
+            ) && matches!(t.raw_get::<LV>("fix"), Ok(LV::Function(_)))
+            {
+                out.push_str(",\"fixable\":true");
+            }
             match t.raw_get::<LV>("disabled") {
                 Ok(LV::String(s)) => put(&mut out, "disabled", &s.to_string_lossy()),
                 Ok(LV::Boolean(true)) => put(&mut out, "disabled", "Not available on this Mac"),
@@ -771,36 +811,293 @@ fn spans(lua: &Lua, raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{register_source, remove_source};
+    use crate::engine::{register_source, remove_source, test_state as state};
     use crate::options::OptionDef;
-    use crate::paths::Paths;
-    use crate::state::Spawner;
     use serde_json::{json, Value};
-    use std::sync::mpsc;
+
+    fn option(st: &State, key: &str, value: Value) {
+        st.options.borrow_mut().define(OptionDef {
+            key: key.into(),
+            default: value,
+            ..Default::default()
+        });
+        crate::engine::option_changed(st, key);
+    }
+
+    fn rows(lua: &Lua, st: &State, text: &str, limit: usize) -> Vec<Value> {
+        let output = query(lua, st, Client::Ui, text, Some(limit), 1);
+        let mut result: Value = serde_json::from_str(&output).unwrap();
+        serde_json::from_value(result["items"].take()).unwrap()
+    }
+
+    #[test]
+    fn favorites_keep_order_and_separate_usage_by_path() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let st = state();
+        register_source(
+            &lua,
+            &st,
+            lua.load(
+                r#"return {name="local", items={
+            {title="Same", file="/a"}, {title="Same", file="/b"},
+            {title="Else", id="else", shortcut="cmd+k"},
+            {title="Missing", id="x", disabled="Install", fix=function() end}
+        }}"#,
+            )
+            .eval()?,
+        )?;
+        option(&st, "launcher.favorites", json!(["x", "else", "/a", "/a"]));
+        option(&st, "launcher.suggestions", json!(1));
+        for id in ["/a", "/b"] {
+            st.frecency
+                .borrow_mut()
+                .record(&format!("local\u{1f}{id}"), "s");
+        }
+        let list = rows(&lua, &st, "", 10);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["shortcut"], "cmd+k");
+        assert_eq!(list[1]["section"], "Favorites");
+        assert_eq!(list[2]["section"], "Suggestions");
+        assert_eq!(list[2]["id"], "local\u{1e}/b");
+        assert_eq!(rows(&lua, &st, "", 10), list);
+        option(&st, "launcher.favorites", json!(["/a", "else"]));
+        assert_eq!(rows(&lua, &st, "", 1), [list[1].clone()]);
+        assert_eq!(rows(&lua, &st, "Missing", 1)[0]["fixable"], true);
+        assert!(rows(&lua, &st, "Else", 1)[0]["section"].is_null());
+        option(&st, "search.hidden", json!(["Local"]));
+        assert!(rows(&lua, &st, "", 10).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn remote_empty_search_waits_for_active_static_favorites_only() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let st = state();
+        let noop = lua.create_function(|_, ()| Ok(()))?;
+        st.tramp.replace(Some(crate::state::Trampolines {
+            run: noop.clone(),
+            query: noop.clone(),
+            cancel_query: noop,
+            items: lua
+                .load("return function(_, set) publish = set end")
+                .eval()?,
+        }));
+        let uid = register_source(
+            &lua,
+            &st,
+            lua.load("return {name='pins',items=function() end}")
+                .eval()?,
+        )?;
+        register_source(
+            &lua,
+            &st,
+            lua.load("return {name='other',prefix='?',items={}}")
+                .eval()?,
+        )?;
+        option(&st, "launcher.favorites", json!(["/one"]));
+        let remote = |text| query(&lua, &st, Client::Remote, text, None, 1);
+        let pending = || crate::engine::query_activity(&st, Client::Remote).pending;
+        remote("");
+        assert!(pending());
+        remote("?x");
+        assert!(!pending());
+        remote("");
+        assert!(pending());
+        lua.load("publish({{title='One',file='/one'}})").exec()?;
+        assert!(!pending());
+        let result: Value = serde_json::from_str(&remote("")).unwrap();
+        assert_eq!(result["items"][0]["section"], "Favorites");
+        remove_source(&lua, &st, uid);
+        st.tramp.take();
+        Ok(())
+    }
+
+    #[test]
+    fn prefix_visibility_and_debounce_follow_the_latest_query() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let st = state();
+        register_source(
+            &lua,
+            &st,
+            lua.load("return {name='smile', prefix='😎', debounce=3600, query=function() end}")
+                .eval()?,
+        )?;
+        assert_eq!(query_prefix(&st, "  😎work"), (3, 6));
+        for i in 0..100 {
+            rows(&lua, &st, &format!("  😎{i}"), 1);
+            assert_eq!(st.timers.borrow().len(), 1);
+        }
+        query(&lua, &st, Client::Remote, "😎remote", Some(1), 1);
+        assert_eq!(st.timers.borrow().len(), 2);
+        cancel_inactive(&st, Client::Ui, &[]);
+        assert_eq!(st.timers.borrow().len(), 1);
+        option(&st, "search.disabled", json!(["smile"]));
+        assert_eq!(query_prefix(&st, "😎work"), (0, 0));
+        assert!(st.timers.borrow().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn visibility_and_order_follow_live_source_names_and_minimum_lengths() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let st = state();
+        option(&st, "search.hidden", json!(["File"]));
+        option(&st, "search.order", json!(["two", "one"]));
+        for spec in [
+            "return {name='one', title='File', items={'Find Me'}}",
+            "return {name='two', items={'Find Alternative'}}",
+            "return {name='prefix', prefix='?', items={'Find Me'}}",
+        ] {
+            register_source(&lua, &st, lua.load(spec).eval()?)?;
+        }
+        assert!(!source_eligible(&st, "one", None));
+        assert!(!source_eligible(&st, "prefix", None));
+        let uid = register_source(
+            &lua,
+            &st,
+            lua.load("return {name='File', items={}}").eval()?,
+        )?;
+        assert!(source_eligible(&st, "one", None));
+        option(&st, "search.min_query", json!({"one": 10}));
+        assert!(!direct(&lua, &st, "Find Me"));
+        assert!(st.sources.borrow()[0].loaded.is_none());
+        assert!(!source_eligible(&st, "one", Some("12345678e\u{301}")));
+        assert!(source_eligible(&st, "one", Some("123456789é")));
+        option(&st, "search.min_query", json!({}));
+        assert_eq!(rows(&lua, &st, "Find", 1)[0]["title"], "Find Alternative");
+        option(&st, "search.order", json!(["one", "two"]));
+        assert_eq!(rows(&lua, &st, "Find", 1)[0]["title"], "Find Me");
+        remove_source(&lua, &st, uid);
+        assert!(!source_eligible(&st, "one", None));
+        Ok(())
+    }
+
+    #[test]
+    fn dynamic_aliases_ignore_duplicate_owners_and_stale_publications() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let st = state();
+        register_source(&lua, &st, lua.load("return {name='static', items={{title='Find', id='same', alias='find'}, 'Zqxv test'}}").eval()?)?;
+        let uid = register_source(
+            &lua,
+            &st,
+            lua.load("return {name='dynamic', query=function() end}")
+                .eval()?,
+        )?;
+        let publish = |request, code| -> mlua::Result<bool> {
+            Ok(crate::engine::set_dynamic(
+                &lua,
+                &st,
+                uid,
+                Client::Ui,
+                request,
+                Some(lua.load(code).eval()?),
+            ))
+        };
+        let request = |text| {
+            rows(&lua, &st, text, 3);
+            st.sources.borrow()[1].dynamic[0].request
+        };
+        let first = request("find");
+        let second = request("zqxv");
+        assert!(publish(second, "return {{title='Shortcut',alias='zqxv'}}")?);
+        assert_eq!(rows(&lua, &st, "zqxv", 1)[0]["title"], "Shortcut");
+        let third = request("find");
+        assert!(!publish(first, "return {'Obsolete'}")?);
+        assert!(publish(
+            third,
+            "return {{title='Proxy',id='same',alias='find'}}"
+        )?);
+        assert_eq!(rows(&lua, &st, "find", 1)[0]["alias_match"], "exact");
+        assert_eq!(alias_conflicts(&lua, &st, false), json!([]));
+        assert!(publish(
+            third,
+            "return {{title='Distinct',id='other',alias='find'}}"
+        )?);
+        assert_eq!(rows(&lua, &st, "find", 1)[0]["alias_match"], "ambiguous");
+        assert_eq!(alias_conflicts(&lua, &st, false)[0]["alias"], "find");
+        option(&st, "search.disabled", json!(["dynamic"]));
+        assert!(!publish(third, "return {'Obsolete'}")?);
+        Ok(())
+    }
+
+    #[test]
+    fn browse_redistributes_unused_space_without_starving_small_sources() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let st = state();
+        option(&st, "launcher.empty", json!("all"));
+        option(&st, "launcher.suggestions", json!(6));
+        for (name, count) in [("many", 50), ("none", 0), ("few", 2)] {
+            let code = format!("local t={{}} for i=1,{count} do t[i]='{name}'..i end return {{name='{name}', items=t}}");
+            register_source(&lua, &st, lua.load(code).eval()?)?;
+        }
+        let list = rows(&lua, &st, "", 20);
+        assert_eq!(list.len(), 20);
+        assert_eq!(list[17]["title"], "many18");
+        assert_eq!(list[18]["title"], "few1");
+        assert_eq!(list[19]["title"], "few2");
+        Ok(())
+    }
+
+    #[test]
+    fn small_limits_keep_local_matches_and_fill_spare_slots() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let st = state();
+        register_source(
+            &lua,
+            &st,
+            lua.load("return {name='web',fallback=true,query=function() end}")
+                .eval()?,
+        )?;
+        for count in [0, 1, 3, 12] {
+            let code = format!("local items={{}} for i=1,{count} do items[i]='Local '..i end return {{name='local', items=items}}");
+            register_source(&lua, &st, lua.load(code).eval()?)?;
+            rows(&lua, &st, "local", 1);
+            let request = st.sources.borrow()[0].dynamic[0].request;
+            let uid = st.sources.borrow()[0].uid;
+            let links = lua.load("return {'Web one', 'Web two'}").eval()?;
+            assert!(crate::engine::set_dynamic(
+                &lua,
+                &st,
+                uid,
+                Client::Ui,
+                request,
+                Some(links)
+            ));
+            for limit in [1, 2, 3, 12] {
+                let list = rows(&lua, &st, "local", limit);
+                assert_eq!(list.len(), limit.min(count + 2));
+                assert!(list
+                    .iter()
+                    .take(count.min(3))
+                    .all(|r| r["title"].as_str().unwrap().starts_with("Local")));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn equivalent_titles_match_and_highlight_the_same_graphemes() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let st = state();
+        register_source(
+            &lua,
+            &st,
+            lua.load("return {name='accent',items={'Café','Cafe','Cafe\u{301}','Calendar'}}")
+                .eval()?,
+        )?;
+        let list = rows(&lua, &st, "café", 10);
+        assert_eq!(list, rows(&lua, &st, "cafe\u{301}", 10));
+        for row in list.iter().take(3) {
+            assert_eq!(row["hl"], json!([0, 1, 2, 3]));
+        }
+        Ok(())
+    }
 
     #[test]
     fn empty_query_rebuilds_after_an_inactive_source_is_removed() -> mlua::Result<()> {
         let lua = Lua::new();
-        let dir =
-            std::env::temp_dir().join(format!("zwei-empty-query-test-{}", std::process::id()));
-        let paths = Paths {
-            config: dir.clone(),
-            data: dir.clone(),
-            plugins: dir.join("plugins"),
-            state: dir.join("state"),
-            types: dir.join("types"),
-            store: dir.join("store"),
-            socket: dir.join("socket"),
-            init_lua: dir.join("init.lua"),
-            log: dir.join("log"),
-        };
-        let (tx, _rx) = mpsc::channel();
-        let st = State::new(paths, None, Spawner { tx, host: None });
-        st.options.borrow_mut().define(OptionDef {
-            key: "launcher.empty".into(),
-            default: json!("all"),
-            ..Default::default()
-        });
+        let st = state();
+        option(&st, "launcher.empty", json!("all"));
 
         let inactive = lua
             .load("return {name = 'inactive', root = false}")

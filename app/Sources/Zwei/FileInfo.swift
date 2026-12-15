@@ -39,7 +39,9 @@ final class Spec {
         func px(_ i: NSImage?) -> Int { i.map { FileInfo.whole(Double($0.size.width * $0.size.height * 16)) } ?? 0 }
         switch body {
         case .code(let a, _, _), .prose(let a): return a.length * 16
-        case .image(let i, _): return px(i)
+        case .image(let i, _):
+            let frames = (i.representations.first as? NSBitmapImageRep)?.value(forProperty: .frameCount) as? Int ?? 1
+            return px(i) * min(120, max(1, frames))
         case .media(_, let p, _): return px(p)
         case .table(let cols, let rows):
             return (rows + [cols]).reduce(4096) { $0 + $1.reduce(0) { $0 + 32 + $1.utf8.count } }
@@ -138,7 +140,7 @@ enum FileInfo {
         let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { close(fd); return nil }
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_flags & UInt32(SF_DATALESS) == 0 else { close(fd); return nil }
         let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let total = (try? h.seekToEnd()) ?? 0
         if tail && total > UInt64(max) { try? h.seek(toOffset: total - UInt64(max)) } else { try? h.seek(toOffset: 0) }
@@ -151,7 +153,8 @@ enum FileInfo {
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= structuredLimit else { return nil }
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_flags & UInt32(SF_DATALESS) == 0,
+              info.st_size <= structuredLimit else { return nil }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         var data = Data()
         // Read at most one extra byte in case the file grows after fstat.
@@ -187,11 +190,23 @@ enum FileInfo {
 
     // MARK: entry
 
+    static func revision(_ path: String) -> String? {
+        var info = stat()
+        return stat(path, &info) == 0 ? revision(info) : nil
+    }
+
+    private static func revision(_ info: stat) -> String {
+        let modified = info.st_mtimespec, changed = info.st_ctimespec
+        return "\(info.st_dev)|\(info.st_ino)|\(modified.tv_sec)|\(modified.tv_nsec)|\(changed.tv_sec)|\(changed.tv_nsec)|\(info.st_size)|\(info.st_flags)"
+    }
+
     static func load(_ path: String, archiveContents: Bool, depth: Int = 0) -> Spec {
         let url = URL(fileURLWithPath: path)
+        var info = stat()
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey, .fileSizeKey,
-                                         .contentModificationDateKey, .creationDateKey, .contentTypeKey, .localizedTypeDescriptionKey]
-        guard let rv = try? url.resourceValues(forKeys: keys) else {
+                                         .contentModificationDateKey, .creationDateKey, .contentTypeKey, .localizedTypeDescriptionKey,
+                                         .ubiquitousItemDownloadingStatusKey]
+        guard lstat(path, &info) == 0, let rv = try? url.resourceValues(forKeys: keys) else {
             let s = Spec()
             s.title = url.lastPathComponent
             s.subtitle = "File not found"
@@ -199,11 +214,18 @@ enum FileInfo {
             return s
         }
         guard !Preview.cancelled else { return Spec() }
-        var info = stat()
-        let regular = lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
-        let modified = info.st_mtimespec, changed = info.st_ctimespec
-        let revision = "\(info.st_dev)|\(info.st_ino)|\(modified.tv_sec)|\(modified.tv_nsec)|\(changed.tv_sec)|\(changed.tv_nsec)|\(info.st_size)"
-        let stamp = "\(path)|\(revision)|\(size)|\(Syntax.fontName)|\(theme.previewKey)|\(archiveContents)|\(Preview.context?.highlight ?? true)" as NSString
+        let regular = info.st_mode & S_IFMT == S_IFREG
+        let type = rv.contentType ?? .data
+        let local = Icons.downloaded(rv, info)
+        guard local, regular || rv.isDirectory == true || rv.isSymbolicLink == true else {
+            let s = Spec()
+            s.file = path
+            s.title = url.lastPathComponent
+            s.subtitle = local ? "Special file" : "Download in Finder to preview"
+            s.icon = local ? NSWorkspace.shared.icon(for: type) : NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: nil)
+            return s
+        }
+        let stamp = "\(path)|\(revision(info))|\(size)|\(Syntax.fontName)|\(theme.previewKey)|\(archiveContents)|\(Preview.context?.highlight ?? true)" as NSString
         if regular, let hit = cache.object(forKey: stamp) { return hit }
         if rv.isSymbolicLink == true || rv.isAliasFile == true && rv.isDirectory != true {
             let target = rv.isSymbolicLink == true ? (try? FileManager.default.destinationOfSymbolicLink(atPath: path)).map {
@@ -226,17 +248,17 @@ enum FileInfo {
         let s = Spec()
         s.title = url.lastPathComponent
         s.file = path
-        let type = rv.contentType ?? .data
         let kind = rv.localizedTypeDescription ?? type.localizedDescription ?? "Document"
         let ext = url.pathExtension.lowercased()
         var sub = [kind]
         if rv.isDirectory != true || rv.isPackage == true, let n = rv.fileSize { sub.append(bytes(Int64(n))) }
         if let m = date(rv.contentModificationDate) { sub.append(m) }
         s.subtitle = sub.joined(separator: " · ")
-        s.icon = Icons.image("file:" + path, size: 36) ?? icon(path)
+        s.icon = type.conforms(to: .image) ? NSWorkspace.shared.icon(for: type) : Icons.image("file:" + path, size: 36) ?? icon(path)
         guard !Preview.cancelled, regular || rv.isDirectory == true else { return s }
         do {
             try fill(s, path: path, url: url, ext: ext, type: type, rv: rv, archiveContents: archiveContents)
+            if type.conforms(to: .image), case let .image(img, _) = s.body { s.icon = img }
         } catch {
             s.add("Error", error.localizedDescription)
         }
@@ -383,44 +405,49 @@ enum FileInfo {
             let c = [",", ";", "\t", "|"].max { a, b in first.filter { String($0) == a }.count < first.filter { String($0) == b }.count }!
             return Character(c)
         }()
+        let limit = 500, columns = 64
         var rows: [[String]] = []
-        var row: [String] = [], field = "", quoted = false
+        var row: [String] = [], field = "", quoted = false, pending = false
+        var fields = 0, width = 0, total = 0
+        func finishField() {
+            if total <= limit && fields < columns { row.append(field) }
+            fields += 1
+            field = ""
+        }
+        func finishRow() {
+            finishField()
+            if total <= limit { rows.append(row) }
+            if total == 0 { width = fields }
+            total += 1
+            row = []
+            fields = 0
+            pending = false
+        }
         var it = t.makeIterator()
-        var total = 0
-        while let c = it.next() {
-            if row.count > 4096 {
-                s.add("Note", "Too many columns for a table")
-                return source(s, url, lang: "csv")
-            }
+        while var c = it.next() {
+            pending = true
             if quoted {
-                if c == "\"" {
-                    if let n = it.next() {
-                        if n == "\"" { field.append("\"") } else {
-                            quoted = false
-                            if n == sep { row.append(field); field = "" } else if n == "\n" || n == "\r\n" { row.append(field); field = ""; total += 1; if rows.count < 500 { rows.append(row) }; row = [] } else { field.append(n) }
-                        }
-                    } else { quoted = false }
-                } else { field.append(c) }
+                guard c == "\"" else { field.append(c); continue }
+                guard let n = it.next() else { break }
+                if n == "\"" { field.append(n); continue }
+                quoted = false
+                c = n
             } else if c == "\"" && field.isEmpty {
                 quoted = true
-            } else if c == sep {
-                row.append(field); field = ""
-            } else if c == "\n" || c == "\r\n" {
-                row.append(field); field = ""
-                total += 1
-                if rows.count < 500 { rows.append(row) }
-                row = []
-            } else if c != "\r" {
-                field.append(c)
+                continue
             }
+            if c == sep { finishField() }
+            else if c.isNewline { finishRow() }
+            else { field.append(c) }
         }
-        if !field.isEmpty || !row.isEmpty { row.append(field); rows.append(row); total += 1 }
-        guard let head = rows.first else { return }
-        s.add("Rows", (more ? "\(total - 1)+" : "\(total - 1)"))
-        s.add("Columns", "\(head.count)")
+        if pending && !more { finishRow() }
+        guard let head = rows.first else { return source(s, url, lang: "csv") }
+        s.add("Rows", "\(total - 1)" + (more ? "+" : ""))
+        s.add("Columns", "\(width)")
         s.add("Delimiter", sep == "\t" ? "Tab" : String(sep))
-        if head.count > 64 { s.add("Showing", "First 64 columns") }
-        s.body = .table(Array(head.prefix(64)), rows.dropFirst().map { Array($0.prefix(64)) })
+        let shown = [total > limit + 1 || more ? "\(rows.count - 1) rows" : nil, width > columns ? "\(columns) columns" : nil].compactMap { $0 }
+        if !shown.isEmpty { s.add("Showing", "First " + shown.joined(separator: " · ")) }
+        s.body = .table(head, Array(rows.dropFirst()))
     }
 
     private static func markdown(_ s: Spec, _ url: URL) {
@@ -443,15 +470,38 @@ enum FileInfo {
 
     // MARK: media
 
+    private static func thumbnail(_ src: CGImageSource, _ url: URL, frames: Int, pixels: Double) -> NSImage? {
+        if (2...120).contains(frames), pixels > 0, pixels * Double(frames) <= 8_000_000,
+           url.pathExtension.lowercased() == "gif", let animated = NSImage(contentsOf: url) { return animated }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: 1400]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    static func previewImage(_ url: URL) -> NSImage? {
+        guard Icons.localFile(url) else { return nil }
+        if let src = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+            let pixels = (p?[kCGImagePropertyPixelWidth] as? Double ?? 0) * (p?[kCGImagePropertyPixelHeight] as? Double ?? 0)
+            return thumbnail(src, url, frames: CGImageSourceGetCount(src), pixels: pixels)
+        }
+        return Icons.image("image:" + url.path, size: 700)
+    }
+
     private static func image(_ s: Spec, _ url: URL) {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return }
         let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
         let w = p[kCGImagePropertyPixelWidth] as? Int ?? 0, h = p[kCGImagePropertyPixelHeight] as? Int ?? 0
         let o = p[kCGImagePropertyOrientation] as? Int ?? 1
         let (dw, dh) = o >= 5 ? (h, w) : (w, h)
-        if dw > 0 { s.add("Dimensions", "\(dw) × \(dh)" + (dw * dh >= 1_000_000 ? String(format: " (%.1f MP)", Double(dw * dh) / 1e6) : "")) }
+        let pixels = Double(max(0, dw)) * Double(max(0, dh))
+        if pixels > 0 { s.add("Dimensions", "\(dw) × \(dh)" + (pixels >= 1_000_000 ? String(format: " (%.1f MP)", pixels / 1e6) : "")) }
         let frames = CGImageSourceGetCount(src)
         if frames > 1 { s.add("Frames", "\(frames)") }
+        if frames > 1, url.pathExtension.lowercased() == "gif", frames > 120 || pixels * Double(frames) > 8_000_000 || pixels == 0 {
+            s.add("Showing", "First frame · Play in Quick Look")
+        }
         var space = [p[kCGImagePropertyColorModel] as? String, p[kCGImagePropertyProfileName] as? String].compactMap { $0 }
         if let depth = p[kCGImagePropertyDepth] as? Int { space.append("\(depth)-bit") }
         if p[kCGImagePropertyHasAlpha] as? Bool == true { space.append("Alpha") }
@@ -478,14 +528,8 @@ enum FileInfo {
             if let alt = gps[kCGImagePropertyGPSAltitude] as? Double { loc += String(format: " · %d m", whole(alt)) }
             s.add("Location", loc)
         }
-        if frames > 1 && url.pathExtension.lowercased() == "gif", let img = NSImage(contentsOf: url) {
+        if let img = thumbnail(src, url, frames: frames, pixels: pixels) {
             s.body = .image(img, frame: false)
-            return
-        }
-        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                                     kCGImageSourceThumbnailMaxPixelSize: 1400]
-        if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
-            s.body = .image(NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)), frame: false)
         }
     }
 
@@ -670,7 +714,8 @@ enum FileInfo {
         for case let f as URL in e {
             guard live(), DispatchTime.now() < deadline else { partial = true; break }
             let v = try? f.resourceValues(forKeys: keys)
-            guard let size = v?.totalFileAllocatedSize ?? v?.fileAllocatedSize else { partial = true; continue }
+            guard let size = v?.totalFileAllocatedSize ?? v?.fileAllocatedSize,
+                  size >= 0, Int64(size) <= Int64.max - total else { partial = true; continue }
             total += Int64(size)
         }
         if partial { return total > 0 ? "At least " + bytes(total) : "Unavailable" }
@@ -688,7 +733,8 @@ enum FileInfo {
         s.add("Architecture", names.count == 2 ? "Universal" : names.first)
         let (signer, team) = codesign(url)
         let store = FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/_MASReceipt/receipt").path)
-        s.add("Signed by", store ? "Mac App Store" : signer?.replacingOccurrences(of: "Developer ID Application: ", with: ""))
+        s.add("Signature", signer?.replacingOccurrences(of: "Developer ID Application: ", with: ""))
+        if store { s.add("Store receipt", "Present") }
         if let team, !(signer ?? "").contains(team) { s.add("Team", team) }
         if let cat = info["LSApplicationCategoryType"] as? String {
             s.add("Category", cat.replacingOccurrences(of: "public.app-category.", with: "").split(separator: "-").map { $0.capitalized }.joined(separator: " "))
@@ -808,24 +854,34 @@ enum FileInfo {
 
     // MARK: Apple formats
 
-    static func tree(_ v: Any, _ indent: String = "", _ out: inout String, depth: Int = 0) {
-        guard out.utf8.count < codeLimit else { return }
+    @discardableResult
+    static func tree(_ v: Any, _ indent: String = "", _ out: inout String, depth: Int = 0) -> Bool {
+        func append(_ line: String) -> Bool {
+            let left = codeLimit - out.utf8.count
+            guard line.utf8.count <= left else {
+                if left > 3 { out += String(decoding: line.utf8.prefix(left - 3), as: UTF8.self) }
+                return false
+            }
+            out += line
+            return true
+        }
+        guard depth < 64, out.utf8.count < codeLimit, !Preview.cancelled else { return false }
         if let d = v as? [String: Any] {
             for k in d.keys.sorted() {
                 let x = d[k]!
                 if x is [String: Any] || x is [Any] {
-                    out += "\(indent)\(k):\((x as? [Any])?.isEmpty == true ? " []" : (x as? [String: Any])?.isEmpty == true ? " {}" : "")\n"
-                    tree(x, indent + "  ", &out, depth: depth + 1)
-                } else { out += "\(indent)\(k): \(scalar(x))\n" }
+                    let empty = (x as? [Any])?.isEmpty == true ? " []" : (x as? [String: Any])?.isEmpty == true ? " {}" : ""
+                    guard append("\(indent)\(k):\(empty)\n"), tree(x, indent + "  ", &out, depth: depth + 1) else { return false }
+                } else if !append("\(indent)\(k): \(scalar(x))\n") { return false }
             }
         } else if let a = v as? [Any] {
             for x in a {
                 if x is [String: Any] || x is [Any] {
-                    out += "\(indent)-\n"
-                    tree(x, indent + "  ", &out, depth: depth + 1)
-                } else { out += "\(indent)- \(scalar(x))\n" }
+                    guard append("\(indent)-\n"), tree(x, indent + "  ", &out, depth: depth + 1) else { return false }
+                } else if !append("\(indent)- \(scalar(x))\n") { return false }
             }
-        } else { out += indent + scalar(v) + "\n" }
+        } else { return append(indent + scalar(v) + "\n") }
+        return true
     }
 
     static func scalar(_ v: Any) -> String {
@@ -872,7 +928,7 @@ enum FileInfo {
             return
         }
         var out = ""
-        tree(v, "", &out)
+        if !tree(v, "", &out) { s.add("Showing", "Partial property list") }
         s.body = code(out, lang: "yaml")
     }
 
@@ -885,7 +941,7 @@ enum FileInfo {
         s.add("Language", lang.flatMap { Locale.current.localizedString(forIdentifier: $0) })
         if url.pathExtension == "stringsdict" {
             var out = ""
-            tree(v, "", &out)
+            if !tree(v, "", &out) { s.add("Showing", "Partial property list") }
             s.body = code(out, lang: "yaml")
             return
         }
@@ -913,14 +969,14 @@ enum FileInfo {
 
     private static func profile(_ s: Spec, _ url: URL) {
         guard let raw = structuredData(url), !raw.isEmpty else { return }
-        var data = raw, signed = false
+        var data = raw, cms = false
         if !(raw.starts(with: Array("<?xml".utf8)) || raw.starts(with: Array("bplist".utf8))) {
             var dec: CMSDecoder?
             if CMSDecoderCreate(&dec) == errSecSuccess, let dec {
                 _ = raw.withUnsafeBytes { CMSDecoderUpdateMessage(dec, $0.baseAddress!, raw.count) }
                 CMSDecoderFinalizeMessage(dec)
                 var out: CFData?
-                if CMSDecoderCopyContent(dec, &out) == errSecSuccess, let out { data = out as Data; signed = true }
+                if CMSDecoderCopyContent(dec, &out) == errSecSuccess, let out { data = out as Data; cms = true }
             }
         }
         guard data.count <= structuredLimit,
@@ -929,7 +985,7 @@ enum FileInfo {
         s.add("Organization", p["PayloadOrganization"] as? String)
         s.add("Identifier", p["PayloadIdentifier"] as? String)
         s.add("Description", p["PayloadDescription"] as? String)
-        s.add("Signed", signed ? "Yes" : "No")
+        s.add("Format", cms ? "CMS container" : "Property list")
         if p["PayloadRemovalDisallowed"] as? Bool == true { s.add("Removal", "Not allowed") }
         let names: [String: String] = ["com.apple.wifi.managed": "Wi-Fi", "com.apple.vpn.managed": "VPN", "com.apple.security.root": "Root Certificate",
                                        "com.apple.security.pkcs1": "Certificate", "com.apple.security.pkcs12": "Identity", "com.apple.mdm": "Device Management",
@@ -1027,6 +1083,15 @@ enum FileInfo {
         if let sig = run("/usr/bin/codesign", ["-dv", url.path], stderr: true), sig.contains("Identifier=") { s.add("Signed", "Yes") }
     }
 
+    static func installSize(_ kilobytes: [String]) -> Int64? {
+        var total: Int64 = 0
+        for value in kilobytes {
+            guard let n = Int64(value), n >= 0, n <= (Int64.max - total) / 1024 else { return nil }
+            total += n * 1024
+        }
+        return total > 0 ? total : nil
+    }
+
     private static func pkg(_ s: Spec, _ url: URL) {
         if let sig = run("/usr/sbin/pkgutil", ["--check-signature", url.path], timeout: 5) {
             let lines = sig.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -1047,8 +1112,7 @@ enum FileInfo {
         if !xml.isEmpty {
             if let t = xml.components(separatedBy: "<title>").dropFirst().first?.components(separatedBy: "</title>").first { s.add("Title", t) }
             let ids = attr(xml, "pkg-ref", "id"), vers = attr(xml, "pkg-ref", "version"), kb = attr(xml, "pkg-ref", "installKBytes")
-            let total = kb.compactMap { Int64($0) }.reduce(0, +)
-            if total > 0 { s.add("Installs", bytes(total * 1024)) }
+            s.add("Installs", installSize(kb).map(bytes))
             var seen = Set<String>()
             var rows: [ListRow] = []
             for (i, id) in ids.enumerated() where seen.insert(id).inserted {
@@ -1060,7 +1124,7 @@ enum FileInfo {
             s.add("Identifier", attr(info, "pkg-info", "identifier").first)
             s.add("Version", attr(info, "pkg-info", "version").first)
             s.add("Location", attr(info, "pkg-info", "install-location").first)
-            if let kb = attr(info, "payload", "installKBytes").first.flatMap({ Int64($0) }) { s.add("Installs", bytes(kb * 1024)) }
+            s.add("Installs", installSize(attr(info, "payload", "installKBytes")).map(bytes))
             s.add("Files", attr(info, "payload", "numberOfFiles").first)
             let scripts = attr(info, "preinstall", "file") + attr(info, "postinstall", "file")
             if !scripts.isEmpty { s.add("Scripts", scripts.joined(separator: ", ")) }
@@ -1108,20 +1172,20 @@ enum FileInfo {
         return out
     }
 
-    /// One formatter per (UTC, date-only) shape, local to the calling thread.
-    static func icsDate(_ v: String) -> Date? {
+    static func icsDate(_ v: String, zone: TimeZone = .current) -> Date? {
         let z = v.hasSuffix("Z")
         let raw = z ? String(v.dropLast()) : v
-        let key = "zwei.ics.\(z).\(raw.count == 8)"
+        let key = "zwei.ics.\(raw.count == 8)"
         let td = Thread.current.threadDictionary
         let f = td[key] as? DateFormatter ?? {
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
-            if z { f.timeZone = TimeZone(identifier: "UTC") }
             f.dateFormat = raw.count == 8 ? "yyyyMMdd" : "yyyyMMdd'T'HHmmss"
             td[key] = f
             return f
         }()
+        let target = z ? TimeZone.gmt : zone
+        if f.timeZone != target { f.timeZone = target }
         return f.date(from: raw)
     }
 
@@ -1144,7 +1208,12 @@ enum FileInfo {
             if l == "END:VEVENT" { if let c = cur { events.append(c) }; cur = nil; continue }
             if l.hasPrefix("X-WR-CALNAME:") { s.add("Calendar", String(l.dropFirst(13))) }
             guard cur != nil, let colon = l.firstIndex(of: ":") else { continue }
-            let key = String(l[..<colon].split(separator: ";").first ?? "")
+            let head = l[..<colon].split(separator: ";")
+            let key = String(head.first ?? "").uppercased()
+            if key == "DTSTART" || key == "DTEND",
+               let tz = head.dropFirst().first(where: { $0.uppercased().hasPrefix("TZID=") }) {
+                cur?[key + ".zone"] = tz.dropFirst(5).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            }
             var val = String(l[l.index(after: colon)...]).replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\,", with: ",").replacingOccurrences(of: "\\;", with: ";")
             if key == "ORGANIZER", let cn = l[..<colon].components(separatedBy: "CN=").dropFirst().first { val = String(cn.split(separator: ";").first ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
             cur?[key] = val
@@ -1152,16 +1221,27 @@ enum FileInfo {
         let df = DateIntervalFormatter()
         df.dateStyle = .medium
         df.timeStyle = .short
-        func when(_ e: [String: String]) -> String {
-            guard let a = e["DTSTART"].flatMap(icsDate) else { return "" }
-            let allDay = e["DTSTART"]?.count == 8
-            if allDay { df.timeStyle = .none } else { df.timeStyle = .short }
-            return df.string(from: a, to: e["DTEND"].flatMap(icsDate) ?? a)
+        func when(_ e: [String: String]) -> (Date, String) {
+            let name = e["DTSTART.zone"]
+            let zone = name.map { TimeZone(identifier: $0) ?? .gmt } ?? .current
+            guard let start = e["DTSTART"], let a = icsDate(start, zone: zone) else { return (.distantFuture, "") }
+            let endZone = e["DTEND.zone"].flatMap(TimeZone.init(identifier:)) ?? zone
+            var b = e["DTEND"].flatMap { icsDate($0, zone: endZone) } ?? a
+            let allDay = start.count == 8
+            if allDay, e["DTEND"]?.count == 8, b > a {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = zone
+                b = calendar.date(byAdding: .day, value: -1, to: b) ?? a
+            }
+            df.timeZone = zone
+            df.timeStyle = allDay ? .none : .short
+            let label = allDay ? "" : name.map { " · " + $0 } ?? ""
+            return (a, df.string(from: a, to: max(a, b)) + label)
         }
         s.add("Events", "\(events.count)")
         if events.count == 1, let e = events.first {
             s.title = e["SUMMARY"] ?? s.title
-            s.add("When", when(e))
+            s.add("When", when(e).1)
             s.add("Where", e["LOCATION"])
             s.add("Repeats", e["RRULE"].map { $0.components(separatedBy: "FREQ=").dropFirst().first?.split(separator: ";").first.map { String($0).capitalized } ?? $0 })
             s.add("Organizer", e["ORGANIZER"])
@@ -1170,9 +1250,12 @@ enum FileInfo {
             return
         }
         let cal = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)
-        s.body = .list(events.sorted { ($0["DTSTART"] ?? "") < ($1["DTSTART"] ?? "") }.map {
-            ListRow(icon: cal, title: $0["SUMMARY"] ?? "Untitled", detail: [when($0), $0["LOCATION"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-        })
+        let rows = events.map { e -> (Date, ListRow) in
+            let (date, label) = when(e)
+            let detail = [label, e["LOCATION"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            return (date, ListRow(icon: cal, title: e["SUMMARY"] ?? "Untitled", detail: detail))
+        }
+        s.body = .list(rows.sorted { $0.0 < $1.0 }.map(\.1))
     }
 
     private static func contact(_ s: Spec, _ url: URL) {
@@ -1316,10 +1399,6 @@ enum FileInfo {
         s.body = .prose(NSAttributedString(string: text.trimmingCharacters(in: .whitespacesAndNewlines),
                                            attributes: [.font: theme.makeFont(13), .foregroundColor: theme.text]))
     }
-}
-
-extension String {
-    func ifEmpty(_ s: String) -> String { isEmpty ? s : self }
 }
 
 extension Syntax {

@@ -15,6 +15,7 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
     }
     let title: String
     var moved: ((Position) -> Void)?
+    var shouldMove: (() -> Bool)?
     private let name: String
     private let width: CGFloat
     private let split: NSSplitViewController
@@ -58,10 +59,16 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
     private var maxWidth: CGFloat { max(Self.minWidth, min(420, ((owner?.frame.width ?? 0) * 0.4).rounded())) }
     private var widthKey: String { name + ".width" }
 
+    private var saveWidth: DispatchWorkItem?
+
     @objc private func resized() {
         guard let item, !item.isCollapsed else { return }
         let w = controller.view.frame.width
-        if w >= Self.minWidth { UserDefaults.standard.set(Double(w), forKey: widthKey) }
+        guard w >= Self.minWidth else { return }
+        saveWidth?.cancel()
+        let work = DispatchWorkItem { [widthKey] in UserDefaults.standard.set(Double(w), forKey: widthKey) }
+        saveWidth = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     @objc private func windowResized() { item?.maximumThickness = maxWidth }
@@ -89,7 +96,7 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
     }
 
     func move(_ p: Position) {
-        guard p != position else { return }
+        guard p != position, shouldMove?() != false else { return }
         position = p
         moved?(p)
         UserDefaults.standard.set(p.rawValue, forKey: name)
@@ -130,6 +137,9 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
                 p.minSize = NSSize(width: 155, height: 135)
                 p.setFrameAutosaveName(name)
                 panel = p
+            }
+            if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(p.frame) }) {
+                p.setFrameOrigin(NSPoint(x: owner.frame.minX + 60, y: owner.frame.midY - 160))
             }
             p.contentViewController = controller
             owner.addChildWindow(p, ordered: .above)

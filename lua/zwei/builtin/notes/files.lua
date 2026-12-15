@@ -17,9 +17,9 @@ end
 
 local function filename(title)
   local name = zwei.str.trim(title:gsub("[%z\1-\31/:%\\]", "-")):gsub("^%.+", "")
+  if #name > 200 then name = name:sub(1, utf8.offset(name, 0, 201) - 1) end
   name = name:gsub("[.%s]+$", "")
   if name == "" then name = "Untitled" end
-  while #name > 200 do name = name:sub(1, utf8.offset(name, -1) - 1) end
   return name
 end
 
@@ -85,7 +85,7 @@ function M.save(p, original, text)
   return fs.write(p, text)
 end
 
-local function scan(dir)
+local function scan(dir, pins)
   local entries, err = fs.list(dir)
   if err then
     if fs.exists(dir) then return nil, err end
@@ -101,6 +101,7 @@ local function scan(dir)
     end
   end
   table.sort(rows, function(a, b)
+    if pins and pins[a.path] ~= pins[b.path] then return pins[a.path] == true end
     if a.mtime ~= b.mtime then return a.mtime > b.mtime end
     return a.path < b.path
   end)
@@ -112,8 +113,36 @@ function M.lower(s)
   return s:lower()
 end
 
+local function search(notes, a)
+  local hits = {}
+  for _, e in ipairs(notes) do
+    if not a.pinned or a.pins[e.path] then
+      local text = M.read(e.path, M.max)
+      if text then
+        local at = 1
+        for _, term in ipairs(a.terms) do
+          at = zwei.str._find(text, term)
+          if not at then break end
+        end
+        if at then
+          e.excerpt = zwei.str._excerpt(text, at)
+          if at >= M.sample then
+            local start = utf8.offset(text, 0, at - 1024)
+            local stop = utf8.offset(text, 0, math.min(at + 3072, #text + 1))
+            e.context = "…" .. text:sub(start, stop - 1) .. (stop <= #text and "…" or "")
+          end
+          hits[#hits + 1] = e
+          if #hits == 120 then break end
+        end
+      end
+    end
+  end
+  return hits
+end
+
 function M.work(a)
-  local notes, err = scan(a.dir)
+  local notes, err = scan(a.dir, a.pins)
+  if notes and a.terms then return { notes = search(notes, a) } end
   if notes then
     for i, e in ipairs(notes) do
       e.match = M.lower(e.title)

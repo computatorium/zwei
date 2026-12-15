@@ -47,7 +47,8 @@ end
 function M.uniq(t, key)
   local seen, out = {}, {}
   for _, v in ipairs(t) do
-    local k = key and v[key] or v
+    local k = v
+    if key ~= nil and v[key] ~= nil then k = v[key] end
     if not seen[k] then
       seen[k] = true
       out[#out + 1] = v
@@ -201,7 +202,8 @@ function M.max(t, key) return pick(t, key, function(a, b) return a > b end) end
 function M.group(t, key)
   local out = {}
   for _, v in ipairs(t) do
-    local k = type(key) == "function" and key(v) or M.get(v, key)
+    local k
+    if type(key) == "function" then k = key(v) else k = M.get(v, key) end
     if k ~= nil then
       local list = out[k]
       if not list then

@@ -16,7 +16,7 @@ enum SwitcherNativeTabs {
         func match(_ snapshot: Group, at index: Int) -> AXUIElement? {
             guard CFEqual(window, snapshot.window), CFEqual(element, snapshot.element),
                   tabs.count == snapshot.tabs.count, tabs.indices.contains(index),
-                  CFEqual(tabs[index].element, snapshot.tabs[index].element)
+                  zip(tabs, snapshot.tabs).allSatisfy({ CFEqual($0.element, $1.element) })
             else { return nil }
             return tabs[index].element
         }
@@ -56,19 +56,12 @@ enum SwitcherNativeTabs {
     }
 
     static func select(_ index: Int, in snapshot: Group, app: NSRunningApplication) -> Bool {
-        guard !app.isTerminated, AXIsProcessTrusted(),
+        guard app.isActive, !app.isTerminated, AXIsProcessTrusted(),
               let current = group(in: snapshot.window), let target = current.match(snapshot, at: index) else { return false }
+        if current.tabs[index].selected { return true }
         var actions: CFArray?
         guard AXUIElementCopyActionNames(target, &actions) == .success,
-              (actions as? [String])?.contains(kAXPressAction) == true else { return false }
-        if (AX.attr(current.window, kAXMinimizedAttribute) as? Bool) == true,
-           AXUIElementSetAttributeValue(current.window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) != .success {
-            return false
-        }
-        if app.isHidden { _ = app.unhide() }
-        guard AX.raise(current.window, in: Switcher.axApp(app.processIdentifier)),
-              let front = group(in: current.window), let tab = front.match(snapshot, at: index), !app.isTerminated
-        else { return false }
-        return AXUIElementPerformAction(tab, kAXPressAction as CFString) == .success
+              (actions as? [String])?.contains(kAXPressAction) == true, app.isActive else { return false }
+        return AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
     }
 }

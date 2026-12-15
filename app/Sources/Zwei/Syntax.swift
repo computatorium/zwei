@@ -513,7 +513,9 @@ final class Lexer {
     }
 
     @inline(__always) func at(_ i: Int) -> UInt16 { i >= 0 && i < n ? u[i] : 0 }
-    @inline(__always) func put(_ a: Int, _ b: Int, _ t: Tok) { if b > a && t != .plain { spans.append(Span(a: Int32(a), b: Int32(b), t: t)) } }
+    @inline(__always) func put(_ a: Int, _ b: Int, _ t: Tok) {
+        if a >= 0 && min(b, n) > a && t != .plain { spans.append(Span(a: Int32(a), b: Int32(min(b, n)), t: t)) }
+    }
     @inline(__always) static func digit(_ c: UInt16) -> Bool { c >= 48 && c <= 57 }
     @inline(__always) static func alpha(_ c: UInt16) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c > 127 }
     @inline(__always) static func hex(_ c: UInt16) -> Bool { digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
@@ -521,11 +523,19 @@ final class Lexer {
     @inline(__always) static func upper(_ c: UInt16) -> Bool { c >= 65 && c <= 90 }
 
     func starts(_ s: [UInt16], _ i: Int) -> Bool {
-        guard i + s.count <= n else { return false }
+        guard i >= 0, i <= n - s.count else { return false }
         for k in 0..<s.count where u[i + k] != s[k] { return false }
         return true
     }
-    func starts(_ s: String, _ i: Int) -> Bool { starts(Array(s.utf16), i) }
+    func starts(_ s: String, _ i: Int) -> Bool {
+        guard i >= 0 else { return false }
+        var j = i
+        for c in s.utf16 {
+            guard j < n, u[j] == c else { return false }
+            j += 1
+        }
+        return true
+    }
     func eol(_ i: Int, _ e: Int) -> Int {
         var j = i
         while j < e && u[j] != 10 { j += 1 }
@@ -1084,6 +1094,7 @@ final class Lexer {
                     put(i, min(e, j + 1 + h), .string)
                     return min(e, j + 1 + h)
                 }
+                if h > 1 { return min(e, i + h - 1) }
             }
         case "rust":
             if c == 114 || c == 98 || c == 99 {
@@ -1125,6 +1136,7 @@ final class Lexer {
                     if starts("\"\"\"", k) { return string(l, Str("\"\"\"", esc: false, multi: true, interp: interp ? "{" : nil), i, e, skip: k - i) }
                     return string(l, Str("\"", esc: !verb, multi: verb, interp: interp ? "{" : nil), i, e, skip: k - i)
                 }
+                if k > i + 1 { return min(e, k - 1) }
             }
         case "dart":
             if c == 114, at(i + 1) == 34 || at(i + 1) == 39, i == 0 || !Lexer.alpha(u[i - 1]) {
@@ -1223,12 +1235,17 @@ final class Lexer {
         return e
     }
 
+    func urlEnd(_ i: Int, _ e: Int) -> Int {
+        var j = i
+        while j < e && !Lexer.space(u[j]) && u[j] != 10 && u[j] != 34 && u[j] != 62 && u[j] != 41 { j += 1 }
+        return j
+    }
+
     func urls(_ s: Int, _ e: Int) {
         var i = s
         while i < e {
             if u[i] == 104 && (starts("https://", i) || starts("http://", i)) && (i == s || !Lexer.alpha(u[i - 1])) {
-                var j = i
-                while j < e && !Lexer.space(u[j]) && u[j] != 10 && u[j] != 34 && u[j] != 62 && u[j] != 41 { j += 1 }
+                let j = urlEnd(i, e)
                 put(i, j, .url)
                 i = j
                 continue
@@ -1407,7 +1424,12 @@ final class Lexer {
                 let w = word(i, j)
                 if ["true", "false", "yes", "no", "on", "off", "null", "inf", "nan"].contains(w.lowercased()) { put(i, j, .keyword) }
                 else if at(skipSpace(j, b)) == 61 { put(i, j, .decl) }
-                else { urls(i, eol(i, b)) }
+                else if (w == "https" || w == "http") && starts("://", j) {
+                    let end = urlEnd(j, b)
+                    put(i, end, .url)
+                    i = end
+                    continue
+                }
                 i = j
                 continue
             }
@@ -1748,6 +1770,8 @@ final class Lexer {
 
     func inline(_ a: Int, _ b: Int) {
         var i = a
+        // Bound rescans on lines full of nested or unclosed brackets.
+        var lookahead = (b - a) * 12, tags = true
         while i < b {
             let c = u[i]
             if c == 92 && i + 1 < b && !Lexer.alpha(u[i + 1]) { put(i, i + 2, .escape); i += 2; continue }
@@ -1787,9 +1811,10 @@ final class Lexer {
                 i = min(b, j + 2)
                 continue
             }
-            if c == 91 || c == 33 && at(i + 1) == 91 {
+            if lookahead > 0, c == 91 || c == 33 && at(i + 1) == 91 {
                 let o = c == 33 ? i + 1 : i
                 let m = match(o, b, 91, 93)
+                lookahead -= m - o
                 if m < b && at(m + 1) == 40 {
                     let p = match(m + 1, b, 40, 41)
                     put(i, o + 1, .punct)
@@ -1808,7 +1833,7 @@ final class Lexer {
                     continue
                 }
             }
-            if c == 60 && (starts("<http", i) || Lexer.alpha(at(i + 1)) || at(i + 1) == 47) {
+            if tags && c == 60 && (Lexer.alpha(at(i + 1)) || at(i + 1) == 47) {
                 var j = i + 1
                 while j < b && u[j] != 62 && u[j] != 10 { j += 1 }
                 if j < b {
@@ -1816,6 +1841,7 @@ final class Lexer {
                     i = j + 1
                     continue
                 }
+                tags = false
             }
             if c == 104 && (starts("https://", i) || starts("http://", i)) {
                 var j = i
@@ -1952,6 +1978,7 @@ final class Lexer {
             let le = eol(i, e)
             var j = i
             var first = true
+            var lookahead = (le - i) * 12
             while j < le {
                 let c = u[j]
                 if Lexer.digit(c) {
@@ -1993,8 +2020,9 @@ final class Lexer {
                     continue
                 }
                 if c == 34 { j = string(nil, Str("\""), j, le); continue }
-                if c == 91 {
+                if c == 91 && lookahead > 0 {
                     let m = match(j, le, 91, 93)
+                    lookahead -= m - j
                     if m < le {
                         let w = word(j + 1, m)
                         if let t = Lexer.levels[w.uppercased()] { put(j, m + 1, t) } else if Lexer.digit(at(j + 1)) { put(j, m + 1, .comment) } else { put(j, m + 1, .attr) }
@@ -2056,6 +2084,9 @@ final class Lexer {
     }
 
     func makeVars(_ a: Int, _ b: Int) {
+        depth += 1
+        defer { depth -= 1 }
+        guard depth < 64 else { return }
         var i = a
         while i < b {
             if u[i] == 36 {
@@ -2174,7 +2205,7 @@ final class Lexer {
                 i = j
                 continue
             }
-            if !math && Lexer.alpha(c) && at(skipSpace(ident(i, e), e)) == 61 && (i == s || u[i - 1] == 10 || Lexer.space(u[i - 1])) {
+            if !math && Lexer.alpha(c) && (i == s || u[i - 1] == 10 || Lexer.space(u[i - 1])) && at(skipSpace(ident(i, e), e)) == 61 {
                 let j = ident(i, e)
                 put(i, j, .decl)
                 i = j
@@ -2187,6 +2218,9 @@ final class Lexer {
     }
 
     func typst(_ s: Int, _ e: Int) {
+        depth += 1
+        defer { depth -= 1 }
+        guard depth < 64 else { return }
         var i = s
         var lineStart = true
         let codeLang = Syntax.langs["typstc"]!

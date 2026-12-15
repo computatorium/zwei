@@ -2,6 +2,8 @@ local u = require("zwei.kit").util
 
 local ID <const> = "com.microsoft.teams2"
 
+local links <const> = require "zwei.kit.links"
+
 local function users(s) return (s:gsub("%s*[,;]%s*", ",")) end
 
 return {
@@ -17,6 +19,6 @@ return {
     { "call", "Start Call", params = { { "users", "string", hint = "emails, comma separated" } },
       run = function(p) zwei.open(zwei.url.build("msteams:/l/call/0/0", { users = users(p.users) })) end },
     { "join", "Join Meeting", params = { { "url", "url", "Meeting Link" } },
-      run = function(p) zwei.open((p.url:gsub("^https://teams%.microsoft%.com", "msteams:"))) end },
+      run = function(p) return zwei.open(u.need(links.teams(p.url), "Use a Teams meeting link")) end },
   },
 }

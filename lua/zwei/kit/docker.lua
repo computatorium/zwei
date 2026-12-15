@@ -25,10 +25,10 @@ local function container(c)
     actions = {
       { "Restart", key = "cmd+r", icon = "symbol:arrow.clockwise", run = op("restart") },
       { "Logs", key = "cmd+l", icon = "symbol:text.alignleft", run = function()
-        u.term("docker logs -f --tail 200 " .. zwei.str.shell(c.Names))
+        u.term("docker logs -f --tail 200 " .. zwei.str.shell(c.ID))
       end },
       { "Shell", key = "cmd+t", icon = "symbol:terminal", disabled = not up and "Not running", run = function()
-        u.term("docker exec -it " .. zwei.str.shell(c.Names) .. " sh -c 'command -v bash >/dev/null && exec bash || exec sh'")
+        u.term("docker exec -it " .. zwei.str.shell(c.ID) .. " sh -c 'command -v bash >/dev/null && exec bash || exec sh'")
       end },
       { "Copy ID", key = "cmd+c", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(c.ID) end },
     },

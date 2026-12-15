@@ -10,8 +10,8 @@ return {
       run = function()
         local a, err = zwei.app.open(ID, { wait = 2 })
         if not a then error(err or "Freeform didn't open", 0) end
-        a:focus()
-        a:click { "File", "New Board" }
+        local ok, why = a:click { "File", "New Board" }
+        u.need(ok, why or "Could not choose File › New Board")
       end },
   },
 }

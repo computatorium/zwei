@@ -150,7 +150,16 @@ enum Keys {
         case "down": return String(UnicodeScalar(NSDownArrowFunctionKey)!)
         case "left": return String(UnicodeScalar(NSLeftArrowFunctionKey)!)
         case "right": return String(UnicodeScalar(NSRightArrowFunctionKey)!)
-        default: return key.count == 1 ? key : ""
+        case "home": return String(UnicodeScalar(NSHomeFunctionKey)!)
+        case "end": return String(UnicodeScalar(NSEndFunctionKey)!)
+        case "pageup": return String(UnicodeScalar(NSPageUpFunctionKey)!)
+        case "pagedown": return String(UnicodeScalar(NSPageDownFunctionKey)!)
+        case "forwarddelete": return String(UnicodeScalar(NSDeleteFunctionKey)!)
+        default:
+            if key.hasPrefix("f"), let n = Int(key.dropFirst()), (1...35).contains(n) {
+                return String(UnicodeScalar(NSF1FunctionKey + n - 1)!)
+            }
+            return key.count == 1 ? key : ""
         }
     }
 }
@@ -160,12 +169,12 @@ enum Hotkeys {
     private struct Binding {
         let id: String
         let chord: String
-        let exclusive: Bool
         let code: UInt32
         let mods: UInt32
         let ref: EventHotKeyRef
     }
     private static var refs: [UInt32: Binding] = [:]
+    private static var pending: [String: String] = [:]
     private static let signature = OSType(0x5A574549)
     private static var next: UInt32 = 1
     private static var installed = false
@@ -219,6 +228,15 @@ enum Hotkeys {
         }
     }
 
+    static func conflict(_ chord: String, except id: String) -> String? {
+        guard let combo = combination(chord) else { return "Choose a valid keyboard shortcut" }
+        if systemUses(chord) { return "macOS already uses this shortcut" }
+        if refs.values.contains(where: { $0.id != id && $0.code == combo.code && $0.mods == combo.mods }) {
+            return "Zwei already uses this shortcut"
+        }
+        return nil
+    }
+
     static func bind(_ id: String, _ chord: String, exclusive: Bool = false) -> Bool {
         guard install() else { return false }
         if !exclusive { unbind(id) }
@@ -230,12 +248,13 @@ enum Hotkeys {
         guard RegisterEventHotKey(combo.code, combo.mods, hkID, GetApplicationEventTarget(), options, &ref) == noErr,
               let ref else { return false }
         unbind(id)
-        refs[next] = Binding(id: id, chord: chord, exclusive: exclusive, code: combo.code, mods: combo.mods, ref: ref)
+        refs[next] = Binding(id: id, chord: chord, code: combo.code, mods: combo.mods, ref: ref)
         next += 1
         return true
     }
 
     static func unbind(_ id: String) {
+        pending[id] = nil
         for (n, entry) in refs where entry.id == id {
             UnregisterEventHotKey(entry.ref)
             refs[n] = nil
@@ -243,12 +262,24 @@ enum Hotkeys {
     }
 
     static func rebind() {
-        for entry in refs.values where combination(entry.chord).map({ $0.code != entry.code }) ?? false {
-            _ = bind(entry.id, entry.chord, exclusive: entry.exclusive)
+        var moving = pending
+        for entry in refs.values where combination(entry.chord)?.code != entry.code {
+            moving[entry.id] = entry.chord
+        }
+        // A layout change can swap two key codes. Release both before claiming either.
+        for id in moving.keys { unbind(id) }
+        if moving.removeValue(forKey: "launcher") != nil { AppDelegate.shared?.refreshLauncherShortcut() }
+        for (id, chord) in moving where systemUses(chord) || !bind(id, chord) {
+            pending[id] = chord
+            Log.warn("Shortcut unavailable on this keyboard layout: \(chord)")
+        }
+        if let chord = pending.values.first {
+            Toast.show("\(Keys.display(chord)) is unavailable on this keyboard layout.", kind: "warn")
         }
     }
 
     static func reset() {
+        pending.removeAll()
         for (n, entry) in refs where entry.id != "launcher" {
             UnregisterEventHotKey(entry.ref)
             refs[n] = nil

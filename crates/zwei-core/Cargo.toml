@@ -2,6 +2,7 @@
 name = "zwei-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Zwei launcher engine: Lua runtime, fuzzy index, config, plugins, IPC"
 

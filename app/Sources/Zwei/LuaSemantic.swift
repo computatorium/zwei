@@ -441,7 +441,6 @@ private struct LuaParser {
         }
         expect("(")
         enter(previous.end)
-        defer { leave(eof ? token.end + 1 : token.start) }
         if let selfType, let index = stack.last {
             let receiver = LuaSymbol(type: selfType)
             scopes[index].bindings.append(.init(name: "self", symbol: receiver, start: previous.end))
@@ -462,6 +461,7 @@ private struct LuaParser {
         functionReturns.append([])
         block(["end"])
         let inferred = functionReturns.removeLast()
+        leave(eof ? token.end + 1 : token.start)
         expect("end")
         let returns = ann.filter { $0.hasPrefix("return ") }.reversed().flatMap {
             LuaSemanticLibrary.splitTypes(String($0.dropFirst(7)))

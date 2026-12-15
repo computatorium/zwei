@@ -29,7 +29,7 @@ struct Fail: LocalizedError {
     var errorDescription: String? { msg }
 }
 
-/// Compiled AppleScript and JXA, cached by source and run on one serial queue per target app.
+/// Run scripts for the same app serially. Rare targets share a queue.
 enum OSA {
     final class Lane {
         let q: DispatchQueue
@@ -51,6 +51,10 @@ enum OSA {
         lock.lock()
         defer { lock.unlock() }
         if let l = lanes[key] { return l }
+        if lanes.count >= 24 || key.utf8.count > 256 {
+            key = "any"
+            if let l = lanes[key] { return l }
+        }
         let l = Lane(key)
         lanes[key] = l
         return l
@@ -69,11 +73,14 @@ enum OSA {
 
     static func run(_ src: String, js: Bool, args: [String], lane l: Lane) throws -> String {
         let lang = js ? "JavaScript" : "AppleScript"
-        let li = l.langs[lang] ?? {
-            let li = OSALanguageInstance(language: OSALanguage(forName: lang)!)
+        let li: OSALanguageInstance
+        if let instance = l.langs[lang] {
+            li = instance
+        } else {
+            guard let language = OSALanguage(forName: lang) else { throw Fail("Could not load " + lang) }
+            li = OSALanguageInstance(language: language)
             l.langs[lang] = li
-            return li
-        }()
+        }
         var err: NSDictionary?
         let reusable = !js || src.contains("function run")
         let key = (js ? "j" : "a") + src
@@ -83,8 +90,8 @@ enum OSA {
         } else {
             s = OSAScript(source: src, from: nil, languageInstance: li, using: [])
             guard s.compileAndReturnError(&err) else { throw Fail(message(err)) }
-            if reusable {
-                if l.scripts.count > 256 { l.scripts.removeAll() }
+            if reusable, src.utf8.count <= 32_768 {
+                if l.scripts.count >= 32, let old = l.scripts.keys.first { l.scripts[old] = nil }
                 l.scripts[key] = s
             }
         }

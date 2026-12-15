@@ -34,6 +34,14 @@ In Graph, use the toolbox to find blocks and the inspector to edit the selected 
 
 When a block is selected, a new block is placed to its right and connected to it. Blocks for apps that aren't installed are dimmed.
 
+### Collect values with a form
+
+Try **Collect Project Brief** in Templates, or add a **Designed Form** block to your workflow and switch to **Design**. Each workflow can have one designed form. Use **Initialize Form** if an older block is empty.
+
+Select a field and give it a **State Key** such as `project`. Choose **Submit** for the button’s **On Click** or the field’s **On Return**. The next block can use `{input.project}`. **Cancel** passes the original input through the `no` output. **Preview** tests the form without running the rest of your workflow.
+
+If the form changed in Lua while you were editing, use **Save Form Draft as JSON** in the Design actions menu to keep your tree before reverting.
+
 ### Pass text from the launcher
 
 For a workflow named **Say Hello**, set the **Command** title to `Say Hello`, connect its output to **Toast**, and set the Toast text to `Hello from {input}`.
@@ -79,14 +87,15 @@ Select a block to edit it in the inspector: its name and each of its fields. Lis
 | ⌘L | Tidy Up |
 | ⌘0 | Zoom to Fit |
 | ⌘= and ⌘- | Zoom in and out |
-| Space or Return | Add a block |
+| Space or Return | Add a block after the selection |
+| ⌘K | Choose an output and connect it to a new or existing block |
 | Escape | Deselect |
 
 Scroll or Option-drag to pan; pinch or ⌘-scroll to zoom. Drag any selected block to move the whole selection. Blocks snap to the grid; hold ⌘ while dragging to place them freely. Drag blocks onto the toolbox to delete them.
 
 ## Run and debug
 
-**Run** saves the workflow and runs its **Run Manually** blocks, or all triggers if there are no manual starts. While the editor is open, each block lights up as it runs: yellow while running, then the accent color when done, with a pulse along its wires. A block that fails turns red and its error appears in a banner. Hover a block to see the last value it produced.
+**Run** saves the workflow and runs its **Run Manually** blocks, or all triggers if there are no manual starts. While the editor is open, each block lights up as it runs: yellow while running, then the accent color when done, with a pulse along the selected output. A block that fails turns red and its error appears in a banner. Hover a block to see the last value it produced.
 
 From Terminal:
 
@@ -104,7 +113,7 @@ After **Secret**, a secret **Ask** prompt or an app action marked secret, Zwei h
 | Block | Starts the workflow |
 | --- | --- |
 | Run Manually | When you click Run |
-| Hotkey | When you press a shortcut |
+| Hotkey | When you press a shortcut globally, only in one app or everywhere except that app |
 | Command | When you choose it in the launcher. It appears under Workflows and gets what you typed |
 | Every | On an interval, such as `1h` |
 | Time of Day | At a time, such as `09:00`, every day, on weekdays or on weekends |
@@ -114,7 +123,9 @@ After **Secret**, a secret **Ask** prompt or an app action marked secret, Zwei h
 | Folder Changed | When files change in a folder |
 | Link | When a `zwei://route?input=…` link is opened and you allow it |
 
-A workflow can have several triggers.
+A workflow can have several triggers. In **Hotkey**, choose an **App** to keep the shortcut available to other apps. **Except this app** reverses the filter. Set **Input** to **app name** or **bundle id** to pass the front app to the first block.
+
+The **Pomodoro Focus** template listens to `pomodoro.start` and `pomodoro.stop` for work sessions. Create a Shortcut called **Set Focus** that accepts `on` or `off` as text. Both Focus steps use **Managed**, which needs Full Disk Access to check Focus status. It leaves an existing Focus alone and turns off the mode it enabled when the session pauses, ends or is skipped. Changing to a different mode leaves that mode active.
 
 ## Blocks
 
@@ -131,6 +142,7 @@ The full list with every field is in the [Block Reference](blocks.md).
 
 Every block has an output called `out`. Some have more:
 
+- Selection continues on `no` when nothing is selected.
 - If, Confirm, Filter and similar tests continue on `no` when the test fails.
 - For Each, Repeat and While run their body from `out`, then continue on `done`.
 - Try runs its body from `out` and continues on `err` if it fails.
@@ -148,7 +160,7 @@ Text fields expand placeholders in braces:
 | `{input.path}` | A field of the input |
 | `{var.name}` or `{name}` | A variable set with Set Variable |
 | `{count}` | The number of items in the input |
-| `{clip}` | The clipboard |
+| `{clip}` | Clipboard text, blank for private or temporary copies, ignored apps, sign-in codes and headless runs. Use **Clipboard** to explicitly read the clipboard. |
 | `{date}`, `{time}`, `{now}` | The current date and time |
 | `{flow}` | The workflow's name |
 
@@ -166,11 +178,12 @@ local f = flow.new { name = "Search Selection", icon = "magnifyingglass" }
 
 local key = f:hotkey { "ctrl+alt+s" }
 local selection = f:selection {}
-local check = f:when { "input ~= nil and input ~= ''" }
+local check = f:when { "type(input) == 'string'" }
 local search = f:open { "https://duckduckgo.com/?q={input|url}" }
 local none = f:toast { "Nothing selected" }
 
 f:wire(key, selection, check, search)
+f:wire(selection.no, none)
 f:wire(check.no, none)
 
 return f

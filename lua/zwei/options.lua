@@ -1,6 +1,7 @@
 local N <const> = _zwei_native
 
 local core = {}
+local appearance = {}
 
 local at = {}
 
@@ -48,6 +49,10 @@ local function opt(key, default, o)
     if o[k] == nil then o[k] = v end
   end
   N.opt_define(o)
+  if o.page == "appearance" and (key:match("^appearance%.") or key == "launcher.preview") and
+     (o.choices or type(default) == "boolean" or o.min and o.max or o.type == "color" or o.type == "font") then
+    appearance[#appearance + 1] = key
+  end
 end
 
 page("launcher", "General", "gearshape", 1)
@@ -55,6 +60,7 @@ section("launcher", nil, "Startup")
 opt("launcher.login", true, { title = "Open at Login" })
 section("launcher", nil, "Hotkeys")
 opt("launcher.hotkey", "cmd+space", { type = "hotkey", title = "Show Zwei" })
+place("zwei.hotkey.", { page = "launcher", group = "Hotkeys" })
 section("launcher", nil, "Window")
 opt("launcher.hide_on_blur", true, { title = "Hide When Unfocused" })
 opt("launcher.reset_on_show", true, { title = "Start at Root" })
@@ -63,6 +69,7 @@ section("launcher", nil, "Query")
 opt("launcher.clear_on_hide", true, { title = "Clear Query on Hide" })
 opt("launcher.remember_for", "10m", { type = "duration", title = "Keep Query For" })
 opt("launcher.select_on_show", false, { title = "Select Query When Shown" })
+opt("launcher.history", 50, { min = 0, max = 200, title = "Recent Searches in Memory", desc = "Set to zero to forget searches." })
 section("launcher", nil, "Results")
 opt("launcher.max_results", 50, { min = 5, max = 200, title = "Maximum Results" })
 opt("launcher.suggestions", 6, { min = 0, max = 20, title = "Suggestions" })
@@ -84,6 +91,12 @@ opt("search.rank.alias", 400, { type = "number", min = 0, max = 1000, step = 10,
 opt("search.rank.keywords", 0.7, { type = "number", min = 0, max = 1, step = 0.05, unit = "×", title = "Keyword Match" })
 section("search", "Ranking", "Learning")
 opt("search.learn", true, { title = "Learn From Choices" })
+section("search", "Personal", "Favorites")
+opt("launcher.favorites", {}, { type = "list", title = "Favorites" })
+section("search", "Personal", "Saved Searches")
+opt("launcher.searches", {}, { type = "map", title = "Saved Searches" })
+section("search", "Personal", "Hotkeys")
+opt("launcher.shortcuts", {}, { type = "map", title = "Command and App Hotkeys" })
 section("search", "Sources", "Sources")
 opt("search.disabled", {}, { type = "list", provider = "sources", title = "Disabled Sources" })
 opt("search.hidden", {}, { type = "list", provider = "sources", title = "Hidden From Main Search" })
@@ -94,10 +107,11 @@ opt("search.min_query", {}, { type = "map", title = "Minimum Query Lengths" })
 section("search", "Aliases & Keywords", "Aliases")
 opt("launcher.aliases", {
   fs = "Search Files", find = "Search Files", cb = "Clipboard History", clip = "Clipboard History",
+  ["recent files"] = "Search Files", ["open downloads"] = "Recent Downloads",
   snip = "Snippets", tdm = "Toggle Dark Mode", dark = "Toggle Dark Mode", wifi = "Toggle Wi-Fi",
   bt = "Toggle Bluetooth", hf = "Toggle Hidden Files", mute = "Toggle Mute", volup = "Volume Up",
   voldown = "Volume Down", pp = "Play / Pause", next = "Next Track", prev = "Previous Track",
-  np = "Now Playing", out = "Sound Output", lock = "Lock Screen", ls = "Lock Screen",
+  np = "Now Playing", out = "Sound Output", mic = "Sound Input", lock = "Lock Screen", ls = "Lock Screen",
   sleep = "Sleep", sd = "Sleep Displays", sleepdisplays = "Sleep Displays", restart = "Restart",
   shutdown = "Shut Down", logout = "Log Out", lo = "Log Out", screensaver = "Screen Saver",
   ss = "Screen Saver", et = "Empty Trash", emptytrash = "Empty Trash", ejectall = "Eject All Disks",
@@ -108,15 +122,18 @@ opt("launcher.aliases", {
   lh = "Left Half", rh = "Right Half", th = "Top Half", bh = "Bottom Half", max = "Maximize",
   ctr = "Center", nd = "Next Display", pd = "Previous Display",
   cal = "Calendar", sp = "System Settings", am = "Activity Monitor", term = "Terminal",
+  iterm2 = "iTerm", vscode = "Visual Studio Code", ["vs code"] = "Visual Studio Code",
+  tabs = "Search Tabs", switch = "Show App Switcher", ["window switcher"] = "Show App Switcher",
+  ip = "Copy Local IP Address", ["my ip"] = "Copy Local IP Address", ["mac settings"] = "System Settings",
   wf = "Workflows", nwf = "New Workflow", pomo = "Pomodoro", focus = "Start Focus", brk = "Start Break",
   caf = "Caffeinate", decaf = "Decaffeinate", ttt = "Tic-Tac-Toe", c4 = "Connect Four",
   zs = "Settings", prefs = "Settings", rl = "Reload Config", ec = "Edit Config", pkg = "Packages",
-  log = "Open Log", up = "Check for Updates",
+  log = "Open Log", up = "Check for Updates", update = "Check for Updates",
 }, { type = "map", title = "Aliases" })
 section("search", "Aliases & Keywords", "Keywords")
 opt("launcher.keywords", {
   fs = "'", f = "'", find = "'", open = "'", file = "'",
-  sh = ">", cmd = ">", lua = "=",
+  sh = ">", cmd = ">", lua = "=", emoji = ":",
   go = "g", google = "g", duck = "ddg", wiki = "w", wp = "w", youtube = "yt", github = "gh",
   map = "maps", translate = "tr", amazon = "amz", reddit = "r", twitter = "x", wolfram = "wa",
   perplexity = "pplx", chatgpt = "gpt", claude = "cl", imdb = "imdb", ebay = "ebay", mdn = "mdn",
@@ -160,12 +177,21 @@ opt("appearance.screen", "mouse", { choices = { "mouse", "active", "primary", "s
 section("appearance", "Results", "Rows")
 opt("appearance.density", "compact", { choices = { "comfortable", "compact", "dense" } })
 opt("appearance.selection_radius", 12, { min = 0, max = 36, unit = "pt", title = "Selection Corner Radius" })
+opt("appearance.row_separators", "none", { choices = { "none", "inset", "full" }, title = "Row Separators" })
 opt("appearance.icons", true, { title = "Show Icons" })
 opt("appearance.icon_style", "plain", { choices = { "plain", "tile" }, title = "Custom Command Symbols" })
 opt("appearance.subtitles", true, { title = "Show Subtitles" })
+opt("appearance.file_breadcrumbs", "automatic", { choices = { "automatic", "always", "never" }, title = "File Breadcrumbs" })
 opt("appearance.subtitle_position", "inline", { choices = { "inline", "stacked" }, title = "Subtitle Position" })
 opt("appearance.badges", true, { title = "Show Badges" })
+opt("appearance.aliases", true, { title = "Show Aliases" })
+opt("appearance.shortcuts", true, { title = "Show Keyboard Shortcuts" })
+opt("appearance.shortcut_style", "grouped", { choices = {
+  { value = "grouped", title = "Grouped" }, { value = "individual", title = "Individual Keys" },
+  { value = "plain", title = "Plain Text" },
+}, title = "Shortcut Style" })
 opt("appearance.sections", true, { title = "Section Headers" })
+opt("appearance.section_icons", true, { title = "Section Icons" })
 opt("appearance.scrollbar", "overlay", { choices = { "overlay", "always", "hidden" }, title = "Scroll Bar" })
 for _, d in ipairs { { "comfortable", 46, 34 }, { "compact", 38, 28 }, { "dense", 30, 22 } } do
   local name = d[1]:gsub("^%l", string.upper)
@@ -204,7 +230,9 @@ for _, k in ipairs { { "number", "Numbers" }, { "operator", "Operators" }, { "un
 end
 section("appearance", "Motion", "Motion")
 opt("appearance.motion", 1, { type = "number", min = 0, max = 2, step = 0.1, unit = "×", title = "Animation Duration" })
-opt("appearance.motion_style", "fluid", { choices = { "fluid", "snappy", "subtle" }, title = "Animation Style" })
+opt("appearance.motion_style", "fluid", { choices = {
+  "fluid", "snappy", "subtle", { value = "fade", title = "Fade Only" },
+}, title = "Animation Style" })
 opt("appearance.animate_results", true, { title = "Animate Results" })
 opt("appearance.glide", true, { title = "Gliding Selection" })
 place("motion.", { page = "appearance", tab = "Motion", group = "Motion" })
@@ -225,6 +253,9 @@ opt("keys.vim", true, { title = "Control-J and Control-K Move" })
 opt("keys.numbers", true, { title = "Command-Number Opens Result" })
 section("keys", nil, "Launcher")
 opt("keys.actions", "cmd+k", { type = "hotkey", title = "Show Actions" })
+opt("keys.history", "ctrl+r", { type = "hotkey", title = "Recent Searches" })
+opt("keys.save_search", "cmd+s", { type = "hotkey", title = "Save Search" })
+opt("keys.preview", "shift+cmd+i", { type = "hotkey", title = "Toggle Preview" })
 opt("keys.home", "cmd+escape", { type = "hotkey", title = "Back to Root" })
 opt("keys.settings", "cmd+,", { type = "hotkey", title = "Open Settings" })
 opt("keys.close", "cmd+w", { type = "hotkey", title = "Close" })
@@ -556,7 +587,8 @@ theme("rofi", {
   separator = "#002b36", accent = "#268bd2", selection = "accent", selection_color = "#586875", selection_text = "#eee8d5",
   mono = true, position = "center", width = 600, max_rows = 12, density = "dense", padding = 10, font_size = 13,
   query_font_size = 14, subtitle_font_size = 12, corner_radius = 0, selection_radius = 0, shadow = false,
-  icons = false, subtitles = false, sections = false, footer = false, search_icon = "none",
+  icons = false, subtitles = false, file_breadcrumbs = "always", sections = false, footer = true,
+  footer_hints = true, shortcut_style = "plain", search_icon = "none",
   ["appearance.row_height.dense"] = 24, ["launcher.preview"] = "never",
   tokens = "color #d33682 #859900 #268bd2 #cb4b16 #b58900 #2aa198",
 })
@@ -569,3 +601,5 @@ theme("dmenu", {
   subtitles = false, search_icon = "none",
   tokens = "underline #5fafd7 #87af5f #af87d7 #d7af5f #d75f87 #5fd7af",
 })
+
+return appearance

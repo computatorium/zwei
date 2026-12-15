@@ -80,6 +80,7 @@ on run argv
         end repeat
       end repeat
     end repeat
+    error "Session is no longer available"
   end tell
 end run]]
 

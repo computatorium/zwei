@@ -40,23 +40,25 @@ local function thousands(s, sep)
 end
 
 ---Digits with "," and "." in either convention; unambiguous forms parse the same everywhere.
-local function numeric(s, dec)
+local function numeric(s, dec, exponent)
+  if not exponent and s:find("^%d+$") then return tonumber(s) end
+  local function number(x) return x and tonumber(exponent and x .. exponent or x) end
   s = s:gsub("_", "")
   local c, d = s:find(",[^,]*$"), s:find("%.[^.]*$")
   if c and d then
     local mark = c > d and "," or "."
     local int, frac = s:match("^(.*)%" .. mark .. "(%d+)$")
     local whole = int and thousands(int, mark == "," and "." or ",")
-    return whole and tonumber(whole .. "." .. frac)
+    return whole and number(whole .. "." .. frac)
   end
   local mark = c and "," or d and "."
-  if not mark then return tonumber(s) end
+  if not mark then return number(s) end
   local _, count = s:gsub("%" .. mark, "")
-  if count > 1 then return tonumber(thousands(s, mark)) end
+  if count > 1 then return number(thousands(s, mark)) end
   local int, frac = s:match("^(%d*)%" .. mark .. "(%d+)$")
   if not int then return nil end
-  if #frac == 3 and #int >= 1 and #int <= 3 and int:sub(1, 1) ~= "0" and mark ~= dec then return tonumber(int .. frac) end
-  return tonumber((int == "" and "0" or int) .. "." .. frac)
+  if #frac == 3 and #int >= 1 and #int <= 3 and int:sub(1, 1) ~= "0" and mark ~= dec then return number(int .. frac) end
+  return number((int == "" and "0" or int) .. "." .. frac)
 end
 
 local function lex(s, dec, env)
@@ -79,7 +81,7 @@ local function lex(s, dec, env)
     elseif fuel then
       push("id", "L/100km")
       i = i + #fuel
-    elseif c:find("%d") or (c == "." and s:find("^%d", i + 1)) then
+    elseif c:find("%d") or ((c == "." or dec == "," and c == ",") and s:find("^%d", i + 1)) then
       local b, digits = s:match("^0([xXbBoO])([%w_]+)", i)
       if b and digits:find("^[%x_]+$") then
         local clean = digits:gsub("_", "")
@@ -90,15 +92,19 @@ local function lex(s, dec, env)
         push("num", v + 0.0, { base = BASES[b] })
         i = i + 2 + #digits
       else
-        local call = stack[#stack] == "call"
+        local call = stack[#stack] == "call" and dec ~= ","
         local m = s:match(call and "^[%d_.]*" or "^[%d_.,]*", i)
         m = m:gsub("[.,_]+$", "")
         local e = s:match("^[eE][+-]?%d+", i + #m)
-        local v = numeric(m, dec)
+        local v = numeric(m, dec, e)
         if not v then return nil end
-        if e then v = v * 10 ^ tonumber(e:sub(2)) end
         local frac = not e and s:match("^/(%d+)%s+%a", i + #m)
-        if frac and m:find("^%d+$") and (#t == 0 or t[#t].k == "op") then
+        local prev = t[#t]
+        if frac and sp and prev and prev.k == "num" and v < tonumber(frac) and prev.v % 1 == 0 then
+          prev.v = prev.v + v / tonumber(frac)
+          i = i + #m + 1 + #frac
+          prev.b, sp = i - 1, false
+        elseif frac and m:find("^%d+$") and (#t == 0 or prev.k == "op" or prev.l and U.find(prev.v)) then
           push("num", v / tonumber(frac), { frac = true })
           i = i + #m + 1 + #frac
         else
@@ -111,7 +117,12 @@ local function lex(s, dec, env)
       i = i + 2
     elseif u8 and SYMBOL[u8] then
       local v = SYMBOL[u8]
-      if type(v) == "number" then push("num", v, v < 1 and { frac = true } or nil) elseif v:find("%a") then push("id", v) else push("op", v) end
+      if type(v) == "number" then
+        local prev = t[#t]
+        if prev and prev.k == "num" and prev.v % 1 == 0 then
+          prev.v, prev.b, sp = prev.v + v, i + #u8 - 1, false
+        else push("num", v, { frac = true }) end
+      elseif v:find("%a") then push("id", v) else push("op", v) end
       i = i + #u8
     elseif u8 and PRIME[u8] or c == "'" or c == '"' then
       push("id", u8 or c)
@@ -140,7 +151,7 @@ local function lex(s, dec, env)
         push("id", w)
       end
       i = j
-    elseif ("+-*/^()!%,&|~=?"):find(c, 1, true) then
+    elseif ("+-*/^()!%,;&|~=?"):find(c, 1, true) then
       if c == "(" then
         local prev = t[#t]
         stack[#stack + 1] = prev and prev.k == "id" and (FUNCS[prev.l] or funcs[prev.v]) and "call" or "group"
@@ -178,9 +189,15 @@ local function var(p, t)
   if v ~= nil then return v end
 end
 
+local MAGNITUDE <const> = { K = "k", M = "mn", B = "bn" }
+
 local function unit_of(p, t)
   if t.k ~= "id" or KEYWORD[t.l] or var(p, t) then return nil end
   local s = p.second[t.v] and U.SECOND[t.v]
+  if MAGNITUDE[t.v] and not t.sp and p.money and p.i > 1 and p.t[p.i - 1].k == "num" then
+    local a, b = p.t[p.i - 2], peek(p, 1)
+    if a and a.l and (U.find(a.v) or {}).cur or b and b.l and (U.find(b.v) or {}).cur then s = MAGNITUDE[t.v] end
+  end
   local d = U.find(s or t.v)
   if d and d.cur and not p.money then return nil end
   return d
@@ -245,7 +262,7 @@ local function read_unit(p)
   if not d then fail() end
   p.i = p.i + used
   p.units = p.units + 1
-  return d, pw * power(p)
+  return U.scaled(d, p.o), pw * power(p)
 end
 
 local function with_unit(q, d, pw)
@@ -303,11 +320,16 @@ local function operand(p, k, implicit)
   return not implicit and p.target and is_unit(p, k)
 end
 
+local function modulo(p)
+  local next = peek(p, 1)
+  return not op(next, "+") and not op(next, "-") and operand(p, 1)
+end
+
 local function binary(p)
   local t = peek(p)
   if not t then return nil end
   if t.k == "op" then
-    if t.v == "%" then return operand(p, 1) and BINARY.mod, 1 end
+    if t.v == "%" then return modulo(p) and BINARY.mod, 1 end
     return BINARY[t.v], 1
   end
   if t.k ~= "id" then return nil end
@@ -332,7 +354,7 @@ local function call(p, name, f)
   if op(peek(p), "(") then
     take(p)
     if not op(peek(p), ")") then
-      repeat args[#args + 1] = expr(p, 0) until not (op(peek(p), ",") and take(p))
+      repeat args[#args + 1] = expr(p, 0) until not ((op(peek(p), ",") or op(peek(p), ";")) and take(p))
     end
     if peek(p) then
       if not op(take(p), ")") then fail() end
@@ -342,7 +364,7 @@ local function call(p, name, f)
     if word(peek(p), "of") then take(p) end
     args[1] = expr(p, 7)
   end
-  if #args == 0 and name ~= "random" and name ~= "rand" then fail() end
+  if f == FUNCS[name] then X.check(name, #args) end
   p.ops = p.ops + 1
   local ok, q = pcall(f, table.unpack(args))
   if ok then return q end
@@ -376,7 +398,7 @@ local function postfix(p, q)
     if op(t, "!") then
       take(p)
       q, p.ops = fact(q), p.ops + 1
-    elseif (op(t, "%") and not operand(p, 1)) or word(t, "percent") or word(t, "pct") then
+    elseif (op(t, "%") and not modulo(p)) or word(t, "percent") or word(t, "pct") then
       take(p)
       if q.u or q.pct then fail() end
       q, p.ops = Q(q.n / 100, nil, true), p.ops + 1
@@ -481,6 +503,7 @@ local function prefix(p, bare)
   local t = peek(p)
   if op(t, "~") then
     take(p)
+    p.ops = p.ops + 1
     return Q(~X.int(expr(p, 7), "~"))
   end
   if op(t, "-") or op(t, "+") then
@@ -544,6 +567,21 @@ local function target(t, i, j, o)
     local s = table.concat(rest, " ")
     if PLACES[s] or s == "decimal places" or s == "decimal digits" then return { places = math.min(math.tointeger(first.v), 20) } end
   end
+  if word(first, "base") and j == i + 1 and t[j].k == "num" then
+    local n = math.tointeger(t[j].v)
+    if not n or n < 2 or n > 36 then error({ dim = true, title = "Choose a base from 2 to 36" }, 0) end
+    return { radix = n }
+  end
+  if i == j and (word(first, "timespan") or word(first, "duration")) then
+    return { mixed = { U.find("d"), U.find("h"), U.find("min"), U.find("s") } }
+  end
+  for k = i, j do
+    local x = t[k]
+    if x.k == "num" and not op(t[k - 1], "^") and not (op(t[k - 1], "-") and op(t[k - 2], "^")) then
+      error({ dim = true, title = "Use just the target unit", subtitle = "Try 1 kg in g" }, 0)
+    end
+    if x.k == "id" and o.env and o.env.vars[x.v] then fail() end
+  end
   local parts, from = {}, i
   for k = i, j + 1 do
     if k > j or word(t[k], "and") or op(t[k], ",") then
@@ -558,14 +596,16 @@ local function target(t, i, j, o)
       local d, used = lookup(p)
       if not d then break end
       p.i = p.i + used
-      defs[#defs + 1] = d
+      defs[#defs + 1] = U.scaled(d, o)
     end
     if p.i > j and #defs > 1 then
       local same = true
       for _, d in ipairs(defs) do same = same and d.dimkey == defs[1].dimkey and not d.off end
       if same then return { mixed = defs } end
     end
-    return { q = (whole(t, i, j, o, true)) }
+    local q = whole(t, i, j, o, true)
+    if q.n ~= 1 then fail() end
+    return { q = q }
   end
   local defs = {}
   for k, r in ipairs(parts) do
@@ -586,15 +626,23 @@ local function convert(src, tg)
   end
   if tg.mixed then
     if tg.mixed[1].cur then error({ dim = true, title = "Choose one target currency" }, 0) end
+    local seen = {}
+    for _, d in ipairs(tg.mixed) do
+      if d.off or d.delta or d.kind.name == "temperature" or d.scalar or seen[d.f] then
+        error({ dim = true, title = "Choose distinct units such as feet and inches" }, 0)
+      end
+      seen[d.f] = true
+    end
     table.sort(tg.mixed, function(a, b) return a.f > b.f end)
     if not src.u then fail() end
-    to(src, { { d = tg.mixed[1], p = 1 } })
+    to(src, { { d = tg.mixed[1], p = 1 } }, "convert")
     return { q = src, mixed = tg.mixed, v = si(src), src = src }
   end
   local u = tg.q.u
   if not src.u and dim(u) ~= U.ANGLE then fail() end
   if not u then fail() end
-  return { q = Q(to(src, u) / tg.q.n, u), src = src, conv = true }
+  if src.u and src.u[1].d.delta then u = X.interval(u) end
+  return { q = Q(to(src, u), u), src = src, conv = true }
 end
 
 local function attempt(t, o)
@@ -624,6 +672,7 @@ end
 local function evaluate(text, o)
   local t = lex(text, o.dec or ".", o.env)
   if not t or #t == 0 then fail() end
+  if o.work and o.work.pad then o.work.lexed, o.work.tokens = text, t end
   local ok, r = pcall(attempt, t, o)
   if ok then return r end
   if type(r) == "table" and r.dim and r ~= LIMIT then
@@ -653,17 +702,10 @@ local function strip(s)
   return s
 end
 
-local function noise(s, pad)
-  if s:find("^%d%d%d%d[-/.]%d%d?[-/.]%d%d?$") or s:find("^%d%d?[-/.]%d%d?[-/.]%d%d%d%d$") then return true end
-  if pad then return false end
-  if s:find("^%d%d?[-/.]%d%d?[-/.]%d%d%d?$") then return true end
-  if s:find("^%d%d%d%d%-%d%d$") or s:find("^%d%d%d%d%-%d%d%d%d$") or s:find("%d/%d+/%d") then return true end
-  if s:find("^%+?[%d%-]+$") then
-    local groups = {}
-    for g in s:gmatch("%d+") do groups[#groups + 1] = #g end
-    if #groups >= 3 and s:find("%d%-%d") then return true end
-    if #groups == 2 and groups[1] == 3 and groups[2] == 4 then return true end
-  end
+local function noise(s)
+  if s:find("^%d%d%d%d[-/.]%d%d?[-/.]%d%d?$") or s:find("^%d%d?[-/.]%d%d?[-/.]%d%d%d%d$")
+      or s:find("^%d%d?/%d%d?/%d%d$") then return true end
+  if s:find("^%+?[%d%-]+$") and #s >= 8 and (s:find("%d%d%d%-%d%d%d%d$") or s:find("^%d%d%d%d%-%d%d%d%d$")) then return true end
   return s:find("%f[%w]%d*1st%f[%W]") ~= nil
 end
 
@@ -711,13 +753,56 @@ local function ratio(s, o)
   end
 end
 
+local function practical(s, o)
+  local l = s:lower()
+  local split, count = l:match("()%s+split%s+(%d+)%s*%a*$")
+  if not split then split, count = l:match("()%s+split%s+between%s+(%d+)%s*%a*$") end
+  if split then
+    count = tonumber(count)
+    if count < 1 or count > 1e9 then error({ dim = true, title = "Use a positive whole number for the split" }, 0) end
+    if not (l:match("%d$") or l:match(" people$") or l:match(" ways?$")) then fail() end
+    s, l = s:sub(1, split - 1), l:sub(1, split - 1)
+  end
+  local function result(q, notes)
+    if split then
+      notes[#notes + 1] = { "Total", q }
+      q = Q(q.n / count, q.u)
+    end
+    return { q = q, notes = notes, split = count, p = { ops = 1, lits = 2, units = 0, consts = 0 } }
+  end
+  local pct, kind, dir, at = l:match("^([%d.,]+)%%%s+(%a+)%s+(%a+)%s+()")
+  if (kind == "tip" or kind == "tax" or kind == "vat") and (dir == "on" or dir == "in" or dir == "of") then
+    local v, amount = numeric(pct, o.dec or "."), value(s:sub(at), o)
+    if not v or amount.pct or amount.u and dim(amount.u) ~= U.MONEY then fail() end
+    local rate = v / 100
+    local base = dir == "in" and amount.n / (1 + rate) or amount.n
+    local extra, total = Q(base * rate, amount.u), Q(base * (1 + rate), amount.u)
+    local label = kind == "tip" and "Tip" or kind == "tax" and "Tax" or "VAT"
+    if dir ~= "on" and not split then return result(extra, { { "Net", Q(base, amount.u) }, { "Total", total } }) end
+    return result(total, { { label, extra } })
+  end
+  local start, rate, suffix = l:match("()%s*%+%s*([%d.,]+)%%%s+(%a+)$")
+  if start and (suffix == "tax" or suffix == "tip" or suffix == "vat") then
+    return practical(rate .. "% " .. suffix .. " on " .. s:sub(1, start - 1) .. (split and " split " .. count or ""), o)
+  end
+  if split then return result(value(s, o), {}) end
+  local size, speed = slices(l, s, "^transfer%s+(.+)%s+at%s+(.+)$")
+  if size then
+    local a, b = value(size, o), value(speed, o)
+    if dim(a.u) ~= U.find("B").dimkey or dim(b.u) ~= U.find("bps").dimkey or a.n < 0 or b.n <= 0 then fail() end
+    local r = result(Q(si(a) / si(b), { { d = U.find("s"), p = 1 } }), {})
+    r.mixed, r.v = { U.find("d"), U.find("h"), U.find("min"), U.find("s") }, r.q.n
+    return r
+  end
+end
+
 -- With an environment: `name = expr` assigns and `f(x, y) = expr` defines a function.
 local function define(text, o)
   local env = o.env
-  local name, params, body = text:match("^%s*([%a_][%w_]*)%s*%(([%w_,%s]*)%)%s*=%s*([^=].-)%s*$")
+  local name, params, body = text:match("^%s*([%a_][%w_]*)%s*%(([%w_,;%s]*)%)%s*=%s*([^=].-)%s*$")
   if name and not FUNCS[name:lower()] or name and env.funcs[name] then
     local list = {}
-    for w in params:gmatch("[^,]+") do
+    for w in params:gmatch("[^,;]+") do
       local id = w:match("^%s*([%a_][%w_]*)%s*$")
       if not id then return nil end
       list[#list + 1] = id
@@ -739,8 +824,8 @@ local function define(text, o)
   if r and r.q then
     env.vars[name] = r.q
     r.name = name
-  elseif err and err.rates then
-    env.vars[name] = err
+  elseif name ~= "ans" then
+    env.vars[name] = err and err.rates and err or { bad = "Fix the value of " .. name }
   end
   return r, err
 end
@@ -759,8 +844,8 @@ end
 ---`o.env = { vars, funcs }` adds variables, `name = expr` and `f(x) = expr`; `ans` is the last result.
 function M.run(text, o)
   o = o or {}
-  text = text:match("^%s*(.-)%s*$")
   if #text > 300 then return nil end
+  text = text:match("^%s*(.-)%s*$")
   if not o.work then o = setmetatable({ work = { left = 4096 } }, { __index = o }) end
   if o.env and text:find("=", 1, true) and not text:find("^%s*=") and not text:find("=[%s?]*$") then
     local r, err = define(text, o)
@@ -774,25 +859,40 @@ function M.run(text, o)
     or l:find("%f[%a]tau%f[%A]") or l:find("%f[%a]phi%f[%A]") or s:find("%f[%a]e%f[%A]")) then
     return nil
   end
-  if noise(s, o.work.pad) then return nil end
-  local base = s:match("%s+at%s+(%d+%.?%d*)%s*px$") or s:match("%s*@%s*(%d+%.?%d*)%s*px$")
-  if base then
-    s = s:gsub("%s+at%s+[%d.]+%s*px$", ""):gsub("%s*@%s*[%d.]+%s*px$", "")
-    U.set_em(tonumber(base))
+  if not o.env and not text:find("=$") and text == s and noise(s) then return nil end
+  local start, base, unit
+  if l:find("p[xi]$") then
+    start, base, unit = l:match("()%s+at%s+([%d.,]+)%s*(%a+)$")
+    if not start then start, base, unit = l:match("()%s*@%s*([%d.,]+)%s*(%a+)$") end
   end
-  local ok, r = pcall(function() return ratio(s, o) or evaluate(s, o) end)
-  if base then U.set_em(16) end
+  if unit == "px" or unit == "ppi" or unit == "dpi" then
+    base = numeric(base, o.dec or ".")
+    if not base or base <= 0 or base > 1e9 then return nil end
+    s = s:sub(1, start - 1)
+    o = setmetatable({ [unit == "px" and "em" or "ppi"] = base }, { __index = o })
+  end
+  local reads = X.rate_reads
+  local ok, r
+  if l:find("%s") and l:find("%a") then
+    ok, r = pcall(function() return practical(s, o) or ratio(s, o) or evaluate(s, o) end)
+  else
+    ok, r = pcall(evaluate, s, o)
+  end
   if not ok then
     if type(r) == "table" then return nil, r end
     if type(r) == "string" then error(r, 0) end
     return nil
   end
+  if r.q.n ~= r.q.n or math.abs(r.q.n) == math.huge or r.q.pct and math.abs(r.q.n * 100) == math.huge then
+    return nil, { dim = true, title = s:find("/%s*0%f[^%d.]") and "Division by zero" or "Not a finite number",
+                  subtitle = "Check the values and operation" }
+  end
   local p = r.p
+  r.rates, r.em, r.ppi = reads ~= X.rate_reads, o.em, o.ppi
   r.trivial = not r.conv and not r.mixed and not r.radix and not r.places and p.ops == 0 and p.consts == 0
     and not p.base and p.lits <= 1
   r.alone = r.trivial and p.units > 0
-  r.input = s
-  if o.env and r.q then o.env.vars.ans = r.q end
+  r.input = text
   return r
 end
 
@@ -805,8 +905,10 @@ local WORDY <const> = { what = true, is = true, the = true, how = true, many = t
 ---Highlight ranges for text: { { i, j, kind } }, 1-based inclusive bytes. `o.env` names count as variables.
 ---Also returns the words it couldn't place and the number of operator symbols.
 function M.tokens(text, o)
+  if #text > 300 then return {}, {}, 0 end
   o = o or {}
-  local t = lex(text, o.dec or ".", o.env)
+  local work = o.work
+  local t = work and work.lexed == text and work.tokens or lex(text, o.dec or ".", o.env)
   if not t then return {}, {}, 0 end
   local p = state(t, 1, #t, o, true)
   local out, unknown, ops, k = {}, {}, 0, 1

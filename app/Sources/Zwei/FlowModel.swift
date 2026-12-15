@@ -360,6 +360,7 @@ struct CommitField: View {
     let value: String
     var mono = false
     var focus = false
+    var reset: (() -> Void)? = nil
     let commit: (String) -> Bool
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -390,7 +391,8 @@ struct CommitField: View {
     private func done() { model.commitField(key) }
 
     private func revert() {
-        model.flush[key] = nil
+        reset?()
+        if model.flush.removeValue(forKey: key) != nil { model.editor?.problem(nil) }
         text = value
     }
 }
@@ -457,7 +459,7 @@ enum Suggestions {
     static func list(_ name: String) -> [String] {
         if let hit = cache[name] { return hit }
         let out = Core.call("flow.suggest", ["name": name]) as? [String] ?? []
-        cache[name] = out
+        if !out.isEmpty { cache[name] = out }
         return out
     }
 }
@@ -474,6 +476,7 @@ struct FieldRow: View {
     @State private var loaded: String?
     @State private var accepted: Value?
     @FocusState private var editingEditor: Bool
+    @State private var validation: String?
 
     private struct Value: Equatable {
         let text: String
@@ -546,11 +549,14 @@ struct FieldRow: View {
             } else if isBool {
                 Toggle(title, isOn: Binding(get: { text == "true" }, set: { text = $0 ? "true" : "false"; submit() })).labelsHidden()
             } else {
-                CommitField(model: model, title: field.str("hint"), key: key, value: text, mono: type == "expr") { input in
+                CommitField(model: model, title: field.str("hint"), key: key, value: text, mono: type == "expr", reset: { validation = nil }) { input in
                     guard commit(input) else { return false }
                     text = input
                     return true
                 }
+            }
+            if let validation {
+                Label(validation, systemImage: "exclamationmark.circle").foregroundStyle(.red).font(.caption)
             }
         }
         .onAppear(perform: load)
@@ -620,6 +626,7 @@ struct FieldRow: View {
     }
 
     private func apply(_ value: Value) {
+        validation = nil
         loaded = value.text
         code = value.code
         text = value.text
@@ -637,10 +644,11 @@ struct FieldRow: View {
     }
 
     private func toggleCode() {
-        cancelPending()
-        let value = arg?["value"] ?? field["default"] ?? NSNull()
+        guard model.commitField(key) else { return }
+        let current = model.arg(index)
+        let value = current?["value"] ?? field["default"] ?? NSNull()
         if code { apply(Value(text: show(value), code: false)) }
-        else { apply(Value(text: arg?["code"] as? String ?? Lua.literal(value), code: true)) }
+        else { apply(Value(text: current?["code"] as? String ?? Lua.literal(value), code: true)) }
     }
 
     private func cancelPending() {
@@ -669,6 +677,7 @@ struct FieldRow: View {
 
     private func commit(_ text: String, expression: Bool? = nil) -> Bool {
         cancelPending()
+        validation = nil
         if (expression ?? code) || type == "code" {
             return update(nil, expression: text)
         }
@@ -680,7 +689,11 @@ struct FieldRow: View {
         if isBool {
             value = text == "true"
         } else if def is NSNumber || type == "number" {
-            guard let n = Double(text), n.isFinite else { NSSound.beep(); return false }
+            guard let n = Double(text), n.isFinite else {
+                validation = "Enter a number or press Escape to revert."
+                model.editor?.problem("Enter a number for \(title), or press Escape to undo the edit.")
+                return false
+            }
             value = n.rounded() == n && abs(n) < 1e15 ? Int(n) as Any : n as Any
         }
         return update(value)

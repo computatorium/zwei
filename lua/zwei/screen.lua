@@ -13,6 +13,7 @@ end
 ---Saves to `path` (a temp file by default) or, with `clip`, copies it. Returns the path, or nil if cancelled.
 function M.shot(o)
   o = o or {}
+  if o.mode and o.mode ~= "screen" and o.mode ~= "region" and o.mode ~= "window" then return nil, "Choose screen, region or window" end
   local argv = { "screencapture", "-x" }
   if o.mode == "region" then argv[#argv + 1] = "-i" end
   if o.mode == "window" then argv[#argv + 1], argv[#argv + 2] = "-i", "-w" end
@@ -20,11 +21,19 @@ function M.shot(o)
   if o.clip then
     argv[#argv + 1] = "-c"
   else
-    local path = N.expand(o.path or zwei.fs.tmp("zwei-shot-" .. os.date("%Y%m%d-%H%M%S") .. ".png"))
-    argv[#argv + 1] = path
+    local path = N.expand(o.path or (zwei.fs.tmp() .. ".png"))
+    local dir, why = N.fs_temp(zwei.path.dir(path), true)
+    if not dir then return nil, why end
+    local _ <close> = setmetatable({}, { __close = function() zwei.fs.rm(dir) end })
+    local output = zwei.path.join(dir, "capture." .. (zwei.path.ext(path) or "png"))
+    argv[#argv + 1] = output
     local _, err = zwei.sh(argv, { timeout = 120 })
     if err then return nil, err end
-    return zwei.fs.exists(path) and path or nil
+    local st = zwei.fs.stat(output)
+    if not st or not st.file or st.size == 0 then return nil end
+    local ok, reason = zwei.fs.move(output, path, { exclusive = not o.path })
+    if not ok then return nil, reason end
+    return path
   end
   local _, err = zwei.sh(argv, { timeout = 120 })
   if err then return nil, err end

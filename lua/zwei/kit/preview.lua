@@ -13,7 +13,12 @@ var out = $.PDFDocument.alloc.init;
 for (var i = 1; i < argv.length; i++) {
   var doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[i]));
   if (!doc || doc.isNil()) throw new Error("can't read " + argv[i]);
-  for (var p = 0; p < doc.pageCount; p++) out.insertPageAtIndex(doc.pageAtIndex(p), out.pageCount);
+  if (doc.isLocked || !doc.pageCount) throw new Error("unlock the PDF and check its pages: " + argv[i]);
+  for (var p = 0; p < doc.pageCount; p++) {
+    var page = doc.pageAtIndex(p);
+    if (!page || page.isNil()) throw new Error("can't read page " + (p + 1) + " of " + argv[i]);
+    out.insertPageAtIndex(page, out.pageCount);
+  }
 }
 if (!out.writeToFile(argv[0])) throw new Error("can't write " + argv[0]);
 return argv[0];]]

@@ -10,8 +10,8 @@ return {
       run = function()
         local a, err = zwei.app.open(ID, { wait = 2 })
         if not a then error(err or "Voice Memos didn't open", 0) end
-        a:focus()
-        a:click { "File", "New Recording" }
+        local ok, why = a:click { "File", "New Recording" }
+        u.need(ok, why or "Could not choose File › New Recording")
       end },
   },
 }

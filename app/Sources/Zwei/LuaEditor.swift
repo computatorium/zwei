@@ -76,10 +76,18 @@ enum LuaHighlight {
                         let e = i
                         i += 1
                         switch at(i) {
-                        case 120: i += 3
-                        case 117: while i < n, u[i] != 125, u[i] != 10 { i += 1 }; i += 1
+                        case 120:
+                            i += 1
+                            for _ in 0..<2 where LuaLexer.digit(at(i)) || (65...70).contains(at(i)) || (97...102).contains(at(i)) { i += 1 }
+                        case 117:
+                            i += 1
+                            if at(i) == 123 {
+                                while i < n, u[i] != 125, u[i] != 10, u[i] != c { i += 1 }
+                                if at(i) == 125 { i += 1 }
+                            }
                         case 122: i += 1; while i < n, [9, 10, 13, 32].contains(u[i]) { if u[i] == 10 { nl(i + 1) }; i += 1 }
                         case 48...57: var d = 0; while d < 3, LuaLexer.digit(at(i)) { i += 1; d += 1 }
+                        case 13 where at(i + 1) == 10: nl(i + 2); i += 2
                         case 10: nl(i + 1); i += 1
                         default: i += 1
                         }
@@ -175,6 +183,8 @@ final class CodeView: LuaSemanticTextView {
     private let tip = TipWindow()
     private let popup = CompletionPanel()
     private var completionAnchor = 0
+    private var completionCaret = 0
+    private var inserting = false
     private var completionItems: [LuaCompletion] = []
     private var gutter: LuaGutter? { enclosingScrollView?.verticalRulerView as? LuaGutter }
 
@@ -215,6 +225,8 @@ final class CodeView: LuaSemanticTextView {
     /// Replace the text without an undo step, keeping the selection where it still fits.
     func setSource(_ s: String) {
         guard !s.utf16.elementsEqual(string.utf16) else { return }
+        dismissCompletions()
+        cancelHover()
         let sel = selectedRanges
         string = s
         let len = (s as NSString).length
@@ -243,7 +255,7 @@ final class CodeView: LuaSemanticTextView {
 
     func reveal(line n: Int) {
         let source = string as NSString
-        let i = max(0, min(n - 1, lines.count - 1))
+        let i = min(max(n, 1), lines.count) - 1
         let start = min(lines[i], source.length)
         let end = i + 1 < lines.count ? lines[i + 1] - 1 : source.length
         let r = NSRange(location: start, length: max(0, end - start))
@@ -276,7 +288,8 @@ final class CodeView: LuaSemanticTextView {
         relex(full: false)
         if lines.count != count { gutter?.refresh() }
         paint(force: true)
-        if popup.isVisible { refilter() }
+        cancelHover()
+        if !inserting { dismissCompletions() }
     }
 
     override func analysisDidChange() {
@@ -326,7 +339,8 @@ final class CodeView: LuaSemanticTextView {
 
     @objc private func scrolled() {
         paint()
-        tip.close()
+        cancelHover()
+        if !inserting { dismissCompletions() }
     }
 
     private func paint(force: Bool = false) {
@@ -366,7 +380,7 @@ final class CodeView: LuaSemanticTextView {
     // MARK: editing keys
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        guard window?.firstResponder === self, !hasMarkedText() else { return super.performKeyEquivalent(with: event) }
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers ?? ""
         switch (mods, key) {
@@ -392,6 +406,7 @@ final class CodeView: LuaSemanticTextView {
     }
 
     override func doCommand(by selector: Selector) {
+        guard isEditable, !hasMarkedText() else { return super.doCommand(by: selector) }
         if popup.isVisible {
             switch selector {
             case #selector(moveUp(_:)): popup.move(-1); return
@@ -428,15 +443,21 @@ final class CodeView: LuaSemanticTextView {
     }
 
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
-        guard let text = insertString as? String, text.utf16.count == 1, !hasMarkedText() else {
+        let r = selectedRange()
+        guard isEditable, let text = insertString as? String, text.utf16.count == 1, !hasMarkedText(),
+              selectedRanges.count == 1, replacementRange.location == NSNotFound || replacementRange == r else {
+            dismissCompletions()
             return super.insertText(insertString, replacementRange: replacementRange)
         }
         let c = text.utf16.first!
-        let r = selectedRange()
+        inserting = true
+        defer {
+            inserting = false
+            if popup.isVisible { refilter() }
+        }
         let code = r.length == 0 && !inText(r.location)
         let next = char(r.location)
-        if code || c == 34 || c == 39, r.length == 0, [41, 93, 125, 34, 39].contains(c), next == c,
-           replacementRange.location == NSNotFound || replacementRange == r {
+        if code || c == 34 || c == 39, r.length == 0, [41, 93, 125, 34, 39].contains(c), next == c {
             setSelectedRange(NSRange(location: r.location + 1, length: 0))
             return
         }
@@ -512,6 +533,7 @@ final class CodeView: LuaSemanticTextView {
     }
 
     private func replaceLines(_ transform: (String) -> String) {
+        guard isEditable, !hasMarkedText() else { return }
         let source = string as NSString
         let all = source.lineRange(for: selectedRange())
         let old = source.substring(with: all)
@@ -572,6 +594,7 @@ final class CodeView: LuaSemanticTextView {
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if !inserting { dismissCompletions() }
         guard !stillSelecting else { return }
         if let lm = layoutManager {
             for r in matched where NSMaxRange(r) <= (string as NSString).length { lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: r) }
@@ -634,18 +657,26 @@ final class CodeView: LuaSemanticTextView {
 
     private func refilter(automatic: Bool = false) {
         let r = selectedRange()
-        guard r.length == 0, r.location >= completionAnchor else { return popup.close() }
+        guard isEditable, !hasMarkedText(), selectedRanges.count == 1, r.length == 0,
+              r.location >= completionAnchor, r.location <= (string as NSString).length else { return popup.close() }
+        completionCaret = r.location
         let typed = (string as NSString).substring(with: NSRange(location: completionAnchor, length: r.location - completionAnchor))
-        guard !typed.contains(where: { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == "\"") }) else { return popup.close() }
-        let q = typed.lowercased().replacingOccurrences(of: "\"", with: "")
+        guard typed.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else { return popup.close() }
+        let q = typed.lowercased()
         func fuzzy(_ s: String) -> Bool {
             var it = q.makeIterator(), c = it.next()
-            for ch in s.lowercased() where ch == c { c = it.next() }
+            for ch in s where ch == c { c = it.next() }
             return c == nil
         }
-        let prefix = completionItems.filter { $0.name.lowercased().hasPrefix(q) }
-        let rest = q.isEmpty ? [] : completionItems.filter { !$0.name.lowercased().hasPrefix(q) && fuzzy($0.name) }
-        let shown = Array((prefix + rest).filter { $0.insert != typed }.prefix(200))
+        var prefix: [LuaCompletion] = [], rest: [LuaCompletion] = []
+        for item in completionItems where item.insert != typed {
+            let name = item.name.lowercased()
+            if name.drop(while: { $0 == "\"" }).hasPrefix(q) {
+                prefix.append(item)
+                if prefix.count == 200 { break }
+            } else if rest.count < 200, fuzzy(name) { rest.append(item) }
+        }
+        let shown = prefix + rest.prefix(200 - prefix.count)
         if shown.isEmpty || (automatic && shown.count == 1 && shown[0].name == typed) { return popup.close() }
         guard let window else { return }
         let caret = firstRect(forCharacterRange: NSRange(location: completionAnchor, length: 0), actualRange: nil)
@@ -653,16 +684,48 @@ final class CodeView: LuaSemanticTextView {
     }
 
     private func accept(_ item: LuaCompletion) {
-        popup.close()
         let r = selectedRange()
-        guard r.location >= completionAnchor else { return }
-        insertText(item.insert, replacementRange: NSRange(location: completionAnchor, length: r.location - completionAnchor))
+        defer { dismissCompletions() }
+        guard isEditable, window?.firstResponder === self, !hasMarkedText(), selectedRanges.count == 1,
+              r.length == 0, r.location == completionCaret, r.location >= completionAnchor,
+              r.location <= (string as NSString).length else { return }
+        var range = NSRange(location: completionAnchor, length: r.location - completionAnchor)
+        var insertion = item.insert
+        let quote = char(completionAnchor - 1)
+        if item.kind == .value, [34, 39].contains(quote), insertion.hasPrefix("\""), insertion.hasSuffix("\"") {
+            let mark = quote == 34 ? "\"" : "'"
+            var end = r.location
+            while LuaLexer.name(char(end)) || char(end) == 45 { end += 1 }
+            if char(end) == quote { range.length += end - r.location + 1 }
+            insertion = String(insertion.dropFirst().dropLast()) + mark
+        }
+        popup.close()
+        super.insertText(insertion, replacementRange: range)
+    }
+
+    private func dismissCompletions() {
+        cancelCompletion()
+        popup.close()
+        completionItems = []
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        dismissCompletions()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
     }
 
     override func resignFirstResponder() -> Bool {
-        popup.close()
-        tip.close()
+        dismissCompletions()
+        cancelHover()
         return super.resignFirstResponder()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window {
+            dismissCompletions()
+            cancelHover()
+        }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     // MARK: settings tables
@@ -707,21 +770,21 @@ final class CodeView: LuaSemanticTextView {
         let r = selectedRange()
         let lr = lineRange(r.location)
         let before = (string as NSString).substring(with: NSRange(location: lr.location, length: r.location - lr.location))
-        if let m = before.range(of: #"zwei\.opt\.([A-Za-z0-9_.]+)\s*=\s*"?[A-Za-z0-9_]*$"#, options: .regularExpression) {
+        if let m = before.range(of: #"zwei\.opt\.([A-Za-z0-9_.]+)\s*=\s*["']?[A-Za-z0-9_-]*$"#, options: .regularExpression) {
             let text = before[m].dropFirst(9)
-            return text.prefix { $0 != " " && $0 != "=" }.split(separator: ".").map(String.init)
+            return text.prefix { !$0.isWhitespace && $0 != "=" }.split(separator: ".").map(String.init)
         }
-        guard let m = before.range(of: #"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"?[A-Za-z0-9_]*$"#, options: .regularExpression),
+        guard let m = before.range(of: #"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']?[A-Za-z0-9_-]*$"#, options: .regularExpression),
               !before[..<m.lowerBound].hasSuffix("="), !before[..<m.lowerBound].hasSuffix("."),
               let path = settingsPath(at: lr.location + (before.utf16.count - before[m].utf16.count)) else { return nil }
-        let key = before[m].prefix { $0 != " " && $0 != "=" }
+        let key = before[m].prefix { !$0.isWhitespace && $0 != "=" }
         return path + [String(key)]
     }
 
     private func optionClass(_ path: [String], _ library: LuaSemanticLibrary) -> String? {
         var type = "zwei.opt"
         for seg in path {
-            guard let next = library.members[type]?[seg]?.type, library.members[next] != nil else { return nil }
+            guard let next = library.members[type]?[seg]?.type, next.hasPrefix("zwei.opt."), library.members[next] != nil else { return nil }
             type = next
         }
         return type
@@ -757,7 +820,7 @@ final class CodeView: LuaSemanticTextView {
         return fields.keys.sorted().map { key in
             let f = fields[key]!
             let (type, doc) = Self.describe(f)
-            let group = library.members[f.type] != nil
+            let group = f.type.hasPrefix("zwei.opt.") && library.members[f.type] != nil
             return LuaCompletion(name: key, insert: key + (group ? " = {" : " = "), kind: group ? .module : .option,
                                  detail: group ? "settings group" : type, doc: doc)
         }
@@ -779,6 +842,7 @@ final class CodeView: LuaSemanticTextView {
         let local = NSPoint(x: p.x - textContainerOrigin.x, y: p.y - textContainerOrigin.y)
         var fraction: CGFloat = 0
         let g = lm.glyphIndex(for: local, in: tc, fractionOfDistanceThroughGlyph: &fraction)
+        guard g < lm.numberOfGlyphs else { return cancelHover() }
         let rect = lm.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: tc)
         let at = rect.insetBy(dx: -1, dy: -1).contains(local) ? lm.characterIndexForGlyph(at: g) : -1
         guard at != hoverAt else { return }
@@ -793,18 +857,23 @@ final class CodeView: LuaSemanticTextView {
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        cancelHover()
+    }
+
+    private func cancelHover() {
         hoverTimer?.invalidate()
+        hoverTimer = nil
         hoverAt = -1
         tip.close()
     }
 
     override func keyDown(with event: NSEvent) {
-        tip.close()
+        cancelHover()
         super.keyDown(with: event)
     }
 
     private func hover(_ at: Int, rect: NSRect) {
-        guard let window, window.isKeyWindow else { return }
+        guard let window, window.isKeyWindow, at == hoverAt, !popup.isVisible, !hasMarkedText() else { return }
         var text: String?
         if let issue = analysis?.issues.first(where: { NSLocationInRange(at, $0.range) || ($0.range.length == 0 && $0.range.location == at) }) {
             text = issue.message
@@ -897,6 +966,7 @@ final class LuaGutter: NSRulerView {
         guard let code, let lm = code.layoutManager, let tc = code.textContainer, lm.numberOfGlyphs > 0 else { return nil }
         let p = code.convert(convert(event.locationInWindow, from: nil), from: self)
         let g = lm.glyphIndex(for: NSPoint(x: 0, y: p.y - code.textContainerOrigin.y), in: tc)
+        guard g < lm.numberOfGlyphs else { return nil }
         return code.line(of: lm.characterIndexForGlyph(at: g))
     }
 
@@ -918,6 +988,16 @@ final class LuaGutter: NSRulerView {
     }
 }
 
+private func panelFrame(by anchor: NSRect, size: NSSize, offset: CGFloat = 0) -> NSRect {
+    let bounds = (NSScreen.screens.first { $0.frame.contains(anchor.origin) } ?? NSScreen.main)?.visibleFrame
+    let visible = bounds?.insetBy(dx: 4, dy: 4) ?? .infinite
+    let width = min(size.width, visible.width), height = min(size.height, visible.height)
+    let x = min(max(anchor.minX - offset, visible.minX), visible.maxX - width)
+    let below = anchor.minY - height - 4
+    let y = below >= visible.minY ? below : min(anchor.maxY + 4, visible.maxY - height)
+    return NSRect(x: x, y: max(visible.minY, y), width: width, height: height)
+}
+
 final class TipWindow {
     private var panel: NSPanel?
 
@@ -929,7 +1009,7 @@ final class TipWindow {
         label.isSelectable = false
         label.preferredMaxLayoutWidth = 460
         let size = label.fittingSize
-        let frame = NSRect(x: anchor.minX, y: anchor.minY - size.height - 14, width: min(480, size.width + 20), height: size.height + 12)
+        let frame = panelFrame(by: anchor, size: NSSize(width: min(480, size.width + 20), height: size.height + 12))
         let p = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -942,12 +1022,9 @@ final class TipWindow {
         fx.wantsLayer = true
         fx.layer?.cornerRadius = 6
         fx.layer?.masksToBounds = true
-        label.frame = NSRect(x: 10, y: 6, width: frame.width - 20, height: size.height)
+        label.frame = NSRect(x: 10, y: 6, width: frame.width - 20, height: frame.height - 12)
         fx.addSubview(label)
         p.contentView = fx
-        if let screen = NSScreen.screens.first(where: { $0.frame.intersects(anchor) }), frame.minY < screen.visibleFrame.minY {
-            p.setFrameOrigin(NSPoint(x: frame.minX, y: anchor.maxY + 4))
-        }
         p.orderFront(nil)
         panel = p
     }
@@ -965,6 +1042,8 @@ final class CompletionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private let table = NSTableView()
     private let doc = NSTextField(wrappingLabelWithString: "")
     private var font = Syntax.font(12)
+    private var anchor = NSRect.zero
+    private var reloading = false
 
     var isVisible: Bool { panel?.isVisible == true }
     var selected: LuaCompletion? { items[safe: table.selectedRow] }
@@ -991,24 +1070,30 @@ final class CompletionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let keep = selected?.name
         self.items = items
         self.font = font
+        anchor = caret
+        reloading = true
+        defer { reloading = false }
         table.reloadData()
         let row = keep.flatMap { k in items.firstIndex { $0.name == k } } ?? 0
         table.selectRowIndexes([row], byExtendingSelection: false)
+        let p = panel ?? makePanel()
+        layout(p)
         table.scrollRowToVisible(row)
+        if p.parent == nil { parent.addChildWindow(p, ordered: .above) }
+        p.orderFront(nil)
+    }
+
+    private func layout(_ panel: NSPanel) {
         let width: CGFloat = 420
         let listHeight = CGFloat(min(items.count, 9)) * table.rowHeight
         doc.preferredMaxLayoutWidth = width - 16
         updateDoc()
         let docHeight = doc.stringValue.isEmpty ? 0 : min(110, doc.fittingSize.height + 10)
-        let frame = NSRect(x: caret.minX - 22, y: caret.minY - listHeight - docHeight - 6, width: width, height: listHeight + docHeight)
-        let p = panel ?? makePanel()
-        p.setFrame(frame, display: false)
-        let content = p.contentView!
-        content.subviews.first?.frame = NSRect(x: 0, y: docHeight, width: width, height: listHeight)
-        doc.frame = NSRect(x: 8, y: 4, width: width - 16, height: max(0, docHeight - 8))
+        let frame = panelFrame(by: anchor, size: NSSize(width: width, height: listHeight + docHeight), offset: 22)
+        panel.setFrame(frame, display: false)
+        panel.contentView?.subviews.first?.frame = NSRect(x: 0, y: docHeight, width: frame.width, height: max(0, frame.height - docHeight))
+        doc.frame = NSRect(x: 8, y: 4, width: frame.width - 16, height: max(0, docHeight - 8))
         doc.isHidden = docHeight == 0
-        if p.parent == nil { parent.addChildWindow(p, ordered: .above) }
-        p.orderFront(nil)
     }
 
     private func makePanel() -> NSPanel {
@@ -1042,9 +1127,10 @@ final class CompletionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func close() {
-        guard let panel else { return }
+        guard let panel, panel.parent != nil || panel.isVisible else { return }
         panel.parent?.removeChildWindow(panel)
         panel.orderOut(nil)
+        items = []
     }
 
     @objc private func chosen() { if let s = selected { pick?(s) } }
@@ -1057,16 +1143,12 @@ final class CompletionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard let panel, panel.isVisible else { return }
-        let before = doc.stringValue.isEmpty
-        updateDoc()
-        if before != doc.stringValue.isEmpty, let parent = panel.parent {
-            let top = panel.frame.maxY
-            show(items, below: NSRect(x: panel.frame.minX + 22, y: top + 6, width: 0, height: 0), parent: parent, font: font)
-        }
+        guard !reloading, let panel, panel.isVisible else { return }
+        layout(panel)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard items.indices.contains(row) else { return nil }
         let item = items[row]
         let cell = NSTableCellView()
         let badge = NSTextField(labelWithString: item.kind.rawValue)

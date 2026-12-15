@@ -28,6 +28,14 @@ pub struct OptionDef {
 }
 
 impl OptionDef {
+    pub fn label(&self) -> std::borrow::Cow<'_, str> {
+        if self.title.is_empty() {
+            title_case(self.key.rsplit('.').next().unwrap_or("")).into()
+        } else {
+            self.title.as_str().into()
+        }
+    }
+
     /// The settings page: `page` when set, else the key's first segment.
     pub fn page_id(&self) -> &str {
         if self.page.is_empty() {
@@ -54,7 +62,7 @@ struct Location {
     literal: Option<std::ops::Range<usize>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Options {
     pub defs: Vec<OptionDef>,
     index: HashMap<String, usize>,
@@ -76,7 +84,9 @@ pub struct Options {
     pages: Vec<Page>,
     path: PathBuf,
     backed_up: bool,
-    /// Keys in the settings block: (line in init.lua, computed by code).
+    staging: bool,
+    /// A computed entry blocks edits to its descendants. A protected table blocks replacement only.
+    protected: HashMap<String, usize>,
     block_keys: HashMap<String, (usize, bool)>,
     block_line: usize,
     /// Effective values read since the last change.
@@ -85,6 +95,20 @@ pub struct Options {
 
 pub const FENCE_BEGIN: &str = "-- zwei:settings begin";
 pub const FENCE_END: &str = "-- zwei:settings end";
+
+fn resolved_config(path: &std::path::Path) -> Result<PathBuf, String> {
+    match path.canonicalize() {
+        Ok(real) => Ok(real),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+            let parent = path.parent().ok_or("Missing configuration directory")?;
+            Ok(parent
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+                .join(path.file_name().ok_or("Missing configuration file")?))
+        }
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
 
 fn read_config(path: &std::path::Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
@@ -281,6 +305,9 @@ impl Options {
             prefix.push_str(part);
             self.groups.insert(prefix.clone(), ());
         }
+        let renormalize = self.dotted
+            && (Self::value_at(&self.user, &def.key).is_some_and(JV::is_object)
+                || Self::value_at(&self.declared, &def.key).is_some_and(JV::is_object));
         match self.index.get(&def.key) {
             Some(&i) => self.defs[i] = def,
             None => {
@@ -288,7 +315,7 @@ impl Options {
                 self.defs.push(def);
             }
         }
-        if self.dotted {
+        if renormalize {
             self.normalize();
         }
         self.cache.get_mut().clear();
@@ -335,13 +362,13 @@ impl Options {
         if let Some(v) = self.cache.borrow().get(key) {
             return f(v);
         }
-        let v = self.resolve(key);
+        let v = self.resolve(key, None);
         let r = f(&v);
         self.cache.borrow_mut().insert(key.to_string(), v);
         r
     }
 
-    fn resolve(&self, key: &str) -> JV {
+    fn resolve(&self, key: &str, preset: Option<&Map<String, JV>>) -> JV {
         let def = self.def(key);
         let valid = |v: &JV| match def {
             Some(d) => coerce_loaded(d, v.clone()).ok(),
@@ -352,7 +379,10 @@ impl Options {
             .cloned()
             .or_else(|| Self::value_at(&self.user, key).and_then(valid))
             .or_else(|| Self::value_at(&self.declared, key).and_then(valid))
-            .or_else(|| self.theme_value(key).and_then(valid))
+            .or_else(|| match preset {
+                Some(values) => values.get(key).and_then(valid),
+                None => self.theme_value(key).and_then(valid),
+            })
             .or_else(|| def.map(|d| d.default.clone()))
             .unwrap_or(JV::Null)
     }
@@ -389,6 +419,7 @@ impl Options {
             self.cache.get_mut().clear();
             return Ok(value);
         }
+        self.validate(key, &value)?;
         if self.session.contains_key(key) {
             self.write_literal(key, Some(&value))?;
             return Ok(value);
@@ -400,6 +431,53 @@ impl Options {
         let stored = (base.as_ref() != Some(&value)).then_some(value.clone());
         self.save(key, stored)?;
         Ok(value)
+    }
+
+    /// Rename an item and its hotkeys, aliases and favorites in one file replacement.
+    pub fn set_many(&mut self, values: &Map<String, JV>) -> Result<(), String> {
+        if values.len() < 2 {
+            if let Some((key, value)) = values.iter().next() {
+                self.set(key, value.clone(), true)?;
+            }
+            return Ok(());
+        }
+        let mut next = self.clone();
+        next.staging = true;
+        for (key, value) in values {
+            next.set(key, value.clone(), true)?;
+        }
+        next.staging = false;
+        if next.source != self.source {
+            let expected = self.source.clone();
+            self.write_config(|old| {
+                if old != expected {
+                    return Err("init.lua changed on disk. Reload the config and try again.".into());
+                }
+                Ok(next.source.clone())
+            })?;
+            next.backed_up = self.backed_up;
+        }
+        *self = next;
+        Ok(())
+    }
+
+    fn validate(&self, key: &str, value: &JV) -> Result<(), String> {
+        if key == "appearance.theme"
+            && !self
+                .themes
+                .iter()
+                .any(|(name, _)| Some(name.as_str()) == value.as_str())
+        {
+            return Err(format!("Unknown theme {value}. Choose a registered theme."));
+        }
+        if self.def(key).is_some_and(|d| d.kind == "hotkey") {
+            if let Some(chord) = value.as_str().filter(|s| !supported_chord(s)) {
+                return Err(format!(
+                    "Unsupported shortcut ‘{chord}’ for `{key}`. Record a shortcut in Settings."
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn locate(&mut self, key: &str, source: Option<String>, line: usize) {
@@ -499,6 +577,13 @@ impl Options {
             self.write_literal(key, None)?;
             Ok(true)
         } else {
+            if Self::value_at(&self.user, key).is_none()
+                && Self::value_at(&self.declared, key).is_some()
+            {
+                return Err(format!(
+                    "`{key}` is inherited. Edit its zwei.settings declaration and reload."
+                ));
+            }
             self.save(key, None)?;
             Ok(false)
         }
@@ -522,48 +607,33 @@ impl Options {
         if self.disk_block.is_some() && !self.user_loaded {
             return Err("Fix the settings block in init.lua and reload before editing it.".into());
         }
+        self.check_edit(key)?;
         if Self::value_at(&self.user, key) == value.as_ref() {
             return Ok(());
         }
         let mut raw = self.user_raw.clone();
-        // Remove the key in every form it was written in, then store it nested.
-        fn drop_key(node: &mut Map<String, JV>, prefix: &str, key: &str) {
-            node.retain(|k, v| {
-                let full = join(prefix, k);
-                if let (Some(_), JV::Object(child)) = (key.strip_prefix(&format!("{full}.")), v) {
-                    drop_key(child, &full, key);
-                }
-                full != key
-            });
-        }
-        drop_key(&mut raw, "", key);
-        fn change(node: &mut Map<String, JV>, parts: &[&str], value: Option<JV>) {
-            let key = parts[0];
-            if parts.len() == 1 {
-                if let Some(v) = value {
-                    node.insert(key.into(), v);
-                } else {
-                    node.remove(key);
-                }
-                return;
-            }
-            let entry = node
-                .entry(key.to_string())
-                .or_insert_with(|| JV::Object(Map::new()));
-            if !entry.is_object() {
-                *entry = JV::Object(Map::new());
-            }
-            let child = entry.as_object_mut().unwrap();
-            change(child, &parts[1..], value);
-            if child.is_empty() {
-                node.remove(key);
-            }
-        }
         let stored = value.as_ref().map(|v| match (self.def(key), v.as_f64()) {
             (Some(d), Some(secs)) if d.kind == "duration" => JV::String(format_duration(secs)),
             _ => v.clone(),
         });
-        change(&mut raw, &key.split('.').collect::<Vec<_>>(), value);
+        remove_key(&mut raw, key);
+        if let Some(value) = value {
+            let mut node = &mut raw;
+            let mut parts = key.split('.').peekable();
+            while let Some(part) = parts.next() {
+                if parts.peek().is_none() {
+                    node.insert(part.into(), value);
+                    break;
+                }
+                let child = node.entry(part).or_insert_with(|| json!({}));
+                if child.as_array().is_some_and(Vec::is_empty) {
+                    *child = json!({});
+                }
+                node = child
+                    .as_object_mut()
+                    .ok_or("Edit the conflicting settings in init.lua and reload.")?;
+            }
+        }
         let next = self.expand(&raw, &mut Vec::new());
         let block = match &self.disk_block {
             Some(old) => {
@@ -577,6 +647,11 @@ impl Options {
         if self.disk_block.as_deref() != Some(block.as_str()) {
             self.write_block(&block)?;
         }
+        self.apply_block(raw, next, block);
+        Ok(())
+    }
+
+    fn apply_block(&mut self, raw: Map<String, JV>, next: Map<String, JV>, block: String) {
         self.dotted |= has_dots(&raw);
         self.user_raw = raw;
         self.user = next;
@@ -584,29 +659,77 @@ impl Options {
         self.cache.get_mut().clear();
         self.disk_block = Some(block);
         self.index_block();
+    }
+
+    fn check_edit(&self, key: &str) -> Result<(), String> {
+        if let Some((line, true)) = self.block_key(key) {
+            return Err(format!("Edit `{key}` in init.lua at line {line} to preserve code, comments or dotted entries."));
+        }
+        Ok(())
+    }
+
+    pub fn reset_managed(&mut self, keys: &[String]) -> Result<(), String> {
+        let Some(block) = &self.disk_block else {
+            return Err("Reload your settings and try again.".into());
+        };
+        let mut raw = self.user_raw.clone();
+        let mut selected = HashSet::new();
+        for key in keys {
+            if self.def(key).is_none()
+                || self.session.contains_key(key)
+                || !self.user_loaded
+                || self.block_key(key).is_none()
+                || Self::value_at(&self.user, key).is_none()
+                || !selected.insert(key.as_str())
+            {
+                return Err(format!(
+                    "Cannot reset `{key}`. Reload your settings and try again."
+                ));
+            }
+            self.check_edit(key)?;
+            remove_key(&mut raw, key);
+        }
+        let block = remove_entries(block, &selected)?;
+        self.write_block(&block)?;
+        let next = self.expand(&raw, &mut Vec::new());
+        self.apply_block(raw, next, block);
         Ok(())
     }
 
     fn index_block(&mut self) {
         self.block_keys.clear();
+        self.protected.clear();
         let (Some(block), Ok(Some(range))) = (&self.disk_block, block_range(&self.source)) else {
             return;
         };
         self.block_line = self.source[..range.start].matches('\n').count() + 1;
-        let Some((_, root)) = Block::root(block) else {
+        let Some((b, root)) = Block::root(block) else {
+            self.block_keys
+                .insert(String::new(), (self.block_line, true));
             return;
         };
-        let mut keys = Vec::new();
-        walk_block(&root, "", &mut keys);
-        for (k, at, v) in keys {
-            let line = self.block_line + block[..at].matches('\n').count();
-            self.block_keys.insert(k, (line, v.is_none()));
-        }
+        let mut start = 0;
+        let mut line = self.block_line;
+        b.index(
+            &root,
+            "",
+            &mut self.block_keys,
+            &mut self.protected,
+            &mut |at| {
+                line += block[start..at].matches('\n').count();
+                start = at;
+                line
+            },
+        );
     }
 
     /// The settings-block line of `key`, and whether code there computes it or a table holding it.
     fn block_key(&self, key: &str) -> Option<(usize, bool)> {
-        let mut found = self.block_keys.get(key).copied();
+        let mut found = self
+            .protected
+            .get(key)
+            .map(|line| (*line, true))
+            .or_else(|| self.block_keys.get(key).copied());
         let mut prefix = key;
         while let Some((head, _)) = prefix.rsplit_once('.') {
             prefix = head;
@@ -614,7 +737,7 @@ impl Options {
                 found = Some((line, true));
             }
         }
-        found
+        self.block_keys.get("").copied().or(found)
     }
 
     pub fn unknown(&self, key: &str) -> String {
@@ -640,7 +763,7 @@ impl Options {
                 };
                 match (o.def(&key), v) {
                     (Some(d), _) => {
-                        if let Err(e) = coerce(d, v.clone()) {
+                        if let Err(e) = coerce(d, v.clone()).and_then(|v| o.validate(&key, &v)) {
                             out.push(e);
                         }
                     }
@@ -700,17 +823,13 @@ impl Options {
             .values_mut()
             .filter(|loc| std::path::Path::new(&loc.path) == self.path)
         {
-            if loc.line > threshold {
+            let old_line = loc.line;
+            if old_line > threshold {
                 loc.line = loc.line.saturating_add_signed(delta);
             }
             // Other edits to init.lua may have relocated code since it ran.
             if let Some(span) = &loc.literal {
                 let now = self.source.lines().nth(loc.line.saturating_sub(1));
-                let old_line = if loc.line > threshold {
-                    loc.line.saturating_add_signed(-delta)
-                } else {
-                    loc.line
-                };
                 if now != previous.lines().nth(old_line.saturating_sub(1))
                     || now.is_none_or(|s| span.end > s.len())
                 {
@@ -721,12 +840,41 @@ impl Options {
         Ok(())
     }
 
+    pub fn save_source(
+        &mut self,
+        target: &str,
+        expected: Option<&str>,
+        text: &str,
+    ) -> Result<(), String> {
+        let path = self.path.clone();
+        self.write_config(|old| {
+            let resolved = resolved_config(&path)?;
+            if resolved != std::path::Path::new(target)
+                || expected != resolved.exists().then_some(old)
+            {
+                return Err("init.lua changed on disk. Copy your edits, choose Revert, then paste them back.".into());
+            }
+            block_range(text)?;
+            let mut code = text.trim_start_matches('\u{feff}');
+            if code.starts_with("#!") {
+                code = code.find('\n').map_or("", |i| &code[i..]);
+            }
+            mlua::Lua::new().load(code).set_name("@init.lua")
+                .into_function().map_err(|e| e.to_string())?;
+            Ok(text.into())
+        })
+    }
+
     fn write_config(
         &mut self,
         edit: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<(), String> {
         use std::os::fd::AsRawFd;
-        let path = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        if self.staging {
+            self.source = edit(&self.source)?;
+            return Ok(());
+        }
+        let path = resolved_config(&self.path)?;
         let dir = path.parent().ok_or("Missing configuration directory")?;
         let directory = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         // Serialize cooperating headless editors across the atomic file replacement.
@@ -737,11 +885,25 @@ impl Options {
                 std::io::Error::last_os_error()
             ));
         }
+        if resolved_config(&self.path)? != path {
+            return Err("The init.lua link changed. Reload your settings.".into());
+        }
         let old = read_config(&path)?;
         let out = edit(&old)?;
-        let bak = path.with_extension("lua.bak");
-        if !self.backed_up && !old.is_empty() {
-            self.backed_up = std::fs::copy(&path, bak).is_ok();
+        if !self.backed_up && path.exists() {
+            use std::io::Write;
+            let bak = path.with_extension("lua.bak");
+            let error = |e| format!("Cannot back up {}: {e}", path.display());
+            let (tmp, mut file) = crate::writer::temp(dir, 0o600).map_err(error)?;
+            if let Err(e) = file
+                .write_all(old.as_bytes())
+                .and_then(|_| file.sync_all())
+                .and_then(|_| std::fs::rename(&tmp, &bak))
+            {
+                let _ = std::fs::remove_file(tmp);
+                return Err(error(e));
+            }
+            self.backed_up = true;
         }
         crate::writer::atomic_mode(&path, out.as_bytes(), 0o600)
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -901,13 +1063,35 @@ impl Options {
         }
     }
 
-    pub fn describe(&self, d: &OptionDef) -> JV {
-        let leaf = d.key.rsplit('.').next().unwrap_or("");
-        let choices: Vec<String> = if d.key == "appearance.theme" {
-            self.themes.iter().map(|(n, _)| n.clone()).collect()
+    /// Project a theme without changing the live option cache or notifying watchers.
+    pub fn projection(
+        &self,
+        theme: Option<&str>,
+    ) -> Result<impl Fn(&OptionDef) -> JV + '_, String> {
+        let preset = theme
+            .map(|name| {
+                self.themes
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .ok_or_else(|| format!("Unknown theme {name}"))
+            })
+            .transpose()?;
+        Ok(move |d: &OptionDef| match preset {
+            Some((name, _)) if d.key == "appearance.theme" => JV::String(name.clone()),
+            Some((_, values)) if d.kind != "credential" => self.resolve(&d.key, Some(values)),
+            _ => self.public_value(d),
+        })
+    }
+
+    pub fn choices<'a>(&'a self, d: &'a OptionDef) -> Vec<&'a str> {
+        if d.key == "appearance.theme" {
+            self.themes.iter().map(|(n, _)| n.as_str()).collect()
         } else {
-            d.choices.clone()
-        };
+            d.choices.iter().map(String::as_str).collect()
+        }
+    }
+
+    pub fn describe(&self, d: &OptionDef) -> JV {
         let swatches: Map<String, JV> = if d.key == "appearance.theme" {
             self.themes
                 .iter()
@@ -952,16 +1136,21 @@ impl Options {
         let location = self.locations.get(&d.key);
         let block = self.block_key(&d.key).filter(|_| location.is_none());
         let computed = block.is_some_and(|b| b.1);
+        let managed = block.is_some() && Self::value_at(&self.user, &d.key).is_some();
+        let editable = !computed
+            && (!self.session.contains_key(&d.key)
+                || location.is_some_and(|loc| loc.literal.is_some()));
         let path = self.path.display().to_string();
         json!({
-            "editable": !computed && (!self.session.contains_key(&d.key) || location.is_some_and(|loc| loc.literal.is_some())),
+            "editable": editable, "managed": managed,
+            "resettable": editable && (managed || self.session.contains_key(&d.key)),
             "computed": computed,
             "source": location.map(|loc| loc.path.clone()).or(block.map(|_| path)),
             "line": location.map(|loc| loc.line).or(block.map(|b| b.0)),
             "key": d.key, "type": d.kind, "default": d.default, "value": self.public_value(d),
             "origin": self.origin(&d.key), "themes": themes,
-            "title": if d.title.is_empty() { title_case(leaf) } else { d.title.clone() },
-            "choices": choices, "choice_titles": d.choice_titles, "provider": d.provider,
+            "title": d.label(),
+            "choices": self.choices(d), "choice_titles": d.choice_titles, "provider": d.provider,
             "min": d.min, "max": d.max, "step": d.step, "unit": d.unit,
             "group": d.group, "package": d.package, "swatches": swatches,
             "page": d.page_id(), "tab": d.tab, "subgroup": d.subgroup, "order": d.order,
@@ -975,6 +1164,21 @@ fn join(prefix: &str, key: &str) -> String {
     } else {
         format!("{prefix}.{key}")
     }
+}
+
+fn remove_key(node: &mut Map<String, JV>, key: &str) {
+    node.retain(|k, v| {
+        if k == key {
+            return false;
+        }
+        if let (Some(rest), JV::Object(child)) =
+            (key.strip_prefix(k).and_then(|s| s.strip_prefix('.')), v)
+        {
+            remove_key(child, rest);
+            return !child.is_empty();
+        }
+        true
+    });
 }
 
 fn has_dots(m: &Map<String, JV>) -> bool {
@@ -1078,6 +1282,35 @@ fn list(value: JV) -> Option<Vec<JV>> {
         },
         _ => None,
     }
+}
+
+fn supported_chord(chord: &str) -> bool {
+    if chord.is_empty() || chord == "+" || chord.ends_with("++") {
+        return true;
+    }
+    let key = chord.rsplit('+').next().unwrap_or_default();
+    (key.len() == 1 && key.as_bytes()[0].is_ascii_graphic())
+        || matches!(
+            key,
+            "space"
+                | "enter"
+                | "tab"
+                | "escape"
+                | "delete"
+                | "forwarddelete"
+                | "up"
+                | "down"
+                | "left"
+                | "right"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+        )
+        || key
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=12).contains(&n))
 }
 
 pub fn coerce_loaded(d: &OptionDef, value: JV) -> Result<JV, String> {
@@ -1470,10 +1703,7 @@ impl<'a> Block<'a> {
             let tail = &self.src[e.end..t.close];
             return e.start..e.end + tail.len() - tail.trim_start_matches([' ', '\t']).len();
         }
-        match idx.checked_sub(1).map(|p| &t.entries[p]) {
-            Some(prev) => prev.vend..e.end,
-            None => e.start..e.end,
-        }
+        e.start..e.end
     }
 
     fn commented(&self, t: &Tbl, except: &Span) -> bool {
@@ -1557,6 +1787,54 @@ fn nest(rest: &[&str], v: JV) -> JV {
 }
 
 impl Block<'_> {
+    fn index(
+        &self,
+        table: &Tbl,
+        prefix: &str,
+        keys: &mut HashMap<String, (usize, bool)>,
+        protected: &mut HashMap<String, usize>,
+        line: &mut impl FnMut(usize) -> usize,
+    ) -> bool {
+        let mut locked = false;
+        for entry in &table.entries {
+            let at = line(entry.start);
+            let Some(name) = &entry.key else {
+                if self.src[entry.start..].starts_with('[') {
+                    keys.insert(prefix.into(), (at, true));
+                    locked = true;
+                }
+                if let Val::Table(t) = &entry.val {
+                    locked |= !literal_table(t);
+                }
+                locked |= matches!(entry.val, Val::Code);
+                continue;
+            };
+            for (i, _) in name.match_indices('.') {
+                protected.insert(join(prefix, &name[..i]), at);
+            }
+            let key = join(prefix, name);
+            let code = matches!(entry.val, Val::Code);
+            if keys.insert(key.clone(), (at, code)).is_some() {
+                keys.insert(key.clone(), (at, true));
+                locked = true;
+            }
+            let comment = self.comments.partition_point(|c| c.start < entry.start);
+            let inside = self
+                .comments
+                .get(comment)
+                .is_some_and(|c| c.start < entry.vend);
+            let nested = match &entry.val {
+                Val::Table(t) => self.index(t, &key, keys, protected, line),
+                _ => false,
+            };
+            if inside || nested {
+                protected.insert(key, at);
+            }
+            locked |= code || inside || nested;
+        }
+        locked
+    }
+
     fn unit(&self, t: &Tbl) -> String {
         let outer = self.indent(t.open);
         t.entries
@@ -1750,6 +2028,53 @@ fn table_json(t: &Tbl) -> JV {
     }
 }
 
+fn literal_table(t: &Tbl) -> bool {
+    t.entries.iter().all(|entry| match &entry.val {
+        Val::Code => false,
+        Val::Table(t) => literal_table(t),
+        Val::Lit(_) => true,
+    })
+}
+
+fn remove_entries(block: &str, keys: &HashSet<&str>) -> Result<String, String> {
+    fn collect(b: &Block<'_>, t: &Tbl, prefix: &str, keys: &HashSet<&str>, spans: &mut Vec<Span>) {
+        for (i, entry) in t.entries.iter().enumerate() {
+            let Some(name) = &entry.key else { continue };
+            let key = join(prefix, name);
+            if keys.contains(key.as_str()) {
+                spans.push(b.removal(t, i));
+            } else if let Val::Table(sub) = &entry.val {
+                collect(b, sub, &key, keys, spans);
+            }
+        }
+    }
+    let (b, root) = Block::root(block).ok_or("Fix the settings block in init.lua and reload.")?;
+    let mut spans = Vec::new();
+    collect(&b, &root, "", keys, &mut spans);
+    if spans.len() != keys.len() {
+        return Err("Check for duplicate settings in init.lua and reload.".into());
+    }
+    let mut out = block.to_owned();
+    for span in spans.into_iter().rev() {
+        out.replace_range(span, "");
+    }
+    check_block(&out)?;
+    Ok(out)
+}
+
+fn check_block(out: &str) -> Result<(), String> {
+    mlua::Lua::new()
+        .load(out)
+        .set_name("=settings")
+        .into_function()
+        .map(|_| ())
+        .map_err(|e| {
+            format!(
+                "Zwei stopped a settings write that would break init.lua ({e}). Edit it by hand."
+            )
+        })
+}
+
 fn edit_block(
     block: &str,
     key: &str,
@@ -1772,16 +2097,7 @@ fn edit_block(
     for (r, s) in edits {
         out.replace_range(r, &s);
     }
-    let check = mlua::Lua::new();
-    if let Err(e) = check
-        .load(out.as_str())
-        .set_name("=settings")
-        .into_function()
-    {
-        return Err(format!(
-            "Zwei stopped a settings write that would break init.lua ({e}). Edit it by hand."
-        ));
-    }
+    check_block(&out)?;
     let tree = |s: &str| -> Option<Vec<(String, Option<JV>)>> {
         let (_, t) = Block::root(s)?;
         let mut v = Vec::new();
@@ -1863,5 +2179,227 @@ mod tests {
         assert_eq!(format_duration(3661.0), "1h1m1s");
         assert_eq!(parse_duration("0:NaN"), None);
         assert_eq!(parse_duration("0:inf"), None);
+    }
+
+    fn fixture(block: &str, user: JV) -> (PathBuf, Options) {
+        let dir = crate::writer::temp_dir(&std::env::temp_dir()).unwrap();
+        let path = dir.join("init.lua");
+        std::fs::write(
+            &path,
+            format!("{FENCE_BEGIN}\nzwei.settings {block}\n{FENCE_END}\n"),
+        )
+        .unwrap();
+        let mut o = Options::new(path);
+        o.startup();
+        o.load_user(user, true);
+        for (key, kind, default) in [
+            ("appearance.width", "int", json!(700)),
+            ("appearance.icons", "bool", json!(true)),
+            ("appearance.opacity", "number", json!(0.5)),
+            ("launcher.aliases", "map", json!({})),
+            ("search.reserve", "map", json!({})),
+            ("appearance.theme", "enum", json!("glass")),
+            ("launcher.hotkey", "hotkey", json!("cmd+space")),
+        ] {
+            o.define(OptionDef {
+                key: key.into(),
+                kind: kind.into(),
+                default,
+                ..Default::default()
+            });
+        }
+        (dir, o)
+    }
+
+    #[test]
+    fn backup_replaces_link_and_never_writes_its_target() {
+        let (dir, mut o) = fixture("{}", json!({}));
+        let victim = dir.join("sample");
+        std::fs::write(&victim, "unchanged").unwrap();
+        let backup = dir.join("init.lua.bak");
+        std::os::unix::fs::symlink(&victim, &backup).unwrap();
+        let original = o.source.clone();
+        o.set("appearance.icons", json!(false), true).unwrap();
+        assert_eq!(read_config(&victim).unwrap(), "unchanged");
+        assert_eq!(read_config(&backup).unwrap(), original);
+        assert!(!backup.is_symlink());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_linked_backup_and_an_empty_group_are_safe() {
+        let (dir, mut o) = fixture("{ appearance = {} }", json!({"appearance":[]}));
+        let victim = dir.join("sample");
+        std::fs::write(&victim, "keep").unwrap();
+        let backup = dir.join("init.lua.bak");
+        std::fs::hard_link(&victim, &backup).unwrap();
+        let original = o.source.clone();
+        o.set("appearance.width", json!(740), true).unwrap();
+        assert_eq!(read_config(&victim).unwrap(), "keep");
+        assert_eq!(read_config(&backup).unwrap(), original);
+        o.reset_managed(&["appearance.width".into()]).unwrap();
+        o.set("appearance.icons", json!(false), true).unwrap();
+        assert_eq!(read_config(&backup).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn editor_checks_source_target_syntax_and_backup_before_saving() {
+        let (dir, mut o) = fixture("{}", json!({}));
+        let target = o.path.canonicalize().unwrap();
+        let link = dir.join("linked");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        o.path = link;
+        let path = target.to_str().unwrap();
+        let original = o.source.clone();
+        let expected = Some(original.as_str());
+        let text = "\u{feff}return true";
+        assert!(o.save_source(path, Some("stale"), text).is_err());
+        assert!(o.save_source("other", expected, text).is_err());
+        assert!(o.save_source(path, expected, "oops =").is_err());
+        let backup = dir.join("init.lua.bak");
+        std::fs::create_dir(&backup).unwrap();
+        assert!(o.save_source(path, expected, text).is_err());
+        assert_eq!(read_config(&target).unwrap(), original);
+        std::fs::remove_dir(&backup).unwrap();
+        o.save_source(path, expected, text).unwrap();
+        assert_eq!(read_config(&target).unwrap(), text);
+        assert!(o.path.is_symlink());
+        assert_eq!(read_config(&backup).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nested_code_comments_and_dotted_descendants_are_protected() {
+        for aliases in [
+            r#"{ home = "Open" .. " Home" }"#,
+            r#"{ [name] = "Home" }"#,
+            r#"{ home = { make() } }"#,
+            "{ home = 'Home', -- keep\n }",
+        ] {
+            let (dir, mut o) = fixture(&format!("{{ launcher = {{ aliases = {aliases} }}, [\"search.reserve.files.root\"] = 2 }}"),
+                json!({"launcher":{"aliases":{"home":"Home"}}, "search.reserve.files.root":2}));
+            let old = o.source.clone();
+            for key in ["launcher.aliases", "search.reserve"] {
+                let meta = o.describe(o.def(key).unwrap());
+                assert_eq!(meta["editable"], false);
+                assert_eq!(meta["resettable"], false);
+                assert!(o.set(key, json!({"new":"value"}), true).is_err());
+                assert!(o.unset(key).is_err());
+            }
+            assert_eq!(o.get("search.reserve"), json!({"files.root":2}));
+            assert_eq!(read_config(&o.path).unwrap(), old);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn linked_settings_change_together_or_stay_untouched() {
+        let (dir, mut o) = fixture(
+            "{ launcher = { aliases = { home = 'Open' .. ' Home' } } }",
+            json!({"launcher":{"aliases":{"home":"Open Home"}}}),
+        );
+        let old = o.source.clone();
+        let bad = json!({"appearance.icons":false,"launcher.aliases":{"home":"New"}});
+        assert!(o.set_many(bad.as_object().unwrap()).is_err());
+        assert_eq!(o.get("appearance.icons"), true);
+        assert_eq!(o.source, old);
+        assert_eq!(read_config(&o.path).unwrap(), old);
+        assert!(!dir.join("init.lua.bak").exists());
+        let good = json!({"appearance.icons":false,"appearance.width":780});
+        let other = format!("{old}-- changed elsewhere\n");
+        std::fs::write(&o.path, &other).unwrap();
+        assert!(o.set_many(good.as_object().unwrap()).is_err());
+        assert_eq!(read_config(&o.path).unwrap(), other);
+        assert_eq!(o.get("appearance.width"), 700);
+        std::fs::write(&o.path, &old).unwrap();
+        o.set_many(good.as_object().unwrap()).unwrap();
+        assert_eq!(read_config(&dir.join("init.lua.bak")).unwrap(), old);
+        assert_eq!(read_config(&o.path).unwrap(), o.source);
+        assert!(o.source.contains("'Open' .. ' Home'"));
+        assert_eq!(o.get("appearance.width"), 780);
+        assert_eq!(o.get("appearance.icons"), false);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_shrinking_a_block_keeps_following_code_editable() {
+        let (dir, mut o) = fixture(
+            "{ appearance = {\n  icons = false\n }\n}",
+            json!({"appearance":{"icons":false}}),
+        );
+        o.source
+            .push_str("zwei.opt.appearance.width = 720 -- keep\n");
+        std::fs::write(&o.path, &o.source).unwrap();
+        o.set("appearance.width", json!(720), false).unwrap();
+        o.locate(
+            "appearance.width",
+            Some(format!("@{}", o.path.display())),
+            o.source.lines().count(),
+        );
+        let changes = json!({"appearance.icons":true,"appearance.width":810});
+        o.set_many(changes.as_object().unwrap()).unwrap();
+        assert!(o.source.contains("zwei.opt.appearance.width = 810 -- keep"));
+        assert_eq!(o.get("appearance.icons"), true);
+        o.set("appearance.width", json!(860), true).unwrap();
+        assert!(o.source.contains("zwei.opt.appearance.width = 860 -- keep"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn managed_reset_is_atomic_and_preserves_neighbors() {
+        let (dir, mut o) = fixture(
+            "{ appearance = { opacity = 1/2, -- keep\n width = 720, icons = false } }",
+            json!({"appearance":{"width":720,"icons":false,"opacity":0.5}}),
+        );
+        o.load_user(json!({"appearance":{"width":777,"icons":false}}), false);
+        let old = o.source.clone();
+        assert!(o
+            .reset_managed(&["appearance.width".into(), "appearance.opacity".into()])
+            .is_err());
+        assert_eq!(read_config(&o.path).unwrap(), old);
+        let keys = ["appearance.width".into(), "appearance.icons".into()];
+        std::fs::write(&o.path, old.replace("720", "900")).unwrap();
+        assert!(o.reset_managed(&keys).is_err());
+        assert_eq!(o.get("appearance.width"), 720);
+        std::fs::write(&o.path, &old).unwrap();
+        o.reset_managed(&keys).unwrap();
+        assert_eq!(o.get("appearance.width"), 777);
+        assert!(o.unset("appearance.width").is_err());
+        assert_eq!(o.get("appearance.icons"), false);
+        assert!(!o.source.contains("720"));
+        assert!(o.source.contains("opacity = 1/2, -- keep"));
+        assert_eq!(
+            o.describe(o.def("appearance.width").unwrap())["resettable"],
+            false
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn single_unset_keeps_previous_comment_and_map_keys_stay_literal() {
+        let (dir, mut o) = fixture("{ search = { reserve = { ['files.root'] = 2 } }, appearance = { width = 720, -- keep width\n icons = false } }",
+            json!({"search":{"reserve":{"files.root":2}},"appearance":{"width":720,"icons":false}}));
+        assert_eq!(o.get("search.reserve"), json!({"files.root":2}));
+        o.unset("appearance.icons").unwrap();
+        assert!(o.source.contains("-- keep width"));
+        o.set("search.reserve", json!({"apps":3}), true).unwrap();
+        assert!(!o.source.contains("files.root"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn validate_registered_themes_and_hotkeys_only_on_save() {
+        let (dir, mut o) = fixture("{}", json!({}));
+        assert!(o.set("appearance.theme", json!("mine"), true).is_err());
+        o.define_theme("mine", Map::new());
+        o.set("appearance.theme", json!("mine"), true).unwrap();
+        assert!(o
+            .set("launcher.hotkey", json!("ctrl+badkey"), true)
+            .is_err());
+        for value in [json!(false), json!("cmd++"), json!("ctrl+f12")] {
+            o.set("launcher.hotkey", value, true).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

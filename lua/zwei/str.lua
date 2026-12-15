@@ -17,7 +17,12 @@ function M.split(s, sep, plain)
 end
 
 function M.lines(s) return M.split(s:gsub("\n$", ""), "\n", true) end
-function M.trim(s) return (s:match("^%s*(.-)%s*$")) end
+function M.trim(s)
+  local first <const> = s:find("%S")
+  if not first then return "" end
+  if first == 1 and s:find("%S", #s) then return s end
+  return s:sub(first, s:match("^.*()%S"))
+end
 function M.starts(s, p) return s:sub(1, #p) == p end
 function M.ends(s, p) return p == "" or s:sub(-#p) == p end
 function M.slug(s) return (s:lower():gsub("[^%w]+", "-"):gsub("^-+", ""):gsub("-+$", "")) end
@@ -25,12 +30,13 @@ function M.title(s) return (s:gsub("[_%-]+", " "):gsub("(%a)([%w']*)", function(
 
 function M.fmt(template, vars)
   return (template:gsub("{([%w_.]+)}", function(k)
+    if k:sub(1, 1) == "." or k:sub(-1) == "." or k:find("..", 1, true) then return end
     local v = vars
     for part in k:gmatch("[^.]+") do
       if type(v) ~= "table" then return nil end
       v = v[part]
     end
-    return v ~= nil and tostring(v) or nil
+    if type(v) == "string" or type(v) == "number" or type(v) == "boolean" then return tostring(v) end
   end))
 end
 
@@ -59,7 +65,7 @@ local function native(op) return function(s) return (N.text_transform(op, s)) en
 local CASES <const> = {
   upper = native("upper"), lower = native("lower"), title = native("title"),
   sentence = function(s) return (s:lower():gsub("^%s*%l", string.upper):gsub("([.!?]%s+)(%l)", function(a, b) return a .. b:upper() end)) end,
-  slug = M.slug,
+  slug = native("slug"),
   snake = function(s) return table.concat(words(s), "_") end,
   kebab = function(s) return table.concat(words(s), "-") end,
   camel = function(s)
@@ -110,6 +116,13 @@ function M.oneline(s, max)
   return max and M.truncate(s, max) or s
 end
 
+M._find = N.text_find
+function M._excerpt(s, at)
+  local start = utf8.offset(s, 0, math.max(1, at - 32))
+  local stop = utf8.offset(s, 0, math.min(#s + 1, at + 480))
+  return (start > 1 and "…" or "") .. M.oneline(s:sub(start, stop - 1), 120)
+end
+
 ---`512 B`, `1.2 KB`, `3.4 GB` (decimal units, as Finder shows them).
 function M.bytes(n)
   n = tonumber(n) or 0
@@ -137,33 +150,8 @@ function M.mdlink(title, url)
   end) .. ")"
 end
 
-local B64 <const> = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-function M.b64(s)
-  local out = {}
-  for i = 1, #s, 3 do
-    local a, b, c = s:byte(i, i + 2)
-    local n = (a << 16) | ((b or 0) << 8) | (c or 0)
-    out[#out + 1] = B64:sub((n >> 18) + 1, (n >> 18) + 1) .. B64:sub(((n >> 12) & 63) + 1, ((n >> 12) & 63) + 1)
-      .. (b and B64:sub(((n >> 6) & 63) + 1, ((n >> 6) & 63) + 1) or "=")
-      .. (c and B64:sub((n & 63) + 1, (n & 63) + 1) or "=")
-  end
-  return table.concat(out)
-end
-
-function M.unb64(s)
-  s = s:gsub("[^%w+/=_-]", ""):gsub("-", "+"):gsub("_", "/")
-  local out, bits, n = {}, 0, 0
-  for ch in s:gmatch("[^=]") do
-    n = (n << 6) | (B64:find(ch, 1, true) - 1)
-    bits = bits + 6
-    if bits >= 8 then
-      bits = bits - 8
-      out[#out + 1] = string.char((n >> bits) & 255)
-    end
-  end
-  return table.concat(out)
-end
+function M.b64(s) return N.base64(s, false) end
+function M.unb64(s) return N.base64(s, true) end
 
 local ENT <const> = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&#39;" }
 local UNENT <const> = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'", nbsp = "\194\160" }
@@ -204,6 +192,7 @@ local HASH <const> = { md5 = { "md5", "-q" }, sha1 = { "shasum", "-a", "1" }, sh
 
 ---Hex digest of `s`: md5, sha1, sha256 (default) or sha512.
 function M.hash(s, algo)
+  if (not algo or algo == "sha256") and N.sha256 then return M.hex(N.sha256(s)) end
   local argv = HASH[algo or "sha256"]
   if not argv then error("unknown hash " .. tostring(algo), 2) end
   local out, err = zwei.sh(argv, { stdin = s })
@@ -233,7 +222,7 @@ end
 ---Parse CSV into rows; with `header`, rows are tables keyed by the first row.
 function M.csv(s, o)
   o = o or {}
-  local sep = o.sep or ","
+  local sep = o.sep ~= "" and o.sep or ","
   local rows, row, field, i, n, quoted = {}, {}, {}, 1, #s, false
   local had_quote = false
   while i <= n do
@@ -246,9 +235,10 @@ function M.csv(s, o)
       end
     elseif c == '"' then
       quoted, had_quote = true, true
-    elseif c == sep then
+    elseif c == sep or (#sep > 1 and s:sub(i, i + #sep - 1) == sep) then
       row[#row + 1] = table.concat(field)
       field = {}
+      i = i + #sep - 1
     elseif c == "\n" or c == "\r" then
       if c == "\r" and s:sub(i + 1, i + 1) == "\n" then i = i + 1 end
       row[#row + 1] = table.concat(field)
@@ -275,27 +265,36 @@ end
 ---Write rows (lists or keyed tables) as CSV.
 function M.tocsv(rows, o)
   o = o or {}
-  local sep = o.sep or ","
+  local sep = o.sep ~= "" and o.sep or ","
   local function cell(v)
     v = v == nil and "" or tostring(v)
     if v:find(sep, 1, true) or v:find('["\n\r]') then return '"' .. v:gsub('"', '""') .. '"' end
     return v
   end
-  local out, keys = {}, nil
-  if rows[1] and #rows[1] == 0 and next(rows[1]) then
-    keys = {}
-    for k in pairs(rows[1]) do keys[#keys + 1] = k end
-    table.sort(keys)
+  local out, keys, seen, keyed = {}, {}, {}, false
+  for _, r in ipairs(rows) do
+    if type(r) ~= "table" then r = { r } end
+    for k in pairs(r) do
+      if type(k) ~= "number" then keyed = true end
+      if not seen[k] then seen[k], keys[#keys + 1] = true, k end
+    end
+  end
+  if keyed then
+    table.sort(keys, function(a, b)
+      if type(a) == "number" then return type(b) ~= "number" or a < b end
+      return type(b) ~= "number" and tostring(a) < tostring(b)
+    end)
     local head = {}
     for i, k in ipairs(keys) do head[i] = cell(k) end
     out[1] = table.concat(head, sep)
   end
   for _, r in ipairs(rows) do
     local line = {}
-    if keys then
+    if type(r) ~= "table" then r = { r } end
+    if keyed then
       for i, k in ipairs(keys) do line[i] = cell(r[k]) end
     else
-      for i, v in ipairs(type(r) == "table" and r or { r }) do line[i] = cell(v) end
+      for i, v in ipairs(r) do line[i] = cell(v) end
     end
     out[#out + 1] = #line == 1 and line[1] == "" and '""' or table.concat(line, sep)
   end

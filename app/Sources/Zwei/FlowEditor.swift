@@ -31,6 +31,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         },
         create: { [weak self] in self?.newFormWorkflow() },
         export: { [weak self] in if let self, let path = self.path { self.exportFlow(path) } },
+        exportDraft: { [weak self] in self?.exportFormDraft() },
         dirtyChanged: { [weak self] formDirty in
             if let self { self.window.isDocumentEdited = self.dirty || formDirty }
         }
@@ -68,19 +69,25 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     static func open(_ path: String?) {
         let e = shared ?? FlowEditor()
         shared = e
+        let reopening = !e.window.isVisible
         Windows.present(e.window)
         if e.code.luaTypes == nil {
             let types = Core.dict("status").dict("paths").str("types")
             if !types.isEmpty { e.code.luaTypes = URL(fileURLWithPath: types, isDirectory: true) }
         }
         FlowPrefs.reload()
-        if e.kinds.isEmpty { e.reloadKinds() }
+        if reopening || e.kinds.isEmpty { e.reloadKinds() }
         e.list.reload()
-        if let path { e.load(path) } else if e.path == nil, let first = e.list.flows.first { e.load(first.str("path")) }
+        if let path { e.load(path) }
+        else if reopening, let current = e.path, !e.dirty, !e.designer.isDirty {
+            if !FileManager.default.fileExists(atPath: current) { e.discardDocument() }
+            else if (try? e.snapshot(current).revision) != e.revision { e.loadRevision(current) }
+        }
+        if path == nil, e.path == nil, let first = e.list.flows.first { e.load(first.str("path")) }
         e.placeholder()
         e.updatePanes()
         if !e.designing { e.window.makeFirstResponder(e.mode.isSelected(forSegment: 0) ? e.canvas : e.code) }
-        Core.call("flow.trace", ["on": true])
+        e.updateTrace()
     }
 
     static func reloadPreferences() {
@@ -88,21 +95,30 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         shared?.canvas.refreshGeometry()
     }
 
+    private func updateTrace() {
+        guard let path, window.isVisible else { return }
+        Core.call("flow.trace", ["on": true, "path": path, "source": committed])
+    }
+
     static func trace(_ a: [String: Any]) {
         guard let e = shared, e.window.isVisible, a.str("flow") == e.path else { return }
         let i = a.int("node") - 1
-        guard i >= 0, i < e.graph.nodes.count else { return }
+        guard !e.dirty, i >= 0, i < e.graph.nodes.count, e.graph.nodes[i].kind == a.str("kind"),
+              a.int("count") == e.graph.nodes.count else { return }
+        let revision = e.revision
         let id = e.graph.nodes[i].id
         DispatchQueue.main.async {
-            guard e.window.isVisible, e.path == a.str("flow"), e.graph.nodes[safe: i]?.id == id else { return }
-            e.canvas.pulse(node: id, state: a.str("state"), value: a.str("value"))
+            guard e.window.isVisible, !e.dirty, e.revision == revision, e.path == a.str("flow"), e.graph.nodes[safe: i]?.id == id else { return }
+            e.canvas.pulse(node: id, state: a.str("state"), value: a.str("value"), port: a.str("port"))
             if a.str("state") == "error" { e.problem("\(id): " + (a.str("value").split(separator: "\n").first.map(String.init) ?? "")) }
         }
     }
 
     func problem(_ s: String?) {
-        stage.banner.message = saveFailure ?? s
-        codePane.banner.message = saveFailure ?? s
+        let message = s ?? saveFailure
+        stage.banner.message = message
+        codePane.banner.message = message
+        if designing { designer.problem(message) }
     }
 
     override init() {
@@ -121,6 +137,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
         canvas.editor = self
         toolbox.editor = self
+        detailsPane.shouldMove = { [weak self] in self?.inspector.commitPending() ?? true }
         toolsPane.moved = { [weak self] in
             if $0 == .hidden { self?.toolbox.cancelQuickAdd() }
         }
@@ -200,6 +217,12 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     @objc func modeChanged() {
+        if !inspector.commitPending() {
+            mode.setSelected(!mainItem.isCollapsed, forSegment: 0)
+            mode.setSelected(!codeItem.isCollapsed, forSegment: 1)
+            mode.setSelected(false, forSegment: 2)
+            return
+        }
         let wasDesigning = designing
         if mode.isSelected(forSegment: 2), mode.isSelected(forSegment: 0) {
             if designing { mode.setSelected(false, forSegment: 2) }
@@ -218,6 +241,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
         let frame = window.frame
         if designing && !wasDesigning {
+            designer.problem(saveFailure ?? savedDiagnostic)
             designer.load(path)
             if designer.view.superview == nil {
                 designer.view.frame = workspace.bounds
@@ -248,11 +272,16 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let active = path != nil && !designing && mode.isSelected(forSegment: 0)
         if !active { toolbox.cancelQuickAdd() }
         toolsPane.setAvailable(active)
-        detailsPane.setAvailable(active && inspector.id != nil)
+        detailsPane.setAvailable(active)
     }
 
     func reloadKinds() {
-        ordered = (Core.call("flow.kinds") as? [[String: Any]] ?? []).map(Kind.init)
+        Suggestions.cache.removeAll()
+        guard let catalog = Core.call("flow.kinds", ["refresh": true]) as? [[String: Any]], !catalog.isEmpty else {
+            problem("Could not load workflow blocks. Reopen the editor to retry.")
+            return
+        }
+        ordered = catalog.map(Kind.init)
         kinds = Dictionary(ordered.map { ($0.kind, $0) }, uniquingKeysWith: { a, _ in a })
         groups = (Core.call("flow.groups") as? [[String: Any]] ?? []).map { ($0.str("name"), $0.str("icon")) }
         if groups.isEmpty { groups = ordered.reduce(into: []) { g, k in if !g.contains(where: { $0.0 == k.group }) { g.append((k.group, k.icon)) } } }
@@ -293,12 +322,14 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             allowDraft = false
             inspector.discardDrafts()
             select(.none)
+            canvas.resetTrace()
             path = p
             revision = doc.revision
             graph = Graph(parsed)
             undo = []
             redo = []
             committed = doc.source
+            updateTrace()
             name = graph.meta.str("name").isEmpty ? (p as NSString).lastPathComponent : graph.meta.str("name")
             writing = true
             code.setSource(doc.source)
@@ -348,13 +379,13 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         var g = graph
         fn(&g)
         let json = g.json()
-        guard !(json as NSDictionary).isEqual(to: graph.json()) else { return false }
         let before = code.string
         let source: String
         do {
             guard let rendered = try Core.checked("flow.render", ["graph": json, "source": before]) as? String else {
                 throw DocumentError(message: "Zwei could not render the workflow graph.")
             }
+            guard !rendered.utf8.elementsEqual(before.utf8) else { return false }
             try checkSyntax(rendered, at: path)
             guard let parsed = try Core.checked("flow.parse", ["source": rendered]) as? [String: Any] else {
                 throw DocumentError(message: "Zwei could not read the rendered graph.")
@@ -365,9 +396,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             problem(error.localizedDescription)
             return false
         }
-        undo.append((graph, before))
-        if undo.count > 200 { undo.removeFirst() }
-        redo.removeAll()
+        remember(before)
         let wire = canvas.selectedWire
         graph = g
         setGraphSource(source)
@@ -375,6 +404,20 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         if let wire { select(canvas.wireSelection(wire)) }
         inspector.refresh()
         return true
+    }
+
+    private func remember(_ source: String) {
+        undo.append((graph, source))
+        redo.removeAll()
+        var bytes = 0
+        for i in undo.indices.reversed() {
+            let item = undo[i]
+            bytes += item.source.utf8.count + item.graph.nodes.count * 384 + item.graph.wires.count * 128
+            if undo.count - i > 200 || (bytes > 16 * 1024 * 1024 && i < undo.count - 1) {
+                undo.removeFirst(i + 1)
+                break
+            }
+        }
     }
 
     var canUndo: Bool { !undo.isEmpty }
@@ -441,8 +484,9 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             dirty = false
             saveFailure = nil
             savedDiagnostic = result.diagnostic
+            updateTrace()
             problem(result.diagnostic)
-            list.reload()
+            list.reload(changed: path)
             return true
         } catch {
             saveFailure = "Could not save workflow. " + error.localizedDescription
@@ -451,13 +495,12 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
     }
 
+    func textShouldBeginEditing(_ textObject: NSText) -> Bool { inspector.commitPending() }
+
     func textDidChange(_ notification: Notification) {
         guard !writing, path != nil else { return }
-        inspector.discardDrafts()
         if parseWork == nil {
-            undo.append((graph, committed))
-            if undo.count > 200 { undo.removeFirst() }
-            redo.removeAll()
+            remember(committed)
         }
         dirty = true
         allowDraft = true
@@ -515,18 +558,59 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let draft = formSource ?? (dirty ? code.string : nil)
         let alert = NSAlert()
         alert.messageText = "Could Not Continue"
-        alert.informativeText = (saveFailure ?? "") + (draft != nil ? "\n\nReloading discards this window’s unsaved draft." : "")
+        let form = designer.isDirty && formSource == nil
+        alert.informativeText = (saveFailure ?? "") + (draft != nil || form ? "\n\nReloading or closing discards all unsaved Lua and form changes." : "")
         alert.addButton(withTitle: "Keep Editing")
-        alert.addButton(withTitle: "Reload from Disk").hasDestructiveAction = draft != nil
+        alert.addButton(withTitle: "Reload from Disk").hasDestructiveAction = draft != nil || form
+        alert.addButton(withTitle: "Close and Discard").hasDestructiveAction = true
         if draft != nil { alert.addButton(withTitle: "Save Draft Copy…") }
+        if form { alert.addButton(withTitle: "Save Form as JSON…") }
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, self.path == path else { return }
             if response == .alertSecondButtonReturn {
                 self.loadRevision(path, discardForm: true)
-            } else if response == .alertThirdButtonReturn, let draft {
+            } else if response == .alertThirdButtonReturn {
+                self.discardDocument()
+                self.window.close()
+            } else if response.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3, let draft {
                 self.exportSnapshot(Data(draft.utf8), from: path, draft: true)
+            } else if form, response.rawValue > NSApplication.ModalResponse.alertThirdButtonReturn.rawValue {
+                self.exportFormDraft()
             }
         }
+    }
+
+    private func exportFormDraft() {
+        guard let path else { return }
+        do {
+            if let data = try designer.draft() { exportSnapshot(data, from: path, draft: true, form: true) }
+        } catch { NSAlert(error: error).beginSheetModal(for: window) }
+    }
+
+    private func discardDocument() {
+        parseWork?.cancel()
+        parseWork = nil
+        saveWork?.cancel()
+        saveWork = nil
+        inspector.discardDrafts()
+        path = nil
+        designer.load(nil, reset: true)
+        dirty = false
+        revision = nil
+        savedDiagnostic = nil
+        saveFailure = nil
+        committed = ""
+        problem(nil)
+        graph = Graph()
+        undo.removeAll()
+        redo.removeAll()
+        canvas.resetTrace()
+        canvas.reload()
+        code.setSource("")
+        name = ""
+        list.selection = nil
+        select(.none)
+        placeholder()
     }
 
     private func currentSnapshot(_ p: String) throws -> (source: String, revision: String) {
@@ -574,8 +658,16 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard let k = kinds[kind] else { return nil }
         let id = uniqueID(for: name.map(Self.ident) ?? kind)
         let grid = CGFloat(Double(FlowPrefs.grid))
-        let pos = CGPoint(x: (p.x / grid).rounded() * grid, y: (p.y / grid).rounded() * grid)
-        let args = preset ?? defaults(k)
+        let pos = FlowPrefs.snap ? CGPoint(x: (p.x / grid).rounded() * grid, y: (p.y / grid).rounded() * grid) : p
+        var args = preset ?? defaults(k)
+        if kind == "designer_form" {
+            guard !graph.nodes.contains(where: { $0.kind == kind }) else {
+                problem("This workflow already has a form. Choose Design to edit it.")
+                return nil
+            }
+            do { args = [["key": "design", "value": try WorkflowDesigner.starter()]] }
+            catch { problem(error.localizedDescription); return nil }
+        }
         let node = FNode(id: id, kind: kind, args: args, comment: "", pos: pos)
         let output = k.ports(node).first
         guard change(when: { g in
@@ -651,6 +743,11 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard inspector.commitPending() else { return }
         flushParse()
         guard let src = Graph.clipboard(d), !src.nodes.isEmpty else { return NSSound.beep() }
+        if src.nodes.contains(where: { $0.kind == "designer_form" }),
+           (graph.nodes + src.nodes).filter({ $0.kind == "designer_form" }).count > 1 {
+            problem("Use one Designed Form per workflow.")
+            return
+        }
         var names: [String: String] = [:]
         var added: [FNode] = []
         var taken = Set(graph.nodes.map(\.id) + [graph.v, graph.module])
@@ -772,7 +869,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         do {
             let doc = try currentSnapshot(path)
             saveFailure = nil
-            Core.call("flow.trace", ["on": true])
+            updateTrace()
             try Core.checked("flow.run", ["path": path, "revision": doc.revision])
             problem(nil)
         } catch {
@@ -785,6 +882,8 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     func reloadFlow(_ p: String) {
         guard p == path else { return load(p) }
         guard finishDocument() else { return }
+        reloadKinds()
+        list.reload()
         loadRevision(p)
     }
 
@@ -856,7 +955,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard let path, code.string == before else {
             throw DocumentError(message: "The Lua buffer changed before the form could be saved.")
         }
-        guard finishSaving(formSource: after), savedDiagnostic == nil, let revision else {
+        guard finishSaving(formSource: after), let revision else {
             throw DocumentError(message: saveFailure ?? savedDiagnostic ?? "Save the Lua workflow before editing its form.")
         }
 
@@ -871,13 +970,15 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             code.setSource(after)
             writing = false
             var next = Graph(Core.dict("flow.parse", ["source": after]))
+            let positions = Dictionary(graph.nodes.map { ($0.id, $0.pos) }, uniquingKeysWith: { first, _ in first })
             for i in next.nodes.indices {
-                if let old = graph.node(next.nodes[i].id) { next.nodes[i].pos = old.pos }
+                if let pos = positions[next.nodes[i].id] { next.nodes[i].pos = pos }
             }
             graph = next
             undo = []
             redo = []
             committed = after
+            updateTrace()
             canvas.reload()
             inspector.refresh()
             problem(savedDiagnostic)
@@ -910,6 +1011,7 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             savedDiagnostic = result.diagnostic
             graph.meta = Graph(Core.dict("flow.parse", ["source": source])).meta
             committed = source
+            updateTrace()
             writing = true
             code.setSource(source)
             writing = false
@@ -957,6 +1059,10 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     func deleteFlow(_ p: String) {
+        if p == path, !finishDocument() { return }
+        let expected: String
+        do { expected = try currentSnapshot(p).revision }
+        catch { problem(error.localizedDescription); return }
         let name = list.flows.first { $0.str("path") == p }?.str("name") ?? "this workflow"
         let alert = NSAlert()
         alert.messageText = "Delete “\(name)”?"
@@ -967,30 +1073,17 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             guard let self, r == .alertFirstButtonReturn else { return }
             if p == self.path, !self.finishDocument() { return }
             do {
-                if p == self.path { _ = try self.currentSnapshot(p) }
+                guard try self.currentSnapshot(p).revision == expected else {
+                    throw DocumentError(message: "This workflow changed. Review the new version before deleting it.")
+                }
                 try FileManager.default.trashItem(at: URL(fileURLWithPath: p), resultingItemURL: nil)
             }
             catch { self.problem(error.localizedDescription); return }
             Core.call("flow.reload", ["path": p])
             self.list.reload()
             guard p == self.path else { return }
-            self.path = nil
-            self.designer.load(nil)
-            self.revision = nil
-            self.savedDiagnostic = nil
-            self.saveFailure = nil
-            self.problem(nil)
-            if let first = self.list.flows.first {
-                self.load(first.str("path"))
-            } else {
-                self.graph = Graph()
-                self.undo.removeAll()
-                self.redo.removeAll()
-                self.canvas.reload()
-                self.code.setSource("")
-                self.name = ""
-                self.placeholder()
-            }
+            self.discardDocument()
+            if let first = self.list.flows.first { self.load(first.str("path")) }
         }
     }
 
@@ -1002,7 +1095,11 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     @objc func browseTemplates() {
-        let items = (Core.call("flow.templates") as? [[String: Any]] ?? []).map {
+        guard let templates = Core.call("flow.templates") as? [[String: Any]], !templates.isEmpty else {
+            problem("Could not load workflow templates. Reopen Templates to retry.")
+            return
+        }
+        let items = templates.map {
             Template(id: $0.str("id"), name: $0.str("name"), icon: $0.str("icon"), summary: $0.str("summary"))
         }
         let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 540), styleMask: [.titled, .fullSizeContentView],
@@ -1016,10 +1113,14 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
                 DispatchQueue.main.async { self.newFlow() }
                 return
             }
-            let r = Core.dict("flow.create", ["id": id])
-            guard let p = r["path"] as? String else { return NSSound.beep() }
-            self.list.reload()
-            self.load(p)
+            do {
+                let r = try Core.checked("flow.create", ["id": id]) as? [String: Any]
+                guard let p = r?["path"] as? String else {
+                    throw DocumentError(message: r?["error"] as? String ?? "Could not create this workflow.")
+                }
+                self.list.reload()
+                self.load(p)
+            } catch { NSAlert(error: error).beginSheetModal(for: self.window) }
         })
         window.beginSheet(sheet)
     }
@@ -1038,11 +1139,15 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
     }
 
-    private func exportSnapshot(_ data: Data, from p: String, draft: Bool = false) {
+    private func exportSnapshot(_ data: Data, from p: String, draft: Bool = false, form: Bool = false) {
         let panel = NSSavePanel()
         let source = URL(fileURLWithPath: p)
         panel.nameFieldStringValue = draft ? source.deletingPathExtension().lastPathComponent + "-draft.lua" : source.lastPathComponent
         panel.message = draft ? "Save a copy of the unsaved Lua draft." : "Export the workflow as a Lua file you can share."
+        if form {
+            panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-form.json"
+            panel.message = "Save the unsaved form tree separately from the Lua source."
+        }
         panel.beginSheetModal(for: window) { r in
             guard r == .OK, let url = panel.url else { return }
             do {
@@ -1068,13 +1173,19 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         if !sameFile(source, destination) { try data.write(to: destination, options: .atomic) }
     }
 
-    func showCode(_ raw: String) {
+    func showCode(_ raw: String, occurrence: Int = 0) {
         if !mode.isSelected(forSegment: 1) {
             mode.setSelected(true, forSegment: 1)
             modeChanged()
         }
-        let at = (code.string as NSString).range(of: raw)
-        if at.location != NSNotFound { code.reveal(line: code.line(of: at.location) + 1) }
+        let source = code.string as NSString
+        var offset = 0
+        for index in 0...occurrence {
+            let at = source.range(of: raw, options: [], range: NSRange(location: offset, length: source.length - offset))
+            guard at.location != NSNotFound else { break }
+            if index == occurrence { code.reveal(line: code.line(of: at.location) + 1) }
+            offset = NSMaxRange(at)
+        }
         window.makeFirstResponder(code)
     }
 
@@ -1101,6 +1212,8 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         canvas.cancelWireDrag()
         canvas.cancelNodeDrag()
         canvas.stopAnimation()
+        canvas.resetTrace()
+        designer.stopPreview()
         toolbox.cancelQuickAdd()
         for pane in [toolsPane, detailsPane] { pane.stopDrag(); pane.setAvailable(false) }
         Core.call("flow.trace", ["on": false])
@@ -1277,7 +1390,7 @@ final class FlowCanvas: DrawnView {
     private var drag: Drag?
     private var link: CADisplayLink?
     private var springs: [String: (h: CGFloat, v: CGFloat)] = [:]
-    private var pulses: [(wire: String, t0: CFTimeInterval)] = []
+    private var pulses: [Int: CFTimeInterval] = [:]
     private var tracking: NSTrackingArea?
     private var wirePreview: (index: Int, original: FWire, wire: FWire)?
     private var menuKinds: [[Int]: Entry] = [:]
@@ -1365,12 +1478,16 @@ final class FlowCanvas: DrawnView {
         cancelWireDrag()
         cancelNodeDrag()
         editor?.toolbox.cancelQuickAdd()
+        pulses.removeAll(keepingCapacity: true)
         let g = graph
         blocks = Dictionary(g.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         outputs = blocks.mapValues { editor?.ports($0) ?? ["out"] }
         incoming = Set(g.wires.map(\.to))
         outgoing = [:]
-        for wire in g.wires { outgoing[wire.from, default: []].insert(wire.port) }
+        for wire in g.wires {
+            outgoing[wire.from, default: []].insert(wire.port)
+            if wire.port == "err", outputs[wire.from]?.contains("err") == false { outputs[wire.from]?.append("err") }
+        }
         for id in nodes.keys where blocks[id] == nil { nodes.removeValue(forKey: id)?.removeFromSuperview() }
         let selectedIDs = Set(selection)
         for n in g.nodes {
@@ -1401,9 +1518,12 @@ final class FlowCanvas: DrawnView {
             addSubview(c, positioned: .below, relativeTo: ports)
             cards.append(c)
         }
+        var occurrences: [String: Int] = [:]
         for (c, raw) in zip(cards, code) {
             c.code = raw
-            c.onOpen = { [weak self] in self?.editor?.showCode(raw) }
+            let occurrence = occurrences[raw, default: 0]
+            occurrences[raw] = occurrence + 1
+            c.onOpen = { [weak self] in self?.editor?.showCode(raw, occurrence: occurrence) }
         }
         place()
         let live = Set(g.wires.map(Self.key))
@@ -1440,7 +1560,7 @@ final class FlowCanvas: DrawnView {
         let y = (ns.lazy.map { self.position($0).y }.max() ?? 0) + Self.size.height + FlowPrefs.grid * 3
         return cards.map { c in
             defer { x += CodeCard.width + FlowPrefs.grid }
-            return CGRect(x: x, y: y, width: CodeCard.width, height: CodeCard.height(c.code))
+            return CGRect(x: x, y: y, width: CodeCard.width, height: c.height)
         }
     }
 
@@ -1466,6 +1586,10 @@ final class FlowCanvas: DrawnView {
     func fit(animated: Bool, automatic: Bool = false) {
         var box = graph.nodes.reduce(CGRect.null) { $0.union(CGRect(origin: position($1), size: Self.size)) }
         for rect in cardRects() { box = box.union(rect) }
+        for (_, path, _) in geometry().wires {
+            let r = path.boundingBoxOfPath
+            if !r.isNull { box = box.union(CGRect(origin: toWorld(r.origin), size: CGSize(width: r.width / zoom, height: r.height / zoom))) }
+        }
         guard !box.isNull, bounds.width > 0, bounds.height > 0 else {
             go(pan: CGPoint(x: 260, y: 80), zoom: FlowPrefs.zoom, animated: false)
             return
@@ -1626,6 +1750,12 @@ final class FlowCanvas: DrawnView {
             let base: NSColor = alt ? .systemOrange : .secondaryLabelColor
             ctx.setStrokeColor((sel ? accent : base.withAlphaComponent(hov ? 0.95 : 0.55)).cgColor)
             ctx.strokePath()
+            if let start = pulses[i] {
+                let t = min(1, CGFloat((CACurrentMediaTime() - start) / 0.6))
+                let pt = Self.point(on: path, at: t)
+                ctx.setFillColor(accent.withAlphaComponent(1 - t * 0.5).cgColor)
+                ctx.fillEllipse(in: CGRect(x: pt.x - 5, y: pt.y - 5, width: 10, height: 10))
+            }
             if sel {
                 for q in displayedWire(i, g.wires[i]).points.map(toView) {
                     let r = CGRect(x: q.x - 5.5, y: q.y - 5.5, width: 11, height: 11)
@@ -1652,14 +1782,6 @@ final class FlowCanvas: DrawnView {
             ctx.setStrokeColor(accent.withAlphaComponent(0.7).cgColor)
             ctx.setLineWidth(1)
             ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
-        }
-        let now = CACurrentMediaTime()
-        for p in pulses {
-            guard let i = g.wires.firstIndex(where: { Self.key($0) == p.wire }), let path = wirePath(i) else { continue }
-            let t = CGFloat((now - p.t0) / 0.6)
-            let pt = Self.point(on: path, at: t)
-            ctx.setFillColor(accent.withAlphaComponent(1 - t * 0.5).cgColor)
-            ctx.fillEllipse(in: CGRect(x: pt.x - 5, y: pt.y - 5, width: 10, height: 10))
         }
     }
 
@@ -1708,12 +1830,18 @@ final class FlowCanvas: DrawnView {
         return pts[pts.count - 1]
     }
 
-    func pulse(node id: String, state: String, value: String) {
+    func resetTrace() {
+        pulses.removeAll()
+        for node in nodes.values { node.flash(state: "", value: "") }
+    }
+
+    func pulse(node id: String, state: String, value: String, port: String) {
+        guard window?.isVisible == true, !isHiddenOrHasHiddenAncestor else { return }
         nodes[id]?.flash(state: state, value: value)
-        if state == "done", !Theme.current.reduceMotion {
-            for w in graph.wires where w.from == id { pulses.append((Self.key(w), CACurrentMediaTime())) }
-        }
-        animate()
+        guard !port.isEmpty, !Theme.current.reduceMotion else { return }
+        let now = CACurrentMediaTime()
+        for (i, w) in graph.wires.enumerated() where w.from == id && w.port == port { pulses[i] = now }
+        if !pulses.isEmpty { animate() }
     }
 
     private func animate() {
@@ -1734,7 +1862,7 @@ final class FlowCanvas: DrawnView {
 
     @objc private func step(_ l: CADisplayLink) {
         let now = CACurrentMediaTime()
-        pulses.removeAll { now - $0.t0 > 0.6 }
+        if !pulses.isEmpty { pulses = pulses.filter { now - $0.value <= 0.6 } }
         var busy = !pulses.isEmpty
         let dt = CGFloat(min(1 / 30, max(1 / 240, l.targetTimestamp - l.timestamp)))
         if let tw = tween {
@@ -2136,6 +2264,7 @@ final class FlowCanvas: DrawnView {
         case "tab": cycle(false)
         case "shift+tab": cycle(true)
         case "cmd+i": if case .node = selected { editor.inspector.focusName = true }
+        case "cmd+k": chooseConnection()
         case "cmd+d": editor.duplicate(selection)
         case "cmd+l": editor.autoLayout()
         case "escape":
@@ -2143,8 +2272,47 @@ final class FlowCanvas: DrawnView {
             cancelNodeDrag()
             editor.toolbox.cancelQuickAdd()
             editor.select(.none)
-        case "space", "enter": quickAdd(at: CGPoint(x: bounds.midX, y: bounds.midY), from: nil)
+        case "space", "enter":
+            if case let .node(id) = selected, let n = blocks[id], let port = outputs[id]?.first {
+                quickAdd(at: toView(CGPoint(x: n.pos.x + 280, y: n.pos.y + Self.size.height / 2)), from: (id, port))
+            } else {
+                quickAdd(at: CGPoint(x: bounds.midX, y: bounds.midY), from: nil)
+            }
         default: super.keyDown(with: e)
+        }
+    }
+
+    private func chooseConnection() {
+        guard let editor, case let .node(id) = selected, let n = blocks[id],
+              var ports = outputs[id], !ports.isEmpty else {
+            editor?.problem("Select a block with an output first.")
+            return
+        }
+        let kind = editor.kinds[n.kind]
+        if kind?.trigger != true, !ports.contains("err") { ports.append("err") }
+        let targets = graph.nodes.filter {
+            let k = editor.kinds[$0.kind]
+            return $0.id != id && k?.passive != true && k?.trigger != true
+        }
+        let point = toView(CGPoint(x: n.pos.x + Self.size.width, y: n.pos.y + Self.size.height / 2))
+        let wired = Set(graph.wires.filter { $0.from == id }.map { $0.port + "\u{1f}" + $0.to })
+        let menu: [[String: Any]] = ports.map { port in
+            let label = port == "err" ? "Error" : kind?.label(port) ?? port
+            var items: [[String: Any]] = [["name": "Add Next Step…", "icon": "symbol:plus"]]
+            for target in targets {
+                let connected = wired.contains(port + "\u{1f}" + target.id)
+                let k = editor.kinds[target.kind]
+                items.append(["name": target.id, "detail": k?.title ?? target.kind, "checked": connected, "enabled": !connected])
+            }
+            return ["name": label, "children": items]
+        }
+        Menus.popUp(menu, in: self, at: point) { [weak self] path in
+            guard let self, path.count == 2, let port = ports[safe: path[0]] else { return }
+            if path[1] == 0 {
+                self.quickAdd(at: self.toView(CGPoint(x: n.pos.x + 280, y: n.pos.y + Self.size.height / 2)), from: (id, port))
+            } else if let target = targets[safe: path[1] - 1] {
+                self.editor?.connect(from: id, port: port, to: target.id)
+            }
         }
     }
 
@@ -2376,7 +2544,7 @@ final class PortLayer: DrawnView {
                 guard let p = c.outPort(n.id, name).map(c.toView), dirtyRect.insetBy(dx: -100, dy: -12).contains(p) else { continue }
                 let hot = c.hover == .out(n.id, name)
                 port(p, filled: c.connected(n.id, port: name), color: name == "out" ? accent : .systemOrange, hot: hot)
-                if names.count > 1 {
+                if names.count > 1 && (hot || (c.zoom >= 0.65 && FlowCanvas.size.height * c.zoom >= CGFloat(names.count + 1) * 14 * z)) {
                     let l = NSAttributedString(string: k?.label(name) ?? name, attributes: [
                         .font: NSFont.systemFont(ofSize: 10 * z, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor,
                     ])
@@ -2427,7 +2595,7 @@ final class NodeView: NSView {
         toolTip = value.isEmpty ? nil : value
         body.needsDisplay = true
         flashes += 1
-        guard state != "error", state != "run" else { return }
+        guard !state.isEmpty, state != "error", state != "run" else { return }
         let n = flashes
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
             guard let self, self.flashes == n else { return }
@@ -2730,18 +2898,20 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         let flat = mode == .list || !q.isEmpty || shown == .favorites
         var out: [Row] = []
         if flat {
-            let hits = scoped.filter { entries[$0].matches(q) }
             if let first = q.first {
-                func rank(_ e: Entry) -> Int {
-                    (e.disabled.isEmpty ? 0 : 4) + (e.title.lowercased().hasPrefix(first) ? 0 : 2)
-                        + (e.sub.isEmpty ? 0 : 1)
+                let prefix = String(first)
+                var groups = Array(repeating: [Row](), count: 8)
+                for i in scoped where entries[i].matches(q) {
+                    let entry = entries[i]
+                    var rank = entry.disabled.isEmpty ? 0 : 4
+                    if !entry.title.lowercased().hasPrefix(prefix) { rank += 2 }
+                    if !entry.sub.isEmpty { rank += 1 }
+                    if groups[rank].count < 300 { groups[rank].append(.entry(i, true)) }
+                    if groups[0].count == 300 { break }
                 }
-                out = hits.sorted {
-                    let a = rank(entries[$0]), b = rank(entries[$1])
-                    return a == b ? $0 < $1 : a < b
-                }.prefix(300).map { .entry($0, true) }
+                for group in groups where out.count < 300 { out.append(contentsOf: group.prefix(300 - out.count)) }
             } else {
-                out = hits.map { .entry($0, true) }
+                out = scoped.map { .entry($0, true) }
             }
         } else {
             for g in groups {
@@ -2872,6 +3042,7 @@ final class Toolbox: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     func quickAdd(at: CGPoint, from: (String, String)?, replacing old: FWire?) {
+        window?.makeKey()
         pending = (at, from, old)
         search.stringValue = ""
         filter()

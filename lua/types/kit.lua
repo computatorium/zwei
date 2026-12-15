@@ -27,6 +27,7 @@
 ---@field secret boolean? result goes to the concealed clipboard in App Actions
 ---@field confirm (string|fun(p: table): string?)? a confirmation prompt in the launcher
 ---@field item fun(row: any): zwei.Item? sources: turns a row into a launcher item
+---@field row_type "string"|"table"|nil source row type for generated annotations
 ---@field run fun(p: table): any receives params by name, already coerced
 
 ---@class zwei.KitSpec
@@ -292,7 +293,7 @@ function kit.util.player(id, extra, o) end
 ---@type string AppleScript `mkdate(s)` handler
 kit.util.DATE = ""
 
----Finder: Reveal, open and inspect files
+---Finder: Selection, file details, folders and ejectable disks
 ---@class zwei.kit.finder
 local finder = {}
 
@@ -320,12 +321,16 @@ function finder.info(path) end
 ---@overload fun(p: {on: boolean}): any
 function finder.hidden(on) end
 
----Eject All Disks
+---Review the disks to eject. Skips disks excluded in System.
 ---@return any # number of disks ejected
 function finder.eject() end
 
+---Ejectable Disks
+---@return table[] # {name, path, excluded?}
+function finder.disks() end
+
 ---Selection
----@return table[] # selected file paths
+---@return string[] # selected file paths
 function finder.selection() end
 
 ---Music: Playback, playlists and library search
@@ -377,7 +382,7 @@ function music.playlist(name) end
 function music.track(id) end
 
 ---Playlists
----@return table[] # {name, count, smart}
+---@return table[] # {name, id, count, smart}
 function music.playlists() end
 
 ---Search Library
@@ -481,9 +486,10 @@ local reminders = {}
 ---@param due string|integer? Due, tomorrow 9am
 ---@param notes string? Notes
 ---@param priority ("none"|"low"|"medium"|"high")? Priority
----@overload fun(p: {title: string, list: string?, due: string|integer?, notes: string?, priority: ("none"|"low"|"medium"|"high")?}): any
+---@param allday boolean? Date Only
+---@overload fun(p: {title: string, list: string?, due: string|integer?, notes: string?, priority: ("none"|"low"|"medium"|"high")?, allday: boolean?}): any
 ---@return any # reminder id
-function reminders.add(title, list, due, notes, priority) end
+function reminders.add(title, list, due, notes, priority, allday) end
 
 ---Complete Reminder
 ---@param id string Reminder ID
@@ -497,9 +503,10 @@ function reminders.show(id) end
 
 ---Incomplete
 ---@param list string? List
----@overload fun(p: {list: string?}): any
+---@param date string|integer? Date
+---@overload fun(p: {list: string?, date: string|integer?}): any
 ---@return table[] # {title, id, list, due, flagged}
-function reminders.reminders(list) end
+function reminders.reminders(list, date) end
 
 ---Due Today
 ---@return table[] # {title, id, list, due, flagged}
@@ -521,25 +528,27 @@ local calendar = {}
 ---@param location string? Location
 ---@param notes string? Notes
 ---@param allday boolean? All Day
----@overload fun(p: {title: string, start: string|integer, duration: string|number?, calendar: string?, location: string?, notes: string?, allday: boolean?}): any
+---@param calendar_id string? Calendar ID
+---@overload fun(p: {title: string, start: string|integer, duration: string|number?, calendar: string?, location: string?, notes: string?, allday: boolean?, calendar_id: string?}): any
 ---@return any # event uid
-function calendar.add(title, start, duration, calendar, location, notes, allday) end
+function calendar.add(title, start, duration, calendar, location, notes, allday, calendar_id) end
 
 ---Show Day
 ---@param date string|integer? Date
 ---@overload fun(p: {date: string|integer?}): any
 function calendar.show(date) end
 
----Calendar events starting today, including recurring instances in the Zwei app
+---Calendar events from a local day, including recurring instances in the Zwei app
 ---@param days number? Days
 ---@param hide_finished boolean? Hide_finished
 ---@param hide_all_day boolean? Hide_all_day
----@overload fun(p: {days: number?, hide_finished: boolean?, hide_all_day: boolean?}): any
----@return table[] # {title, start, stop, calendar, id, allday, location, calendar_id?, occurrence?, url?, meeting_url?}
-function calendar.events(days, hide_finished, hide_all_day) end
+---@param start string|integer? Start
+---@overload fun(p: {days: number?, hide_finished: boolean?, hide_all_day: boolean?, start: string|integer?}): any
+---@return table[] # {title, start, stop, calendar, id, allday, location, calendar_id?, occurrence?, url?, meeting_url?, free?}
+function calendar.events(days, hide_finished, hide_all_day, start) end
 
 ---Calendars
----@return table[] # {name, writable}
+---@return table[] # {name, writable, id?, source?, preferred?}
 function calendar.calendars() end
 
 ---Contacts: Look up people, emails and numbers
@@ -558,13 +567,13 @@ function contacts.me() end
 ---Email Address
 ---@param name string Name
 ---@overload fun(p: {name: string}): any
----@return any # first email of the best match
+---@return any # unique matching email
 function contacts.email(name) end
 
 ---Phone Number
 ---@param name string Name
 ---@overload fun(p: {name: string}): any
----@return any # first phone of the best match
+---@return any # unique matching phone
 function contacts.phone(name) end
 
 ---Search Contacts
@@ -804,11 +813,11 @@ function shortcuts.has(name) end
 ---Shortcuts
 ---@param folder string? Folder
 ---@overload fun(p: {folder: string?}): any
----@return table[] # shortcut names
+---@return string[] # shortcut names
 function shortcuts.list(folder) end
 
 ---Folders
----@return table[] # folder names
+---@return string[] # folder names
 function shortcuts.folders() end
 
 ---System Settings: Open any settings pane or privacy list
@@ -865,7 +874,14 @@ function system.focus(state, shortcut) end
 ---Volume
 ---@param level number Level, 0–100
 ---@overload fun(p: {level: number}): any
+---@return any # output volume, 0–100
 function system.volume(level) end
+
+---Mute Sound
+---@param state ("toggle"|"on"|"off")? State
+---@overload fun(p: {state: ("toggle"|"on"|"off")?}): any
+---@return any # true when output is muted
+function system.mute(state) end
 
 ---Sleep Displays
 function system.displaysleep() end
@@ -944,25 +960,25 @@ function news.open() end
 ---@overload fun(p: {url: string}): any
 function news.show(url) end
 
----Weather: Current conditions and a short forecast
+---Weather: Current conditions and a short forecast from wttr.in
 ---@class zwei.kit.weather
 local weather = {}
 
 ---Open Weather
 function weather.open() end
 
----Current Weather
----@param place string? Place, city; blank for your location
+---From wttr.in
+---@param place string? Place, City or blank for approximate IP location
 ---@param units ("metric"|"us")? Units
 ---@overload fun(p: {place: string?, units: ("metric"|"us")?}): any
 ---@return any # {place, temp, feels, desc, humidity, wind, unit}
 function weather.now(place, units) end
 
----Forecast
----@param place string? Place
+---From wttr.in
+---@param place string? Place, City or blank for approximate IP location
 ---@param units ("metric"|"us")? Units
 ---@overload fun(p: {place: string?, units: ("metric"|"us")?}): any
----@return table[] # {date, high, low, desc, unit}
+---@return table[] # {date, place, high, low, desc, unit}
 function weather.forecast(place, units) end
 
 ---Stocks: Look up a ticker in Stocks
@@ -1147,13 +1163,13 @@ function chrome.tabs() end
 ---@param query string? Query
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function chrome.history(query, profile) end
 
 ---Bookmarks
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
----@return table[] # {title, url, folder}
+---@return table[] # {title, url, folder, app, profile}
 function chrome.bookmarks(profile) end
 
 ---Profiles
@@ -1216,13 +1232,13 @@ function arc.tabs() end
 ---@param query string? Query
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function arc.history(query, profile) end
 
 ---Bookmarks
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
----@return table[] # {title, url, folder}
+---@return table[] # {title, url, folder, app, profile}
 function arc.bookmarks(profile) end
 
 ---Profiles
@@ -1291,13 +1307,13 @@ function brave.tabs() end
 ---@param query string? Query
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function brave.history(query, profile) end
 
 ---Bookmarks
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
----@return table[] # {title, url, folder}
+---@return table[] # {title, url, folder, app, profile}
 function brave.bookmarks(profile) end
 
 ---Profiles
@@ -1366,13 +1382,13 @@ function edge.tabs() end
 ---@param query string? Query
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function edge.history(query, profile) end
 
 ---Bookmarks
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
----@return table[] # {title, url, folder}
+---@return table[] # {title, url, folder, app, profile}
 function edge.bookmarks(profile) end
 
 ---Profiles
@@ -1441,13 +1457,13 @@ function vivaldi.tabs() end
 ---@param query string? Query
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function vivaldi.history(query, profile) end
 
 ---Bookmarks
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
----@return table[] # {title, url, folder}
+---@return table[] # {title, url, folder, app, profile}
 function vivaldi.bookmarks(profile) end
 
 ---Profiles
@@ -1516,13 +1532,13 @@ function chromium.tabs() end
 ---@param query string? Query
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function chromium.history(query, profile) end
 
 ---Bookmarks
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
----@return table[] # {title, url, folder}
+---@return table[] # {title, url, folder, app, profile}
 function chromium.bookmarks(profile) end
 
 ---Profiles
@@ -1591,13 +1607,13 @@ function opera.tabs() end
 ---@param query string? Query
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function opera.history(query, profile) end
 
 ---Bookmarks
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
----@return table[] # {title, url, folder}
+---@return table[] # {title, url, folder, app, profile}
 function opera.bookmarks(profile) end
 
 ---Profiles
@@ -1666,13 +1682,13 @@ function operagx.tabs() end
 ---@param query string? Query
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {query: string?, profile: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function operagx.history(query, profile) end
 
 ---Bookmarks
 ---@param profile string? Profile, folder or name; the last used when empty
 ---@overload fun(p: {profile: string?}): any
----@return table[] # {title, url, folder}
+---@return table[] # {title, url, folder, app, profile}
 function operagx.bookmarks(profile) end
 
 ---Profiles
@@ -1737,11 +1753,11 @@ function firefox.private(url) end
 ---History
 ---@param query string? Query
 ---@overload fun(p: {query: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function firefox.history(query) end
 
 ---Bookmarks
----@return table[] # {title, url}
+---@return table[] # {title, url, app, profile}
 function firefox.bookmarks() end
 
 ---Zen: Open URLs, private windows, history and bookmarks
@@ -1761,11 +1777,11 @@ function zen.private(url) end
 ---History
 ---@param query string? Query
 ---@overload fun(p: {query: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function zen.history(query) end
 
 ---Bookmarks
----@return table[] # {title, url}
+---@return table[] # {title, url, app, profile}
 function zen.bookmarks() end
 
 ---LibreWolf: Open URLs, private windows, history and bookmarks
@@ -1785,11 +1801,11 @@ function librewolf.private(url) end
 ---History
 ---@param query string? Query
 ---@overload fun(p: {query: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function librewolf.history(query) end
 
 ---Bookmarks
----@return table[] # {title, url}
+---@return table[] # {title, url, app, profile}
 function librewolf.bookmarks() end
 
 ---Waterfox: Open URLs, private windows, history and bookmarks
@@ -1809,11 +1825,11 @@ function waterfox.private(url) end
 ---History
 ---@param query string? Query
 ---@overload fun(p: {query: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function waterfox.history(query) end
 
 ---Bookmarks
----@return table[] # {title, url}
+---@return table[] # {title, url, app, profile}
 function waterfox.bookmarks() end
 
 ---Floorp: Open URLs, private windows, history and bookmarks
@@ -1833,11 +1849,11 @@ function floorp.private(url) end
 ---History
 ---@param query string? Query
 ---@overload fun(p: {query: string?}): any
----@return table[] # {title, url, time}
+---@return table[] # {title, url, time, app, profile}
 function floorp.history(query) end
 
 ---Bookmarks
----@return table[] # {title, url}
+---@return table[] # {title, url, app, profile}
 function floorp.bookmarks() end
 
 ---Xcode: Open projects, files at a line, simulators
@@ -1965,7 +1981,7 @@ function sublime.file(path, line) end
 ---@return table[] # {path, dir}
 function sublime.recent() end
 
----Nova: Recent projects, open folders and files at a line
+---Nova: Open folders and files at a line
 ---@class zwei.kit.nova
 local nova = {}
 
@@ -2458,9 +2474,10 @@ function things.complete(id) end
 
 ---To-Dos
 ---@param list ("today"|"inbox"|"upcoming"|"anytime"|"someday"|"logbook")? List
----@overload fun(p: {list: ("today"|"inbox"|"upcoming"|"anytime"|"someday"|"logbook")?}): any
----@return table[] # {title, id, tags, due}
-function things.todos(list) end
+---@param date string|integer? Date, Scheduled or due on this day, across lists
+---@overload fun(p: {list: ("today"|"inbox"|"upcoming"|"anytime"|"someday"|"logbook")?, date: string|integer?}): any
+---@return table[] # {title, id, tags, due, start}
+function things.todos(list, date) end
 
 ---Obsidian: Vault search, daily notes, new notes
 ---@class zwei.kit.obsidian
@@ -2698,7 +2715,7 @@ function figma.open() end
 function figma.file(url) end
 
 ---Recent Files
----@return table[] # {title, url, kind, open}
+---@return table[] # {title, url, kind?, open, time}
 function figma.recent() end
 
 ---Ice: Menu bar manager settings
@@ -2740,7 +2757,7 @@ function onedrive.folder() end
 function onedrive.reveal() end
 
 ---Synced Folders
----@return table[] # {path}
+---@return table[] # {title, path}
 function onedrive.folders() end
 
 ---Keka: Compress or extract with Keka's defaults
@@ -3076,8 +3093,17 @@ function python.run(file) end
 ---@param dir string Folder
 ---@param port number? Port
 ---@overload fun(p: {dir: string, port: number?}): any
----@return any # local URL; the server runs until Zwei quits or it is killed
+---@return any # local URL, served until stopped or Zwei reloads
 function python.serve(dir, port) end
+
+---Stop Local Server
+---@param port number? Port
+---@overload fun(p: {port: number?}): any
+function python.stop(port) end
+
+---Local Servers
+---@return table[] # {port, dir, url, pid}
+function python.servers() end
 
 ---Installed Packages
 ---@return table[] # {name, version}

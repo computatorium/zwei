@@ -5,12 +5,12 @@ local by_name, by_ext, by_kind = {}, {}, {}
 
 local function list(v) return type(v) == "table" and v or { v } end
 
----Register a previewer. Match by `name` (file name, case-insensitive), `ext` or `kind` (UTI prefix such as
+---Register a previewer. Match by `name` (file name, case-insensitive), `ext` or `kind` (UTI or prefix such as
 ---"public.image"). `run(path)` returns a preview (see `zwei.Preview`), or nil to fall through to the next match
 ---and finally the built-in preview. A result with only `title`, `subtitle`, `icon` or `meta` is merged into the
 ---built-in preview of the file.
 function M.register(spec)
-  local e = { run = spec.run, pkg = N.owner(), spec = spec }
+  local e = { run = zwei._task.bind(spec.run), spec = spec }
   for _, n in ipairs(list(spec.name)) do
     local k = n:lower()
     by_name[k] = by_name[k] or {}
@@ -27,14 +27,15 @@ end
 
 function M.unregister(spec)
   for _, t in ipairs { by_name, by_ext } do
-    for _, l in pairs(t) do
+    for k, l in pairs(t) do
       for i = #l, 1, -1 do if l[i].spec == spec then table.remove(l, i) end end
+      if #l == 0 then t[k] = nil end
     end
   end
   for i = #by_kind, 1, -1 do if by_kind[i][2].spec == spec then table.remove(by_kind, i) end end
 end
 
-local BODY <const> = { "text", "markdown", "table", "list", "image", "quicklook" }
+local BODY <const> = { "text", "markdown", "table", "list", "image", "quicklook", "dictionary" }
 
 local function partial(r)
   for _, k in ipairs(BODY) do
@@ -44,16 +45,19 @@ local function partial(r)
 end
 
 local function candidates(path)
-  local out = {}
+  local out, seen = {}, {}
+  local function add(e)
+    if not seen[e] then seen[e], out[#out + 1] = true, e end
+  end
   local base = zwei.path.base(path):lower()
-  for _, e in ipairs(by_name[base] or {}) do out[#out + 1] = e end
+  for _, e in ipairs(by_name[base] or {}) do add(e) end
   local ext = base:match("%.([^.]+)$")
-  for _, e in ipairs(ext and by_ext[ext] or {}) do out[#out + 1] = e end
+  for _, e in ipairs(ext and by_ext[ext] or {}) do add(e) end
   if #by_kind > 0 then
-    local kind = zwei.fs.kind(path) or ""
-    for _, k in ipairs(by_kind) do
-      if kind:sub(1, #k[1]) == k[1] then out[#out + 1] = k[2] end
-    end
+    local kinds = {}
+    for i, k in ipairs(by_kind) do kinds[i] = k[1] end
+    local matches = N.host("fs.kind", { path = path, matches = kinds }) or {}
+    for i, k in ipairs(by_kind) do if matches[i] then add(k[2]) end end
   end
   return out
 end
@@ -68,7 +72,9 @@ function M.file(path)
     local ok, r = pcall(e.run, path)
     if ok and r then
       if type(r) == "string" then return { text = r } end
-      if partial(r) then
+      if type(r) ~= "table" then
+        zwei.log("preview: expected a preview or text, got " .. type(r))
+      elseif partial(r) then
         extra = extra or r
       else
         return r
@@ -86,6 +92,7 @@ end
 
 ---Helpers that build previews.
 function M.text(s, lang, o) return M.with({ text = s, lang = lang }, o) end
+function M.dictionary(word, o) return M.with({ dictionary = word }, o) end
 function M.markdown(s, o) return M.with({ markdown = s }, o) end
 function M.table(columns, rows, o) return M.with({ table = { columns = columns, rows = rows } }, o) end
 function M.list(items, o) return M.with({ list = items }, o) end

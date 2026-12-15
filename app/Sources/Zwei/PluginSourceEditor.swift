@@ -44,7 +44,11 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
     private let table = NSTableView()
     private let content = NSView()
     private let saveButton = NSButton(title: "Save and Reload", target: nil, action: nil)
+    private let filter = NSSearchField()
     private var paths: [URL] = []
+    private var files: [URL] = []
+    private var scan: BlockOperation?
+    private var recent: [URL] = []
     private var modules: [URL: Module] = [:]
     private var current: Module?
     private var selecting = false
@@ -110,9 +114,28 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
         sidebar.hasVerticalScroller = true
         sidebar.drawsBackground = false
 
+        filter.placeholderString = "Find Module"
+        filter.setAccessibilityLabel("Find Module")
+        filter.target = self
+        filter.action = #selector(filterChanged)
+        filter.sendsSearchStringImmediately = true
+        let browser = NSView()
+        for v in [filter, sidebar] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            browser.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            filter.leadingAnchor.constraint(equalTo: browser.leadingAnchor, constant: 10),
+            filter.trailingAnchor.constraint(equalTo: browser.trailingAnchor, constant: -10),
+            filter.topAnchor.constraint(equalTo: browser.safeAreaLayoutGuide.topAnchor, constant: 8),
+            sidebar.topAnchor.constraint(equalTo: filter.bottomAnchor, constant: 6),
+            sidebar.leadingAnchor.constraint(equalTo: browser.leadingAnchor),
+            sidebar.trailingAnchor.constraint(equalTo: browser.trailingAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: browser.bottomAnchor),
+        ])
         let split = NSSplitViewController()
         let list = NSSplitViewItem(sidebarWithViewController: NSViewController())
-        list.viewController.view = sidebar
+        list.viewController.view = browser
         list.minimumThickness = 190
         list.maximumThickness = 390
         let body = NSSplitViewItem(viewController: NSViewController())
@@ -146,14 +169,14 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
         }
     }
 
-    private func load(_ url: URL) throws {
+    private func load(_ url: URL, revert: Bool = false) throws {
         let module: Module
-        if let old = modules[url], old.dirty {
+        if let old = modules[url], old.dirty, !revert {
             module = old
         } else {
             try validate(url)
             let data = try Data(contentsOf: url)
-            if let old = modules[url], old.saved == data {
+            if let old = modules[url], !revert, old.saved == data {
                 module = old
             } else {
                 let editable = !readOnly && FileManager.default.isWritableFile(atPath: url.path)
@@ -165,41 +188,79 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
         guard module !== current else { return }
         current?.scroll.removeFromSuperview()
         current = module
+        recent.removeAll { $0 == url }
+        recent.append(url)
+        while recent.count > 8 {
+            let path = recent.removeFirst()
+            if let old = modules[path], !old.dirty, !old.undo.canUndo, !old.undo.canRedo {
+                modules.removeValue(forKey: path)
+            }
+        }
         module.scroll.frame = content.bounds
         module.scroll.autoresizingMask = [.width, .height]
         content.addSubview(module.scroll)
         updateState()
     }
 
+    private static let scans: OperationQueue = {
+        let q = OperationQueue()
+        q.qualityOfService = .userInitiated
+        q.maxConcurrentOperationCount = 2
+        return q
+    }()
+
     private func refreshPaths() {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
-        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys,
-                                                   options: [.skipsHiddenFiles, .skipsPackageDescendants])
-        var found = Set(modules.values.filter(\.dirty).map(\.url))
-        while let url = files?.nextObject() as? URL {
-            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
-            if values.isSymbolicLink == true {
-                files?.skipDescendants()
-                continue
+        scan?.cancel()
+        filter.stringValue = ""
+        if let current, !files.contains(current.url) { files.append(current.url) }
+        filterChanged()
+        let work = BlockOperation(), root = root
+        work.addExecutionBlock { [weak self, weak work] in
+            guard let work, !work.isCancelled else { return }
+            let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+            let iterator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants])
+            let count = root.pathComponents.count
+            var found: [(URL, String)] = []
+            while let file = iterator?.nextObject() as? URL {
+                if work.isCancelled { return }
+                guard let values = try? file.resourceValues(forKeys: keys) else { continue }
+                if values.isSymbolicLink == true { iterator?.skipDescendants(); continue }
+                guard values.isRegularFile == true, file.pathExtension == "lua" else { continue }
+                let path = file.pathComponents.dropFirst(count).joined(separator: "/")
+                found.append((URL(fileURLWithPath: file.path, isDirectory: false), path))
             }
-            if values.isRegularFile == true, url.pathExtension == "lua" {
-                found.insert(URL(fileURLWithPath: url.resolvingSymlinksInPath().path, isDirectory: false))
+            guard !work.isCancelled else { return }
+            found.sort { a, b in
+                if a.1 == "init.lua" || b.1 == "init.lua" { return a.1 == "init.lua" && a.1 != b.1 }
+                return a.1.localizedStandardCompare(b.1) == .orderedAscending
+            }
+            let paths = found.map(\.0)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.scan === work, !work.isCancelled else { return }
+                self.scan = nil
+                self.files = paths
+                for module in self.modules.values where module.dirty || module === self.current {
+                    if !self.files.contains(module.url) { self.files.append(module.url) }
+                }
+                self.filterChanged()
             }
         }
-        if let current { found.insert(current.url) }
-        paths = found.sorted {
-            let a = relative($0), b = relative($1)
-            if a == "init.lua" || b == "init.lua" { return a == "init.lua" && a != b }
-            return a.localizedStandardCompare(b) == .orderedAscending
-        }
+        scan = work
+        Self.scans.addOperation(work)
+    }
+
+    @objc private func filterChanged() {
+        let term = filter.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        paths = term.isEmpty ? files : files.filter { relative($0).localizedStandardContains(term) }
         selecting = true
+        defer { selecting = false }
         table.reloadData()
         selectCurrent()
-        selecting = false
     }
 
     private func selectCurrent() {
-        guard let url = current?.url, let row = paths.firstIndex(of: url) else { return }
+        guard let url = current?.url, let row = paths.firstIndex(of: url) else { return table.deselectAll(nil) }
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         table.scrollRowToVisible(row)
     }
@@ -207,6 +268,7 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
     func numberOfRows(in tableView: NSTableView) -> Int { paths.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard paths.indices.contains(row) else { return nil }
         let url = paths[row]
         let name = relative(url)
         let dirty = modules[url]?.dirty == true
@@ -222,7 +284,9 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
         do {
             try load(paths[table.selectedRow])
         } catch {
+            selecting = true
             selectCurrent()
+            selecting = false
             Self.alert("Couldn’t open Lua source", error.localizedDescription).runModal()
         }
     }
@@ -249,6 +313,7 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
         window.representedURL = current.url
         window.isDocumentEdited = modules.values.contains(where: \.dirty)
         saveButton.isEnabled = canSave
+        window.toolbar?.validateVisibleItems()
         if let row = paths.firstIndex(of: (changed ?? current).url) {
             table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
         }
@@ -261,15 +326,30 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
 
     @objc private func saveFromToolbar() { save() }
 
-    private func write(_ module: Module) throws {
+    @objc private func revert() {
+        guard let current, current.dirty else { return }
+        let alert = Self.alert("Discard edits to \(relative(current.url))?", "The file on disk will replace this draft.")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Revert").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        do { try load(current.url, revert: true) }
+        catch { Self.alert("Couldn’t revert this module", error.localizedDescription).runModal() }
+    }
+
+    private func check(_ module: Module) throws {
         let url = module.url
         try validate(url)
         guard module.code.isEditable, FileManager.default.isWritableFile(atPath: url.path) else {
             throw SourceError("Make the Lua module writable before saving.")
         }
         guard try Data(contentsOf: url) == module.saved else {
-            throw SourceError("The file changed on disk. Copy your edits before reopening the module.")
+            throw SourceError("The file changed on disk. Copy your edits, then choose Revert to load the latest version.")
         }
+    }
+
+    private func write(_ module: Module) throws {
+        try check(module)
+        let url = module.url
         let data = module.data
         try data.write(to: url, options: .atomic)
         module.saved = data
@@ -278,6 +358,15 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
     }
 
     private static func save(_ pending: [(PluginSourceEditor, Module)]) -> Bool {
+        if pending.count > 1 {
+            for (editor, module) in pending {
+                do { try editor.check(module) }
+                catch {
+                    alert("Couldn’t save \(editor.relative(module.url))", error.localizedDescription).runModal()
+                    return false
+                }
+            }
+        }
         var saved = false
         var success = true
         for (editor, module) in pending {
@@ -323,10 +412,7 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
 
     private static func confirmClosing(_ editors: [PluginSourceEditor]) -> Bool {
         let pending = editors.flatMap { editor in
-            editor.paths.compactMap { path -> (PluginSourceEditor, Module)? in
-                guard let module = editor.modules[path], module.dirty else { return nil }
-                return (editor, module)
-            }
+            editor.modules.values.filter(\.dirty).sorted { $0.url.path < $1.url.path }.map { (editor, $0) }
         }
         guard !pending.isEmpty else { return true }
         let names = pending.map { "\($0.0.root.lastPathComponent)/\($0.0.relative($0.1.url))" }
@@ -345,20 +431,36 @@ final class PluginSourceEditor: NSObject, NSWindowDelegate, NSTableViewDataSourc
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { Self.confirmClosing([self]) }
 
-    func windowWillClose(_ notification: Notification) { Self.editors.removeValue(forKey: root) }
+    func windowWillClose(_ notification: Notification) {
+        scan?.cancel()
+        Self.editors.removeValue(forKey: root)
+    }
 }
 
-extension PluginSourceEditor: NSToolbarDelegate {
+extension PluginSourceEditor: NSToolbarDelegate, NSToolbarItemValidation {
     private static let saveItem = NSToolbarItem.Identifier("saveSource")
+    private static let revertItem = NSToolbarItem.Identifier("revertSource")
 
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, Self.saveItem] }
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        item.itemIdentifier == Self.revertItem || item.itemIdentifier == Self.saveItem ? canSave : true
+    }
 
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, Self.saveItem] }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, Self.revertItem, Self.saveItem] }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, Self.revertItem, Self.saveItem] }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard identifier == Self.saveItem else { return nil }
         let item = NSToolbarItem(itemIdentifier: identifier)
+        if identifier == Self.revertItem {
+            item.label = "Revert"
+            item.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "Revert")
+            item.toolTip = "Revert to the saved Lua source"
+            item.target = self
+            item.action = #selector(revert)
+            return item
+        }
+        guard identifier == Self.saveItem else { return nil }
         item.label = saveButton.title
         item.view = saveButton
         return item

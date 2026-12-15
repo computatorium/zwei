@@ -75,11 +75,13 @@ private struct DesignNode: Codable, Identifiable, Equatable {
         try JSONSerialization.jsonObject(with: JSONEncoder().encode(self)) as? [String: Any] ?? [:]
     }
 
-    static func read(_ source: String) throws -> Self? {
+    static func read(_ source: String) throws -> Self? { try document(source).tree }
+
+    static func document(_ source: String) throws -> (tree: Self?, empty: Bool) {
         let reply = try Core.checked("designer.read", ["source": source]) as? [String: Any] ?? [:]
         if let message = reply["error"] as? String { throw DesignError(message) }
-        guard let tree = reply["tree"] as? [String: Any] else { return nil }
-        return try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: tree))
+        guard let tree = reply["tree"] as? [String: Any] else { return (nil, reply.bool("empty")) }
+        return (try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: tree)), false)
     }
 }
 
@@ -125,8 +127,8 @@ final class WorkflowDesigner {
     }()
 
     init(source: @escaping () -> String, write: @escaping (String, String) throws -> Void,
-         create: @escaping () -> Void, export: @escaping () -> Void, dirtyChanged: @escaping (Bool) -> Void) {
-        model = DesignerModel(source: source, write: write, create: create, export: export)
+         create: @escaping () -> Void, export: @escaping () -> Void, exportDraft: @escaping () -> Void, dirtyChanged: @escaping (Bool) -> Void) {
+        model = DesignerModel(source: source, write: write, create: create, export: export, exportDraft: exportDraft)
         self.dirtyChanged = dirtyChanged
     }
 
@@ -134,11 +136,25 @@ final class WorkflowDesigner {
 
     func load(_ path: String?, reset: Bool = false) { model.load(path, reset: reset) }
     func show() { model.refresh() }
+    func stopPreview() { model.stopPreview() }
+    func problem(_ message: String?) { if model.documentError != message { model.documentError = message } }
+    func draft() throws -> Data? {
+        guard model.dirty, let tree = model.tree else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(tree)
+    }
+    static func starter(_ name: String = "Details") throws -> [String: Any] {
+        guard let reply = try Core.checked("designer.read", ["starter": true, "name": name]) as? [String: Any],
+              let tree = reply["tree"] as? [String: Any] else {
+            throw DesignError("Could not initialize the form.")
+        }
+        return tree
+    }
     func finishEditing() -> Bool { !model.dirty || model.save() }
 
     static func scaffold(name: String) throws -> String {
-        let root = DesignNode(id: "root", kind: "col", props: ["title": .string(name)])
-        let args: [String: Any] = ["source": "", "tree": try root.json(), "scaffold": true, "name": name]
+        let args: [String: Any] = ["source": "", "tree": try starter(name), "scaffold": true, "name": name]
         let reply = try Core.checked("designer.write", args) as? [String: Any] ?? [:]
         guard let source = reply["source"] as? String else {
             throw DesignError(reply["error"] as? String ?? "Could not create the form workflow.")
@@ -158,6 +174,7 @@ private final class DesignerModel: ObservableObject {
     @Published private(set) var catalog: [DesignComponent] = []
     @Published private(set) var error: String?
     @Published private(set) var status = ""
+    @Published private(set) var empty = false
     @Published var selected: String?
     @Published var collapsed = Set<String>()
     @Published private var saved: DesignNode?
@@ -169,16 +186,44 @@ private final class DesignerModel: ObservableObject {
     private let write: (String, String) throws -> Void
     let create: () -> Void
     private let export: () -> Void
+    let exportDraft: () -> Void
 
     init(source: @escaping () -> String, write: @escaping (String, String) throws -> Void,
-         create: @escaping () -> Void, export: @escaping () -> Void) {
+         create: @escaping () -> Void, export: @escaping () -> Void, exportDraft: @escaping () -> Void) {
         self.source = source
         self.write = write
         self.create = create
         self.export = export
+        self.exportDraft = exportDraft
     }
 
     deinit { previewTimer?.invalidate() }
+
+    func stopPreview() { previewTimer?.invalidate(); previewTimer = nil }
+
+    func initialize() {
+        do {
+            let data = try JSONSerialization.data(withJSONObject: WorkflowDesigner.starter())
+            tree = try JSONDecoder().decode(DesignNode.self, from: data)
+            selected = tree?.id
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    @Published var documentError: String?
+
+    private func show(_ problem: Error) {
+        let message = problem.localizedDescription
+        guard let id = message.split(separator: ":", maxSplits: 1).first.map(String.init),
+              let node = tree?.find(id) else { error = message; return }
+        selected = id
+        var parent = tree?.parent(of: id)
+        while let p = parent {
+            collapsed.remove(p.node.id)
+            parent = tree?.parent(of: p.node.id)
+        }
+        error = title(node) + message.dropFirst(id.count)
+    }
 
     var dirty: Bool { tree != saved }
     var canUndo: Bool { !history.isEmpty }
@@ -208,6 +253,7 @@ private final class DesignerModel: ObservableObject {
     func load(_ path: String?, reset: Bool = false) {
         if reset || self.path != path {
             self.path = path
+            empty = false
             tree = nil
             saved = nil
             history = []
@@ -222,13 +268,17 @@ private final class DesignerModel: ObservableObject {
     }
 
     func refresh() {
-        if catalog.isEmpty, let raw = try? Core.checked("designer.catalog") as? [[String: Any]],
-           let data = try? JSONSerialization.data(withJSONObject: raw) {
-            catalog = (try? JSONDecoder().decode([DesignComponent].self, from: data)) ?? []
-        }
         guard path != nil, !dirty else { return }
         do {
-            let current = try DesignNode.read(source())
+            if catalog.isEmpty {
+                guard let raw = try Core.checked("designer.catalog") as? [[String: Any]], !raw.isEmpty else {
+                    throw DesignError("Could not load form components.")
+                }
+                catalog = try JSONDecoder().decode([DesignComponent].self, from: JSONSerialization.data(withJSONObject: raw))
+            }
+            let doc = try DesignNode.document(source())
+            let current = doc.tree
+            empty = doc.empty
             if tree != current {
                 tree = current
                 saved = current
@@ -237,7 +287,15 @@ private final class DesignerModel: ObservableObject {
                 recovered = []
             }
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            tree = nil
+            saved = nil
+            empty = false
+            selected = nil
+            history = []
+            recovered = []
+            self.error = error.localizedDescription
+        }
     }
 
     private func update(_ edit: (inout DesignNode) -> Void) {
@@ -254,7 +312,15 @@ private final class DesignerModel: ObservableObject {
     }
 
     func set(_ key: String, value: DesignValue?, on node: DesignNode) {
-        update { $0.edit(node.id) { $0.props[key] = value } }
+        update { root in
+            root.edit(node.id) { component in
+                if key == "choices", let choices = value?.list, let previous = component.props["value"]?.string,
+                   !choices.contains(previous), let old = component.props["choices"]?.list.firstIndex(of: previous) {
+                    component.props["value"] = (choices[safe: old] ?? choices.first).map(DesignValue.string)
+                }
+                component.props[key] = value
+            }
+        }
     }
 
     private func insertion(at id: String) -> (parent: String, index: Int)? {
@@ -265,7 +331,9 @@ private final class DesignerModel: ObservableObject {
 
     func add(_ kind: String, at id: String? = nil) {
         guard let tree, component(kind) != nil, let slot = insertion(at: id ?? selected ?? tree.id) else { return }
-        let node = DesignNode(kind: kind)
+        var node = DesignNode(kind: kind)
+        if kind == "button" { node.props["on_click"] = .string("submit") }
+        if kind == "field" { node.props["on_submit"] = .string("submit") }
         update { $0.edit(slot.parent) { $0.children.insert(node, at: slot.index) } }
         collapsed.remove(slot.parent)
         selected = node.id
@@ -374,7 +442,7 @@ private final class DesignerModel: ObservableObject {
             error = nil
             return true
         } catch {
-            self.error = error.localizedDescription
+            show(error)
             return false
         }
     }
@@ -407,7 +475,7 @@ private final class DesignerModel: ObservableObject {
             }
             RunLoop.main.add(timer, forMode: .common)
             previewTimer = timer
-        } catch { self.error = error.localizedDescription }
+        } catch { show(error) }
     }
 }
 
@@ -448,14 +516,20 @@ private struct DesignerWorkspace: View {
                         }
                     }
                     if let error = model.error { banner(error, failed: true) }
+                    else if let problem = model.documentError { banner(problem, failed: true) }
                     else if !model.status.isEmpty { banner(model.status, failed: false) }
                 }
             } else {
                 ContentUnavailableView {
                     Label(model.error == nil ? "No Designed Form" : "Form Unavailable", systemImage: "rectangle.and.pencil.and.ellipsis")
                 } description: {
-                    Text(model.error ?? "Create a form workflow or choose an existing form workflow.")
+                    Text(model.error ?? model.documentError ?? (model.empty ? "Start with a text field and Submit and Cancel buttons." : "Add a Designed Form block in Graph or create a form workflow."))
                 } actions: {
+                    if model.empty {
+                        Button("Initialize Form", action: model.initialize).buttonStyle(.borderedProminent)
+                    } else if model.error != nil {
+                        Button("Retry", action: model.refresh)
+                    }
                     Button("New Form Workflow…", action: model.create)
                 }
             }
@@ -507,6 +581,8 @@ private struct DesignerWorkspace: View {
             Button("Preview", systemImage: "play.rectangle", action: model.preview)
             Menu {
                 Button("Export Lua…", systemImage: "square.and.arrow.up", action: model.exportSource)
+                Button("Save Form Draft as JSON…", systemImage: "doc.badge.arrow.up", action: model.exportDraft)
+                    .disabled(!model.dirty)
                 Button("Revert Unsaved Changes", systemImage: "arrow.counterclockwise", action: model.revert)
                     .disabled(!model.dirty)
             } label: {
@@ -595,7 +671,7 @@ private struct DesignerWorkspace: View {
         if let node = model.picked, let definition = model.component(node.kind) {
             Form {
                 Section(definition.title) {
-                    ForEach(definition.properties.filter { !$0.key.hasPrefix("on_") }) { property in
+                    ForEach(definition.properties.filter { !$0.key.hasPrefix("on_") && (node.id == model.tree?.id || !["width", "height", "title"].contains($0.key)) }) { property in
                         edit(property, node)
                     }
                     if definition.properties.isEmpty { Text("No editable properties").foregroundStyle(.secondary) }
@@ -613,6 +689,17 @@ private struct DesignerWorkspace: View {
     @ViewBuilder private func edit(_ property: DesignProperty, _ node: DesignNode) -> some View {
         let read = { model.value(property.key, of: model.tree?.find(node.id) ?? node) }
         let write = { (value: DesignValue) in model.set(property.key, value: value, on: node) }
+        if property.key == "value", let choices = model.value("choices", of: node)?.list, !choices.isEmpty {
+            Picker(property.title, selection: Binding(get: { read()?.string ?? choices[0] }, set: { write(.string($0)) })) {
+                ForEach(choices.indices, id: \.self) { i in Text(choices[i]).tag(choices[i]) }
+            }
+        } else {
+            propertyEditor(property, node, read: read, write: write)
+        }
+    }
+
+    @ViewBuilder private func propertyEditor(_ property: DesignProperty, _ node: DesignNode,
+                                             read: @escaping () -> DesignValue?, write: @escaping (DesignValue) -> Void) -> some View {
         switch property.type {
         case "bool":
             Toggle(property.title, isOn: Binding(get: { read()?.bool ?? false }, set: { write(.bool($0)) }))
@@ -623,19 +710,34 @@ private struct DesignerWorkspace: View {
             }
         case "number":
             let style = FloatingPointFormatStyle<Double>.number.grouping(.never)
-            DesignerPropertyField(title: property.title, value: (read()?.number ?? 0).formatted(style)) { text in
+            DesignerPropertyField(title: property.title, value: read()?.number.formatted(style) ?? "") { text in
+                if text.isEmpty { model.set(property.key, value: nil, on: node); return true }
                 guard let n = Double(text) ?? (try? Double(text, format: style)), n.isFinite else { return false }
                 write(.number(min(property.max ?? .infinity, max(property.min ?? -.infinity, n))))
                 return true
             }
             .id(node.id + ":" + property.key)
         case "list":
-            DesignerPropertyField(title: property.title, value: read()?.list.joined(separator: ", ") ?? "") { text in
-                let values = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                write(.list(values.filter { !$0.isEmpty }))
-                return true
+            let items = read()?.list ?? []
+            VStack(alignment: .leading) {
+                Text(property.title).font(.caption).foregroundStyle(.secondary)
+                ForEach(items.indices, id: \.self) { i in
+                    HStack {
+                        TextField("Choice", text: Binding(get: { read()?.list[safe: i] ?? "" }, set: { text in
+                            guard var values = read()?.list, values.indices.contains(i) else { return }
+                            values[i] = text
+                            write(.list(values))
+                        }))
+                        Button("Remove Choice", systemImage: "minus.circle") {
+                            var values = items
+                            values.remove(at: i)
+                            write(.list(values))
+                        }.labelStyle(.iconOnly).buttonStyle(.borderless).disabled(items.count == 1)
+                    }
+                }
+                Button("Add Choice", systemImage: "plus") { write(.list(items + [""])) }
+                    .disabled(items.count >= 100)
             }
-            .id(node.id + ":" + property.key)
         default:
             TextField(property.title, text: Binding(get: { read()?.string ?? "" }, set: { write(.string($0)) }),
                       prompt: property.hint.map { Text($0) })
@@ -644,6 +746,7 @@ private struct DesignerWorkspace: View {
 
     private func banner(_ text: String, failed: Bool) -> some View {
         Label(text, systemImage: failed ? "exclamationmark.triangle" : "checkmark.circle")
+            .textSelection(.enabled)
             .font(.caption).foregroundStyle(failed ? Color.red : Color.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10).padding(.vertical, 7)
@@ -695,7 +798,14 @@ private struct DesignerComponentPreview: View {
             if parent == nil, let heading = node.props["title"]?.string, !heading.isEmpty {
                 Text(heading).font(.headline)
             }
-            content
+            if value("hidden")?.bool == true {
+                Label(title, systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary)
+            } else {
+                content
+                    .disabled(value("enabled")?.bool == false || value("editable")?.bool == false)
+                    .opacity(value("opacity")?.number ?? 1)
+                    .frame(width: value("w").map { CGFloat($0.number) }, height: value("h").map { CGFloat($0.number) }, alignment: .leading)
+            }
         }
             .padding(4)
             .frame(minWidth: 30, maxWidth: wide ? .infinity : nil, minHeight: 20, maxHeight: tall ? .infinity : nil,
@@ -778,7 +888,22 @@ private struct DesignerComponentPreview: View {
         case "progress": ProgressView(value: value("value")?.number ?? 0).frame(minWidth: 90)
         case "divider": Divider().frame(minWidth: 70)
         case "spacer": Color.clear.frame(minWidth: 18, minHeight: 18)
-        case "icon": Image(systemName: value("name")?.string ?? "star")
+        case "icon": Image(systemName: value("icon")?.string ?? "star").font(.system(size: value("size")?.number ?? 18))
+        case "section":
+            VStack(alignment: .leading, spacing: value("gap")?.number ?? 8) {
+                Text(value("label")?.string ?? "").font(.headline)
+                children(.vertical, fill: true)
+            }
+        case "duration":
+            LabeledContent(title, value: Duration.seconds(value("value")?.number ?? 0).formatted(.time(pattern: .hourMinuteSecond)))
+        case "color":
+            HStack {
+                let hex = value("value")?.string ?? "#808080"
+                let rgb = Int(hex.dropFirst(), radix: 16) ?? 0
+                Circle().fill(Color(red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255,
+                                    blue: Double(rgb & 255) / 255)).frame(width: 16, height: 16)
+                Text(hex).monospaced()
+            }
         default:
             if model.component(node.kind)?.container == true { VStack(alignment: .leading, spacing: 6) { children(.vertical) } }
             else { Text(value("text")?.string ?? title) }

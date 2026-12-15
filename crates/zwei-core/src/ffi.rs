@@ -31,7 +31,7 @@ fn out(s: String) -> *mut c_char {
         .unwrap_or(std::ptr::null_mut())
 }
 
-/// 0 started · 1 another instance is running · 2 could not start.
+/// 0 started · 1 another instance is running · 2 could not start · 3 no reply.
 #[no_mangle]
 pub extern "C" fn zwei_init(host: Option<HostFn>) -> i32 {
     // SAFETY: ignoring SIGPIPE is process-wide and what every GUI app wants;
@@ -50,12 +50,21 @@ pub extern "C" fn zwei_init(host: Option<HostFn>) -> i32 {
     catch_unwind(|| {
         use crate::ipc::{self, ServeError};
         // A second copy stops here, before it rotates the log or rescans apps.
-        let lock = match ipc::lock(&crate::paths::Paths::discover()) {
+        let paths = crate::paths::Paths::discover();
+        let lock = match ipc::lock(&paths) {
             Ok(lock) => lock,
-            Err(ServeError::Running) => return 1,
+            Err(ServeError::Running) => {
+                let wait = std::time::Duration::from_secs(2);
+                return match ipc::request(&paths, "show", json!({}), Some(wait)) {
+                    Ok(Some(_)) => 1,
+                    _ => 3,
+                };
+            }
             Err(ServeError::Io(_)) => return 2,
         };
-        let core = Core::new(host);
+        let Ok(core) = Core::installed(host) else {
+            return 2;
+        };
         if let Err(e) = ipc::serve(&core.st.paths, lock, core.st.spawner.clone()) {
             core.st.log("error", &format!("control socket: {e}"));
             return 2;

@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private weak var accessibilityMenuItem: NSMenuItem?
     private weak var accessibilitySeparator: NSMenuItem?
     private var iconScheme = ""
+    private let loginQueue = DispatchQueue(label: "zwei.login", qos: .utility)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Trace.log("didFinishLaunching")
@@ -25,12 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         Trace.span("Host.install") { Host.install() }
         switch Trace.span("zwei_init", { zwei_init(Host.callback) }) {
         case 1:
-            Self.signalRunning()
             NSApp.terminate(nil)
             return
-        case 2:
+        case let status where status != 0:
             let a = NSAlert()
-            a.messageText = "Zwei could not start"
+            a.messageText = status == 3 ? "The running copy of Zwei didn’t respond" : "Zwei could not start"
             a.informativeText = "See " + (Core.logPath as NSString).abbreviatingWithTildeInPath
             a.runModal()
             NSApp.terminate(nil)
@@ -59,20 +59,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if !Settings.shared.confirmQuit() { return .terminateCancel }
         if let editor = FlowEditor.shared, !editor.windowShouldClose(editor.window) { return .terminateCancel }
         return PluginSourceEditor.confirmQuit() ? .terminateNow : .terminateCancel
-    }
-
-    private static func signalRunning() {
-        let path = Core.socketPath
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return }
-        defer { close(fd) }
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &addr.sun_path) { buf in path.utf8CString.withUnsafeBytes { buf.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0.prefix(buf.count))) } }
-        let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-        guard ok == 0 else { return }
-        let msg = "{\"method\":\"show\",\"args\":{}}\n"
-        _ = msg.withCString { Darwin.write(fd, $0, strlen($0)) }
     }
 
     private func installMenu() {
@@ -119,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     func configChanged(_ key: String) {
         if key.isEmpty || ["appearance", "launcher.", "keys.", "toast.", "largetype.", "files.preview.", "advanced."].contains(where: key.hasPrefix) {
+            let preview = Theme.launcher.previewKey
             Trace.span("Theme.reload") { Theme.reload() }
             NSApp.appearance = Theme.current.appearance
             let scheme = (Theme.current.appearance ?? NSApp.effectiveAppearance).bestMatch(from: [.aqua, .darkAqua])?.rawValue ?? ""
@@ -130,8 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 Switcher.shared.applyTheme()
                 FlowEditor.shared?.applyTheme()
             }
-            if key.isEmpty || key.hasPrefix("files.preview.") ||
-                ["appearance.theme", "appearance.font", "appearance.font_size", "appearance.mono"].contains(key) {
+            if key.isEmpty || key.hasPrefix("files.preview.") || Theme.launcher.previewKey != preview {
                 Launcher.shared.preview.reloadOptions()
             }
         }
@@ -142,15 +128,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if key.isEmpty || key == "launcher.menu" { Trace.span("updateStatus") { updateStatus() } }
         if key.isEmpty || key == "launcher.login" {
             let want = Core.option("launcher.login") as? Bool ?? true
-            DispatchQueue.global(qos: .utility).async {
-                var failure: Error?
-                do { try Self.login(want) } catch { failure = error }
-                if let failure, !key.isEmpty {
-                    DispatchQueue.main.async { Toast.show("Could not change Open at Login: \(failure.localizedDescription)", kind: "warn") }
+            loginQueue.async {
+                do { try Self.login(want) }
+                catch {
+                    Log.warn("Open at Login: \(error.localizedDescription)")
+                    if !key.isEmpty {
+                        DispatchQueue.main.async {
+                            guard Core.option("launcher.login") as? Bool == want else { return }
+                            Toast.show("Could not change Open at Login. \(error.localizedDescription)", kind: "warn")
+                        }
+                    }
                 }
             }
         }
-        if key.isEmpty || key.hasPrefix("windows.switcher.") { Switcher.shared.reload() }
+        if key.isEmpty || key.hasPrefix("windows.switcher.") || key == "browsers.private_tabs" { Switcher.shared.reload() }
         if key.isEmpty || key.hasPrefix("flows.") { FlowEditor.reloadPreferences() }
         Settings.shared.changed(key)
     }
@@ -172,7 +163,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func refreshLauncherShortcut() {
         let chord = Core.option("launcher.hotkey") as? String ?? LauncherShortcut.defaultChord
         LauncherShortcut.shared.apply(chord)
-        launcherMenuItem?.subtitle = LauncherShortcut.shared.status.active.map { "\(Keys.display($0)) global shortcut" } ?? ""
+        let status = LauncherShortcut.shared.status
+        launcherMenuItem?.subtitle = status.active.map { "\(Keys.display($0)) global shortcut" } ?? ""
+        let notice = status.conflict == nil ? "" : [chord, status.active ?? ""].joined(separator: "/")
+        let defaults = UserDefaults.standard
+        guard (defaults.string(forKey: "zwei.shortcutNotice") ?? "") != notice else { return }
+        defaults.set(notice, forKey: "zwei.shortcutNotice")
+        guard !notice.isEmpty else { return }
+        let hint = status.active.map { "Use \(Keys.display($0)) to open Zwei." } ?? "Choose a shortcut in General settings."
+        Toast.show("\(Keys.display(chord)) is in use. \(hint)", kind: "warn", secs: 5)
     }
 
     private func updateStatus() {
@@ -200,7 +199,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         item("Open Zwei", "magnifyingglass", "", #selector(openLauncher))
         launcherMenuItem = m.items.last
-        launcherMenuItem?.subtitle = LauncherShortcut.shared.status.active.map { "\(Keys.display($0)) global shortcut" } ?? ""
+        let status = LauncherShortcut.shared.status
+        launcherMenuItem?.subtitle = status.active.map { "\(Keys.display($0)) global shortcut" } ?? ""
         m.addItem(.separator())
         item("Workflows", "point.3.connected.trianglepath.dotted", "", #selector(openFlows))
         item("Settings…", "gearshape", ",", #selector(openSettings))
@@ -259,23 +259,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 }
 
-if let i = CommandLine.arguments.firstIndex(of: "--iconset"), i + 1 < CommandLine.arguments.count {
-    let dir = CommandLine.arguments[i + 1]
-    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+private func writeIconset(_ dir: String) throws {
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
     for base in [16, 32, 128, 256, 512] {
         for scale in [1, 2] {
             let px = CGFloat(base * scale)
-            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(px), pixelsHigh: Int(px), bitsPerSample: 8, samplesPerPixel: 4,
-                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(px), pixelsHigh: Int(px), bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
             Logo.appIcon(px).draw(in: NSRect(x: 0, y: 0, width: px, height: px))
             NSGraphicsContext.restoreGraphicsState()
             let name = scale == 1 ? "icon_\(base)x\(base).png" : "icon_\(base)x\(base)@2x.png"
-            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + name))
+            guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+            try png.write(to: URL(fileURLWithPath: dir + "/" + name), options: .atomic)
         }
     }
-    exit(0)
+}
+
+if let i = CommandLine.arguments.firstIndex(of: "--iconset") {
+    guard i + 1 < CommandLine.arguments.count else { exit(2) }
+    do { try writeIconset(CommandLine.arguments[i + 1]); exit(0) }
+    catch {
+        FileHandle.standardError.write(Data("Could not write iconset. \(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
 }
 
 Trace.log("main")

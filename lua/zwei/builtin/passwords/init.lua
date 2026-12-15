@@ -1,11 +1,6 @@
 local K = require "zwei.kit"
 local C = K.command
 
-local function otpauth()
-  local c = zwei.clip.get() or ""
-  return c:find("^otpauth://") and c or nil
-end
-
 -- Apple Passwords has no API for reading items, so Zwei only opens it.
 local function apple(query)
   local items = { { title = "Open Passwords", subtitle = "Unlock with Touch ID, then search there",
@@ -13,7 +8,9 @@ local function apple(query)
   if query ~= "" then
     items[1].title = "Open Passwords and Copy “" .. query .. "”"
     items[1].run = function()
-      zwei.clip.set(query, { transient = true })
+      if not zwei.clip.copy(query, { concealed = true, toast = false, clear = zwei.option.get("passwords.clear_after", 30) }) then
+        zwei.fail("Could not copy the search term")
+      end
       K.run("passwords", "open")
       zwei.toast("Press ⌘F in Passwords and paste")
     end
@@ -37,7 +34,13 @@ return {
     { "Search Apple Passwords", icon = "bundle:com.apple.Passwords", needs = "app:com.apple.Passwords",
       keywords = { "password", "keychain", "login" },
       view = function() return { title = "Passwords", placeholder = "Site or account", query = apple } end },
-    C("passwords", "otp", { title = "Add Verification Code to Passwords", defaults = { url = otpauth },
+    C("passwords", "otp", { title = "Add Verification Code to Passwords", defaults = { url = zwei.clip._otp },
                             keywords = { "2fa", "totp", "otpauth" } }),
+    { "Clear Copied Secret", icon = "symbol:lock.slash", needs = "host", keywords = { "clipboard", "password", "code" },
+      subtitle = "Only the last secret copied by Zwei",
+      run = function()
+        local cleared = _zwei_native.host("clip.clear_secret", {})
+        zwei.toast(cleared and "Cleared the copied secret" or "No secret from Zwei on the clipboard")
+      end },
   },
 }

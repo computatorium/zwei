@@ -86,14 +86,6 @@ struct DisplayList {
         return p
     }
 
-    private static func font(_ size: CGFloat, _ w: UInt8, _ d: UInt8, _ theme: Theme) -> NSFont {
-        let weight: NSFont.Weight = [.regular, .medium, .semibold, .bold, .light, .heavy][min(Int(w), 5)]
-        let base = d != 0 ? NSFont.systemFont(ofSize: size, weight: weight) : theme.font(size, weight)
-        let design: NSFontDescriptor.SystemDesign = d == 1 ? .monospaced : d == 2 ? .rounded : d == 3 ? .serif : .default
-        guard d != 0, let desc = base.fontDescriptor.withDesign(design) else { return base }
-        return NSFont(descriptor: desc, size: size) ?? base
-    }
-
     struct Paint {
         var radial: Bool
         var angle: CGFloat
@@ -188,19 +180,20 @@ struct DisplayList {
                 para.lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
                 let s = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para])
                 let limit = w > 0 ? w : 10_000
-                let size = s.boundingRect(with: CGSize(width: limit, height: lines == 0 || lines > 1 ? 10_000 : font.boundingRectForFont.height * 1.4),
+                let height = lines > 0 ? UI.lineHeight(font) * CGFloat(lines) : 10_000
+                let size = s.boundingRect(with: CGSize(width: limit, height: height),
                                           options: [.usesLineFragmentOrigin, .usesFontLeading]).size
-                let top = valign == 1 ? y - ceil(size.height) / 2 : y
+                let drawnHeight = min(ceil(size.height), height)
+                let top = valign == 1 ? y - drawnHeight / 2 : y
                 if w > 0 || lines != 1 {
-                    s.draw(with: CGRect(x: x, y: top, width: limit, height: ceil(size.height) + 1),
+                    s.draw(with: CGRect(x: x, y: top, width: limit, height: drawnHeight + 1),
                            options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
                 } else {
                     s.draw(at: CGPoint(x: x, y: top))
                 }
             case 9:
-                let size = f()
-                let (w, d) = (u8(), u8())
-                font = Self.font(size, w, d, theme)
+                let (size, style, weight, design) = (f(), str(), str(), str())
+                font = UI.textStyle(style, size: size, weight: weight, design: design, theme: theme).font
             case 10: ctx.setLineWidth(f())
             case 11:
                 ctx.saveGState()
@@ -318,9 +311,9 @@ struct DisplayList {
     static func render(_ target: String, size: CGSize, dt: Double, theme: Theme, in ctx: CGContext) -> (glass: [Glass], more: Bool) {
         var len = 0
         var more = false
+        missed = false
         guard let p = zwei_draw(target, size.width, size.height, dt, &len, &more), len > 0 else { return ([], more) }
         var list = DisplayList(UnsafeRawPointer(p), len)
-        missed = false
         return (list.draw(in: ctx, theme: theme), more)
     }
 }
@@ -386,8 +379,15 @@ final class GlassPlates: NSView {
 }
 
 final class CanvasView: NSView {
-    let target: String
-    var onEvent: (([String: Any]) -> Void)?
+    var target: String
+    var onEvent: (([String: Any]) -> Bool)?
+    var wheel = false, trackDrag = false, keyboard = false
+    var drops = false {
+        didSet {
+            guard oldValue != drops else { return }
+            if drops { registerForDraggedTypes([.fileURL, .string, .URL]) } else { unregisterDraggedTypes() }
+        }
+    }
     weak var plates: GlassPlates?
     var animates = false { didSet { if animates != oldValue { updateLink() } } }
     private var link: CADisplayLink?
@@ -408,14 +408,13 @@ final class CanvasView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         layerContentsPlacement = .topLeft
-        registerForDraggedTypes([.fileURL, .string, .URL])
     }
 
     required init?(coder: NSCoder) { fatalError() }
     deinit { icons.map(NotificationCenter.default.removeObserver) }
 
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { keyboard }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var wantsUpdateLayer: Bool { true }
 
@@ -442,15 +441,37 @@ final class CanvasView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        if let window {
+            center.addObserver(self, selector: #selector(visibilityChanged), name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        } else {
+            bitmap = nil
+        }
         updateLink()
     }
 
+    override func viewDidHide() {
+        super.viewDidHide()
+        bitmap = nil
+        updateLink()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        needsDisplay = true
+        updateLink()
+    }
+
+    @objc private func visibilityChanged(_ note: Notification) { updateLink() }
+
     private func updateLink() {
-        if animates, window != nil, link == nil {
+        let visible = !isHiddenOrHasHiddenAncestor && window?.occlusionState.contains(.visible) == true
+        if animates, visible, link == nil {
             last = CACurrentMediaTime()
             link = displayLink(target: self, selector: #selector(tick))
             link?.add(to: .main, forMode: .common)
-        } else if !animates || window == nil {
+        } else if !animates || !visible {
             link?.invalidate()
             link = nil
         }
@@ -463,15 +484,24 @@ final class CanvasView: NSView {
     override func updateLayer() {
         guard let layer else { return }
         let size = bounds.size
-        let scale = window?.backingScaleFactor ?? 2
-        let pw = Int((size.width * scale).rounded()), ph = Int((size.height * scale).rounded())
+        func clear() {
+            bitmap = nil
+            layer.contents = nil
+            plates?.place([])
+            animates = false
+            awaiting = false
+        }
         drawn = size
-        guard pw > 0, ph > 0 else { layer.contents = nil; return }
+        let area = size.width * size.height
+        guard size.width > 0, size.height > 0, area.isFinite, area > 0 else { return clear() }
+        let scale = min(window?.backingScaleFactor ?? 2, 8192 / max(size.width, size.height), 4096 / sqrt(area))
+        let pw = Int(size.width * scale), ph = Int(size.height * scale)
+        guard pw > 0, ph > 0 else { return clear() }
         if bitmap?.width != pw || bitmap?.height != ph {
             bitmap = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)
         }
-        guard let ctx = bitmap else { return }
+        guard let ctx = bitmap else { return clear() }
         ctx.saveGState()
         ctx.clear(CGRect(x: 0, y: 0, width: pw, height: ph))
         ctx.translateBy(x: 0, y: CGFloat(ph))
@@ -491,7 +521,7 @@ final class CanvasView: NSView {
         layer.contents = ctx.makeImage()
         plates?.place(result.glass)
         awaiting = DisplayList.missed
-        if animates != result.more { DispatchQueue.main.async { self.animates = result.more } }
+        animates = result.more
     }
 
     private func send(_ type: String, _ e: NSEvent, _ extra: [String: Any] = [:]) {
@@ -504,12 +534,12 @@ final class CanvasView: NSView {
         args["cmd"] = m.contains(.command)
         args["ctrl"] = m.contains(.control)
         args.merge(extra) { _, b in b }
-        onEvent?(args)
+        _ = onEvent?(args)
         needsDisplay = true
     }
 
     override func mouseDown(with e: NSEvent) {
-        window?.makeFirstResponder(self)
+        if keyboard { window?.makeFirstResponder(self) }
         send("mousepressed", e)
     }
     override func mouseDragged(with e: NSEvent) { send("mousemoved", e, ["dx": e.deltaX, "dy": e.deltaY, "down": true]) }
@@ -517,6 +547,7 @@ final class CanvasView: NSView {
     override func mouseMoved(with e: NSEvent) { send("mousemoved", e, ["dx": e.deltaX, "dy": e.deltaY]) }
     override func mouseExited(with e: NSEvent) { send("mouseleft", e) }
     override func scrollWheel(with e: NSEvent) {
+        guard wheel else { return super.scrollWheel(with: e) }
         send("wheelmoved", e, ["dx": e.scrollingDeltaX, "dy": e.scrollingDeltaY, "precise": e.hasPreciseScrollingDeltas])
     }
     override func magnify(with e: NSEvent) { send("zoomed", e, ["scale": 1 + e.magnification]) }
@@ -530,7 +561,7 @@ final class CanvasView: NSView {
     }
 
     override func keyDown(with e: NSEvent) {
-        onEvent?(["type": "keypressed", "key": Keys.chord(e), "text": e.characters ?? "", "repeat": e.isARepeat])
+        _ = onEvent?(["type": "keypressed", "key": Keys.chord(e), "text": e.characters ?? "", "repeat": e.isARepeat])
         needsDisplay = true
     }
 
@@ -542,21 +573,26 @@ final class CanvasView: NSView {
         tracking = t
     }
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        drops && sender.draggingSourceOperationMask.contains(.copy) ? .copy : []
+    }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard drops, sender.draggingSourceOperationMask.contains(.copy) else { return [] }
+        guard trackDrag else { return .copy }
         let p = convert(sender.draggingLocation, from: nil)
-        onEvent?(["type": "dragmoved", "x": p.x, "y": p.y])
+        let accepted = onEvent?(["type": "dragmoved", "x": p.x, "y": p.y]) == true
         needsDisplay = true
-        return .copy
+        return accepted ? .copy : []
     }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard drops else { return false }
         let p = convert(sender.draggingLocation, from: nil)
         var args = Drag.payload(sender.draggingPasteboard)
+        guard !args.isEmpty else { return false }
         args["type"] = "dropped"
         args["x"] = p.x
         args["y"] = p.y
-        onEvent?(args)
         needsDisplay = true
-        return true
+        return onEvent?(args) == true
     }
 }

@@ -4,81 +4,169 @@ use std::ffi::c_void;
 
 struct Walk {
     path: Vec<*const c_void>,
-    budget: u32,
+    nodes: usize,
+    bytes: usize,
+    strict: bool,
 }
 
 pub fn to_json(v: &LV) -> JV {
-    walk(
-        v,
-        &mut Walk {
+    Walk::new(false).value(v).unwrap_or(JV::Null)
+}
+
+/// A malformed value must never turn a successful save into a partial one.
+pub fn checked(v: &LV) -> Result<JV> {
+    Walk::new(true).value(v)
+}
+
+pub fn persistent(v: &LV) -> Result<JV> {
+    Walk {
+        // Clipboard history can hold 256 MiB, in addition to pinned entries.
+        bytes: 512 << 20,
+        ..Walk::new(true)
+    }
+    .value(v)
+}
+
+pub fn preview(v: &LV) -> Result<JV> {
+    Walk {
+        nodes: 512,
+        bytes: 16_384,
+        ..Walk::new(true)
+    }
+    .value(v)
+}
+
+impl Walk {
+    fn new(strict: bool) -> Self {
+        Self {
             path: Vec::new(),
-            budget: 200_000,
-        },
-    )
-}
+            nodes: 1_000_000,
+            bytes: 64 << 20,
+            strict,
+        }
+    }
 
-fn walk(v: &LV, w: &mut Walk) -> JV {
-    match v {
-        LV::Boolean(b) => JV::Bool(*b),
-        LV::Integer(i) => JV::from(*i),
-        LV::Number(n) => {
-            if n.fract() == 0.0 && n.abs() < 9.0e15 {
-                JV::from(*n as i64)
-            } else {
-                Number::from_f64(*n).map(JV::Number).unwrap_or(JV::Null)
-            }
+    fn string(&mut self, s: &mlua::LuaString) -> Result<String> {
+        self.bytes = self
+            .bytes
+            .checked_sub(s.as_bytes().len())
+            .ok_or_else(|| mlua::Error::runtime("JSON text exceeds the size limit"))?;
+        if self.strict {
+            Ok(s.to_str()?.to_owned())
+        } else {
+            Ok(s.to_string_lossy())
         }
-        LV::String(s) => JV::String(s.to_string_lossy()),
-        LV::Table(t) => {
-            let p = t.to_pointer();
-            if w.budget == 0 || w.path.len() > 64 || w.path.contains(&p) {
-                return JV::Null;
-            }
-            w.budget -= 1;
-            w.path.push(p);
-            let out = table(t, w);
-            w.path.pop();
-            out
-        }
-        _ => JV::Null,
     }
-}
 
-fn table(t: &Table, w: &mut Walk) -> JV {
-    let len = t.raw_len();
-    if len > 0 {
-        let mut out = Vec::with_capacity(len);
-        for i in 1..=len {
-            out.push(walk(&t.raw_get(i).unwrap_or(LV::Nil), w));
+    fn value(&mut self, v: &LV) -> Result<JV> {
+        self.nodes = self
+            .nodes
+            .checked_sub(1)
+            .ok_or_else(|| mlua::Error::runtime("Too many JSON values"))?;
+        self.item(v)
+    }
+
+    fn item(&mut self, v: &LV) -> Result<JV> {
+        Ok(match v {
+            LV::Boolean(b) => JV::Bool(*b),
+            LV::Integer(i) => JV::from(*i),
+            LV::Number(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => JV::from(*n as i64),
+            LV::Number(n) if n.is_finite() => JV::Number(Number::from_f64(*n).unwrap()),
+            LV::String(s) => JV::String(self.string(s)?),
+            LV::Table(t) => {
+                let ptr = t.to_pointer();
+                if self.path.len() >= 64 || self.path.contains(&ptr) {
+                    if self.strict {
+                        return Err(mlua::Error::runtime("Cyclic or deeply nested JSON table"));
+                    }
+                    return Ok(JV::Null);
+                }
+                self.path.push(ptr);
+                let out = self.table(t)?;
+                self.path.pop();
+                out
+            }
+            LV::Nil => JV::Null,
+            v if v.is_null() || !self.strict => JV::Null,
+            _ => {
+                return Err(mlua::Error::runtime(format!(
+                    "Cannot encode {} as JSON",
+                    v.type_name()
+                )))
+            }
+        })
+    }
+
+    fn table(&mut self, t: &Table) -> Result<JV> {
+        let len = t.raw_len();
+        if len > self.nodes {
+            return Err(mlua::Error::runtime("Too many JSON values"));
         }
-        return JV::Array(out);
-    }
-    if t.metatable()
-        .and_then(|m| m.raw_get::<bool>("__array").ok())
-        .unwrap_or(false)
-    {
-        return JV::Array(vec![]);
-    }
-    let mut map = Map::new();
-    for pair in t.pairs::<LV, LV>() {
-        let Ok((k, v)) = pair else { continue };
-        let key = match &k {
-            LV::String(s) => s.to_string_lossy(),
-            LV::Integer(i) => i.to_string(),
-            LV::Number(n) => n.to_string(),
-            _ => continue,
-        };
-        if !v.is_null()
-            && matches!(
-                v,
-                LV::Function(_) | LV::UserData(_) | LV::Thread(_) | LV::LightUserData(_)
-            )
+        if len > 0
+            || t.metatable()
+                .is_some_and(|m| m.raw_get::<bool>("__array").unwrap_or(false))
         {
-            continue;
+            self.nodes -= len;
+            if !self.strict {
+                let mut out = Vec::with_capacity(len);
+                for i in 1..=len {
+                    out.push(self.item(&t.raw_get(i)?)?);
+                }
+                return Ok(JV::Array(out));
+            }
+            let mut out = vec![JV::Null; len];
+            let mut n = 0;
+            for pair in t.pairs::<LV, LV>() {
+                let (k, v) = pair?;
+                let i = match k {
+                    LV::Integer(i) if i > 0 && (i as usize) <= len => i as usize,
+                    _ => {
+                        return Err(mlua::Error::runtime(
+                            "JSON arrays need consecutive integer keys from 1",
+                        ))
+                    }
+                };
+                out[i - 1] = self.item(&v)?;
+                n += 1;
+            }
+            if n != len {
+                return Err(mlua::Error::runtime(
+                    "Fill gaps in JSON arrays with zwei.json.null",
+                ));
+            }
+            return Ok(JV::Array(out));
         }
-        map.insert(key, walk(&v, w));
+        let mut map = Map::new();
+        for pair in t.pairs::<LV, LV>() {
+            let (k, v) = pair?;
+            let key = match k {
+                LV::String(s) => self.string(&s)?,
+                _ if self.strict => {
+                    return Err(mlua::Error::runtime("JSON objects need string keys"))
+                }
+                LV::Integer(i) => i.to_string(),
+                LV::Number(n) => n.to_string(),
+                _ => continue,
+            };
+            if !self.strict
+                && !v.is_null()
+                && matches!(
+                    v,
+                    LV::Function(_) | LV::UserData(_) | LV::Thread(_) | LV::LightUserData(_)
+                )
+            {
+                continue;
+            }
+            map.insert(key, self.value(&v)?);
+        }
+        Ok(JV::Object(map))
     }
-    JV::Object(map)
+}
+
+pub fn plain(lua: &Lua, v: &JV) -> Result<LV> {
+    let array = lua.create_table()?;
+    array.raw_set("__array", true)?;
+    decode(lua, v, Some(&array))
 }
 
 pub fn from_json(lua: &Lua, v: &JV) -> Result<LV> {

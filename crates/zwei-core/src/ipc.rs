@@ -2,13 +2,13 @@
 use crate::paths::Paths;
 use crate::state::Spawner;
 use serde_json::{json, Value as JV};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_REQUEST: u64 = 16 << 20;
 const MAX_CLIENTS: usize = 64;
@@ -16,6 +16,15 @@ const MAX_CLIENTS: usize = 64;
 pub enum ServeError {
     Running,
     Io(std::io::Error),
+}
+
+fn flock(file: &std::fs::File, op: libc::c_int) -> io::Result<()> {
+    // SAFETY: file owns the descriptor for the duration of the call.
+    if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// The single-instance lock; take it before anything touches shared files.
@@ -28,9 +37,7 @@ pub fn lock(paths: &Paths) -> Result<std::fs::File, ServeError> {
         .write(true)
         .open(paths.data.join("zwei.lock"))
         .map_err(ServeError::Io)?;
-    // SAFETY: flock on a descriptor we own.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let error = io::Error::last_os_error();
+    if let Err(error) = flock(&lock, libc::LOCK_EX | libc::LOCK_NB) {
         return Err(if error.kind() == io::ErrorKind::WouldBlock {
             ServeError::Running
         } else {
@@ -134,6 +141,13 @@ fn gone(stream: &UnixStream) -> bool {
         )
 }
 
+fn frame(stream: &UnixStream, value: &impl serde::Serialize) -> io::Result<()> {
+    let mut out = BufWriter::new(stream);
+    serde_json::to_writer(&mut out, value)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
 fn handle(stream: UnixStream, spawner: Spawner) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
@@ -211,7 +225,7 @@ fn handle(stream: UnixStream, spawner: Spawner) {
             }
             Err(e) => json!({ "ok": false, "error": format!("bad request: {e}") }),
         };
-        if writeln!(writer, "{reply}").is_err() {
+        if frame(&writer, &reply).is_err() {
             break;
         }
     }
@@ -219,6 +233,19 @@ fn handle(stream: UnixStream, spawner: Spawner) {
 
 pub fn running(paths: &Paths) -> bool {
     UnixStream::connect(&paths.socket).is_ok()
+}
+
+fn starting(paths: &Paths) -> io::Result<bool> {
+    let lock = match std::fs::File::open(paths.data.join("zwei.lock")) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    match flock(&lock, libc::LOCK_SH | libc::LOCK_NB) {
+        Ok(()) => flock(&lock, libc::LOCK_UN).map(|_| false),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(true),
+        Err(e) => Err(e),
+    }
 }
 
 /// `Ok(None)` when no app is listening. `wait` bounds how long to wait for
@@ -229,33 +256,118 @@ pub fn request(
     args: JV,
     wait: Option<Duration>,
 ) -> Result<Option<JV>, String> {
-    let mut stream = match UnixStream::connect(&paths.socket) {
-        Ok(stream) => stream,
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(None);
+    let start = Instant::now();
+    let budget = wait.unwrap_or(Duration::MAX).min(Duration::from_secs(1));
+    let stream = loop {
+        match UnixStream::connect(&paths.socket) {
+            Ok(stream) => break stream,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                if !starting(paths).map_err(|e| e.to_string())? {
+                    return Ok(None);
+                }
+                let left = budget.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    return Err("Zwei is starting. Try again.".into());
+                }
+                std::thread::park_timeout(left.min(Duration::from_millis(20)));
+            }
+            Err(e) => return Err(format!("{}: {e}", paths.socket.display())),
         }
-        Err(e) => return Err(format!("{}: {e}", paths.socket.display())),
     };
-    let _ = stream.set_read_timeout(wait);
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    writeln!(stream, "{}", json!({ "method": method, "args": args })).map_err(|e| e.to_string())?;
+    let remaining = || {
+        wait.map(|d| {
+            d.saturating_sub(start.elapsed())
+                .max(Duration::from_micros(1))
+        })
+    };
+    let _ = stream.set_write_timeout(Some(
+        remaining()
+            .unwrap_or(Duration::MAX)
+            .min(Duration::from_secs(5)),
+    ));
+    #[derive(serde::Serialize)]
+    struct Request<'a> {
+        method: &'a str,
+        args: JV,
+    }
+    frame(&stream, &Request { method, args }).map_err(|e| e.to_string())?;
+    let _ = stream.set_read_timeout(remaining());
     let mut line = String::new();
-    BufReader::new(stream)
+    let read = BufReader::new(stream)
         .read_line(&mut line)
-        .map_err(|_| "Zwei did not answer in time".to_string())?;
-    let reply: JV = serde_json::from_str(&line).map_err(|e| format!("bad reply: {e}"))?;
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                "Zwei did not answer in time".into()
+            }
+            _ => format!("Could not read Zwei’s reply: {e}"),
+        })?;
+    if read == 0 {
+        return Err("Zwei closed the connection before replying.".into());
+    }
+    let mut reply: JV = serde_json::from_str(&line).map_err(|e| format!("bad reply: {e}"))?;
     if reply.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-        Ok(Some(reply.get("result").cloned().unwrap_or(JV::Null)))
+        Ok(Some(reply.get_mut("result").map_or(JV::Null, JV::take)))
     } else {
         Err(reply
             .get("error")
             .and_then(|e| e.as_str())
             .unwrap_or("request failed")
             .to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_only_for_a_held_lock_and_move_large_replies() -> io::Result<()> {
+        let dir = crate::writer::temp_dir(std::path::Path::new("/tmp"))?;
+        let paths = Paths {
+            socket: dir.join("ipc"),
+            data: dir.clone(),
+            ..Paths::discover()
+        };
+        let probe = || request(&paths, "test", JV::Null, Some(Duration::from_millis(10)));
+        assert_eq!(probe().unwrap(), None);
+        let path = dir.join("zwei.lock");
+        assert!(!path.exists());
+        let lock = std::fs::File::create(&path)?;
+        flock(&lock, libc::LOCK_EX | libc::LOCK_NB)?;
+        assert!(probe().unwrap_err().contains("starting"));
+        let listener = UnixListener::bind(&paths.socket)?;
+        let thread = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let req: JV = serde_json::from_str(&line).unwrap();
+            frame(&stream, &json!({"ok":true,"result":req["args"]})).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            line.clear();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+        });
+        let payload = json!({"value":"雪".repeat(65536)});
+        let result = request(
+            &paths,
+            "test",
+            payload.clone(),
+            Some(Duration::from_secs(3)),
+        )
+        .unwrap();
+        assert_eq!(result, Some(payload));
+        let closed = request(&paths, "test", JV::Null, Some(Duration::from_secs(3)));
+        assert!(closed.unwrap_err().contains("before replying"));
+        thread.join().unwrap();
+        // Concurrent forks can briefly hold duplicates of both descriptors.
+        std::fs::remove_file(&paths.socket)?;
+        flock(&lock, libc::LOCK_UN)?;
+        assert_eq!(probe().unwrap(), None);
+        std::fs::remove_dir_all(dir)
     }
 }

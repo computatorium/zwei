@@ -25,12 +25,12 @@ local function add(text)
 end
 
 local function rows(api) return function(text)
-  if text == "" then
-    return { { title = "Type a task", subtitle = "Natural language: Pay rent every 1st p1 #Home", icon = ICON,
+  if not text:find("%S") then
+    return { { title = "Type a task", subtitle = "Try “Pay rent every 1st p1 #Home”", icon = ICON,
                disabled = "Type something first" } }
   end
   return { { title = text, subtitle = api and "Quick add through the API" or "Quick add in the app",
-             icon = ICON, action = "Add", run = function() add(text) end } }
+             icon = ICON, action = api and "Add" or "Open", run = function() add(text) end } }
 end end
 
 local function tasks(filter)
@@ -74,6 +74,7 @@ return {
   sources = {
     { name = "todoist.add", title = "Add to Todoist", icon = ICON, fallback = true,
       query = function(text)
+        if not text:find("%S") then return {} end
         return { { title = "Add “" .. text .. "” to Todoist", icon = ICON, run = function() add(text) end } }
       end },
   },

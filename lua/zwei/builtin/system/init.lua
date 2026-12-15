@@ -4,42 +4,25 @@ local function confirm(name, fn)
   return function()
     local list = zwei.opt.system.confirm
     for _, n in ipairs(list) do
-      if n == name and not zwei.confirm(name .. "?", { ok = name, danger = true }) then return end
+      if n == name and not zwei.confirm(name .. "?", { ok = name, danger = true, default = "cancel" }) then return end
     end
     zwei.hide()
-    fn()
+    local r, err = fn()
+    if type(r) == "table" and not r.ok then zwei.fail(r.stderr) end
+    if r == nil and err then zwei.fail(err) end
   end
 end
 
-local function toggle(get, set, on, off)
+local function toggle(fn, name)
   return function()
-    local cur = get()
-    set(not cur)
-    zwei.toast(cur and off or on)
+    local current, err = fn()
+    if type(current) == "table" then current = current.on end
+    if current == nil then zwei.fail(err or name .. " unavailable") end
+    local value, why = fn(not current)
+    if type(value) == "table" then value = value.on end
+    if value ~= not current then zwei.fail(why or "Could not change " .. name) end
+    zwei.toast(name .. (value and " on" or " off"))
   end
-end
-
-local function kill(p, force)
-  local ok, why = zwei.proc.kill(p.pid, force)
-  if not ok then zwei.fail("Can't quit " .. p.name .. ". " .. why .. ".") end
-  zwei.toast((force and "Force quit " or "Quit ") .. p.name)
-  zwei.refresh()
-end
-
-local function processes()
-  local out = {}
-  for _, p in ipairs(zwei.proc.top()) do
-    out[#out + 1] = { title = p.name, subtitle = string.format("%d · %.1f%% CPU · %s", p.pid, p.cpu, zwei.str.bytes(p.mem)),
-                      icon = "symbol:gearshape.2", id = "pid." .. p.pid, action = "Quit", keep_open = true,
-                      run = function() kill(p) return false end,
-                      actions = { { "Force Quit", key = "cmd+enter", icon = "symbol:bolt", keep_open = true,
-                                    run = function() kill(p, true) end },
-                                  { "Copy PID", key = "cmd+c", icon = "symbol:doc.on.doc",
-                                    run = function() zwei.clip.copy(tostring(p.pid)) end },
-                                  { "Reveal Executable", icon = "symbol:folder", disabled = not p.path:find("^/") and "No path",
-                                    run = function() zwei.open(p.path, { reveal = true }) end } } }
-  end
-  return out
 end
 
 local function background()
@@ -78,22 +61,34 @@ local function actions(cmd)
   }
 end
 
-local function tool_actions(cmd, path)
+local function tool_actions(cmd, path, name)
   local a = actions(cmd)
   table.insert(a, 1, { "Open Manual", key = "cmd+m", icon = "symbol:book",
-                       run = function() zwei.open("x-man-page://" .. zwei.url.encode(cmd)) end })
+                       run = function() zwei.open("x-man-page://" .. zwei.url.encode(name)) end })
   a[#a + 1] = { "Reveal in Finder", icon = "symbol:folder", run = function() zwei.open(path, { reveal = true }) end }
   return a
 end
 
 local function scan()
+  local cmd = { "/bin/sh", "-c", [[
+    for dir do
+      for file in "$dir"/*; do
+        [ -x "$file" ] && [ -f "$file" ] && printf '%s\0' "$file"
+      done
+    done
+    exit 0]], "zwei" }
   local tools, seen = {}, {}
   for dir in zwei.proc.path():gmatch("[^:]+") do
-    for _, e in ipairs(zwei.fs.list(dir)) do
-      if not e.dir and not seen[e.name] then
-        seen[e.name] = true
-        tools[#tools + 1] = { name = e.name, path = e.path, dir = dir }
-      end
+    if not seen[dir] then seen[dir], cmd[#cmd + 1] = true, dir end
+  end
+  local result, err = zwei.sh(cmd, { timeout = 6 })
+  if not result then return nil, err end
+  seen = {}
+  for path in result:gmatch("[^\0]+") do
+    local dir, name = path:match("^(.*)/([^/]+)$")
+    if name and not seen[name] then
+      seen[name] = true
+      tools[#tools + 1] = { name = name, path = path, dir = dir }
     end
   end
   table.sort(tools, function(a, b) return #a.name < #b.name or #a.name == #b.name and a.name < b.name end)
@@ -101,23 +96,28 @@ local function scan()
 end
 
 -- Command-line tools on the login shell's PATH, rescanned at most once a minute.
-local function tools() return zwei.store.cache("system.tools", 60, scan, { mem = true, stale = true }) or {} end
+local function tools()
+  return zwei.store.cache("system.tools", 60, scan, {
+    mem = true, stale = true, on_refresh = function(value) if value then zwei.refresh("shell") end end,
+  }) or {}
+end
 
-local function shell(text)
+local function shell(text, ctx)
   if text == "" then return {} end
   local bg = background()
   local out = { { title = "Run “" .. text .. "”", subtitle = bg and "Show output" or ("In " .. terminal_name()),
                   icon = "symbol:terminal", score = 50, keep_open = bg,
                   run = function() return run(text) end, actions = actions(text) } }
   if text:find("%s") then return out end
+  if ctx then ctx.set(out) end
   for _, tool in ipairs(tools()) do
     if #out > 25 then break end
     if tool.name ~= text and tool.name:sub(1, #text) == text then
-      local cmd = tool.name
-      out[#out + 1] = { title = cmd, subtitle = tool.dir, icon = "symbol:apple.terminal", id = "tool." .. cmd,
+      local cmd = tool.name:match("^[%w_+%.%-]+$") or zwei.str.shell(tool.name)
+      out[#out + 1] = { title = tool.name, subtitle = tool.dir, icon = "symbol:apple.terminal", id = "tool." .. cmd,
                         action = "Complete", keep_open = true,
                         run = function() zwei.query("> " .. cmd .. " ") return false end,
-                        actions = tool_actions(cmd, tool.path) }
+                        actions = tool_actions(cmd, tool.path, tool.name) }
     end
   end
   return out
@@ -132,11 +132,15 @@ return {
     { "terminal", "Terminal", choices = { "Terminal", "iTerm", "Ghostty", "background" }, title = "Shell Commands Run In",
       group = "General", hidden = true },
     { "background", false, title = "Run Shell Commands in Background", group = "General" },
+    { "eject_exclude", {}, type = "list", title = "Never Eject", group = "Finder",
+      description = "Disk names or full mount paths." },
   },
   sources = {
     { name = "shell", title = "Shell", prefix = ">", root = true, query = shell, frecency = false },
   },
   commands = {
+    { "Shell Command", icon = "symbol:terminal", keywords = { "run", "command line" }, keep_open = true,
+      run = function() zwei.query("> ") return false end },
     { "Lock Screen", icon = "symbol:lock", run = function() zwei.hide() sys.lock() end },
     { "Sleep", icon = "symbol:moon", run = confirm("Sleep", sys.sleep) },
     { "Sleep Displays", icon = "symbol:display", run = function() zwei.hide() sys.displaysleep() end },
@@ -146,22 +150,27 @@ return {
     { "Empty Trash", icon = "symbol:trash", run = confirm("Empty Trash", sys.emptytrash) },
     { "Screen Saver", icon = "symbol:sparkles.tv", run = function() zwei.hide() sys.screensaver() end },
     { "Toggle Dark Mode", icon = "symbol:circle.lefthalf.filled", keywords = { "appearance", "light", "theme" },
-      run = toggle(sys.dark, sys.dark, "Dark Mode on", "Dark Mode off") },
+      run = toggle(sys.dark, "Dark Mode") },
     { "Toggle Wi-Fi", icon = "symbol:wifi", keywords = { "network", "wireless" },
-      run = toggle(function() return (sys.wifi() or {}).on end, sys.wifi, "Wi-Fi on", "Wi-Fi off") },
+      run = toggle(sys.wifi, "Wi-Fi") },
     { "Toggle Bluetooth", icon = "symbol:dot.radiowaves.left.and.right", needs = { "cli:blueutil" },
-      run = toggle(sys.bluetooth, sys.bluetooth, "Bluetooth on", "Bluetooth off") },
+      run = toggle(sys.bluetooth, "Bluetooth") },
     { "Toggle Hidden Files", icon = "symbol:eye", keywords = { "finder", "dotfiles" }, run = function()
-      local on = zwei.sh({ "defaults", "read", "com.apple.finder", "AppleShowAllFiles" }) == "1"
+      local raw, err = zwei.sh { "/usr/bin/defaults", "read", "com.apple.finder", "AppleShowAllFiles" }
+      if not raw and not (err or ""):find("does not exist", 1, true) then zwei.fail(err) end
+      local on = raw == "1" or (raw or ""):lower() == "true" or (raw or ""):lower() == "yes"
       zwei.kit.run("finder", "hidden", { on = not on })
       zwei.toast(on and "Finder hides hidden files" or "Finder shows hidden files")
     end },
+    { "Eject Disk", icon = "symbol:eject", keywords = { "drives", "usb", "volumes" },
+      run = function() return zwei.kit.browse("finder", "disks") end },
     { "Eject All Disks", icon = "symbol:eject", run = function()
-      local n = zwei.kit.run("finder", "eject") or 0
+      local n = zwei.kit.run("finder", "eject")
+      if not n then return end
       zwei.toast(n == 0 and "No disks to eject" or ("Ejected " .. zwei.str.plural(n, "disk")))
     end },
     { "Quit Process", icon = "symbol:xmark.octagon", keywords = { "kill", "activity" },
-      run = function() zwei.push { title = "Processes", placeholder = "Search processes", items = processes } end },
+      run = function() require("zwei.builtin.system.processes").open() end },
     { "System Information", icon = "symbol:info.circle", keywords = { "about", "mac" }, run = function()
       local i = sys.info()
       zwei.push { title = "This Mac", items = {

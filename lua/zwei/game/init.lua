@@ -57,7 +57,7 @@ function Board:at(x, y)
   local cx, cy = x - self.pad, y - self.pad
   if cx < 0 or cy < 0 then return nil end
   local col, row = cx // step + 1, cy // step + 1
-  if col > self.cols or row > self.rows or cx % step > self.cell or cy % step > self.cell then return nil end
+  if col > self.cols or row > self.rows or cx % step >= self.cell or cy % step >= self.cell then return nil end
   return self:index(col, row)
 end
 
@@ -67,6 +67,6 @@ function M.search(o, cb)
 end
 
 function M.view(G) return require("zwei.game.view")(G, M) end
-function M.play(G) return zwei.push(M.view(G)) end
+function M.play(G, opts) return zwei.push(M.view(G), opts) end
 
 return M

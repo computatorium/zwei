@@ -1,57 +1,131 @@
 local N <const> = _zwei_native
+local search <const> = require "zwei.builtin.zwei.search"
 
 local INTERVAL <const> = 6 * 3600
 
--- Shows why the last update failed, as `zwei update --report` left it.
+local checking, installing, feed_error
+
+local function updates() return zwei.store("zwei.updates") end
+
+local function update_state()
+  if checking then return "Checking…" end
+  if installing then return "Installing " .. installing end
+  if zwei.headless then return end
+  local seen = updates()
+  if seen.error then return "Update failed" end
+  if seen.latest and seen.latest ~= zwei.version then return seen.latest .. " available" end
+  return zwei.version
+end
+
+local function failure(why)
+  local msg = zwei.str.trim(tostring(why))
+  updates().error = msg
+  zwei.toast(zwei.str.truncate(msg, 160), { kind = "warn" })
+  zwei.notify { title = "Zwei could not update", body = msg }
+end
+
 local function report()
   local note = zwei.paths.data .. "/update-error"
-  local why = zwei.fs.read(note)
+  if not zwei.fs.exists(note) then return false end
+  local meta = zwei.fs.stat(note)
+  if not meta or not meta.file or meta.link then return false end
+  local why = zwei.fs.read(note, { max = 8192 })
   if not why then return false end
-  zwei.fs.rm(note)
-  zwei.notify { title = "Zwei could not update", body = zwei.str.trim(why) }
+  failure(why)
+  os.remove(note)
   return true
 end
 
-local function check(manual, install)
+local check
+
+local function update_details()
+  local seen = updates()
+  local rows = {}
+  local issue, notes = seen.error or seen.blocked, seen.notes
+  if issue then
+    rows[#rows + 1] = { title = seen.error and "Last Update Error" or "Update Unavailable", icon = "symbol:exclamationmark.triangle",
+      subtitle = issue, preview = { text = issue }, action = "Copy",
+      run = function() zwei.clip.set(issue) end }
+  end
+  if notes and seen.release then
+    rows[#rows + 1] = { title = "Zwei " .. seen.release .. " Release Notes", icon = "symbol:doc.text",
+      preview = { text = notes }, action = "Copy", run = function() zwei.clip.set(notes) end }
+  end
+  rows[#rows + 1] = { title = "Check for Updates", subtitle = "Installed · " .. zwei.version,
+    icon = "symbol:arrow.clockwise", keep_open = true, run = function() check(true) end }
+  zwei.push { title = "Zwei Updates", items = rows }
+end
+
+check = function(manual, install)
+  if checking or installing then
+    if manual then zwei.toast(update_state()) end
+    return
+  end
+  local seen = updates()
+  local elapsed = os.time() - (tonumber(seen.checked) or 0)
+  if not manual and elapsed >= 0 and elapsed < INTERVAL - 600 then return end
+  if feed_error then return failure(feed_error) end
   local bin = zwei.sys.cli()
-  if not bin then
-    if manual then zwei.toast("Updates need the zwei command", { kind = "warn" }) end
+  if not bin then return failure("Updates need the zwei command") end
+  local feed = zwei.opt.updates.feed
+  local view = manual and not install and N.view_id()
+  checking = true
+  local _ <close> = setmetatable({}, { __close = function() checking = false end })
+  if manual then zwei.toast("Checking for updates…") end
+  local ok, info, err = pcall(zwei.proc.json, { bin, "update", "--check", "--json" }, { timeout = 45 })
+  checking = false
+  if feed ~= zwei.opt.updates.feed then return zwei.toast("Update feed changed. Check again.") end
+  if not ok or type(info) ~= "table" or type(info.available) ~= "boolean" or type(info.latest) ~= "string" then
+    local why = not ok and info or err or "Invalid response"
+    if manual then return failure("Could not check for updates. " .. tostring(why)) end
+    seen.error = tostring(why)
     return
   end
-  local seen = zwei.store("zwei.updates")
-  if not manual and os.time() - (seen.checked or 0) < INTERVAL - 600 then return end
-  local info = zwei.proc.json({ bin, "update", "--check", "--json" }, { timeout = 30 })
-  if type(info) ~= "table" then
-    if manual then zwei.toast("Could not check for updates", { kind = "warn" }) end
-    return
-  end
-  if not manual then seen.checked = os.time() end
+  seen.checked, seen.error, seen.release, seen.blocked = os.time(), nil, info.latest, nil
+  seen.notes = type(info.notes) == "string" and info.notes ~= "" and zwei.str.truncate(info.notes, 16000) or nil
+  seen.latest = info.available and info.latest or nil
   if not info.available then
-    if manual then zwei.toast("Zwei " .. tostring(info.current or zwei.version) .. " is up to date") end
+    seen.notified = nil
+    if manual then zwei.toast("Zwei " .. zwei.version .. " is up to date") end
     return
   end
-  local unavailable <const> = info.brew and "Run brew upgrade --cask zwei to update." or info.unavailable
-  local auto <const> = not manual and zwei.opt.updates.auto and not unavailable
-  -- Tell about a version once; an automatic install that fails tries again at the next check.
-  if not manual and not install and not auto then
-    if seen.notified == info.latest then return end
-    seen.notified = info.latest
-  end
-  if type(unavailable) == "string" then
-    return zwei.notify { title = "Zwei " .. info.latest .. " is available", body = unavailable }
-  end
+  -- JSON null is a truthy userdata in Lua.
+  local why = type(info.unavailable) == "string" and info.unavailable ~= "" and info.unavailable
+  if info.brew == true then why = "Run brew upgrade --cask zwei to update." end
+  seen.blocked = why or nil
   local built = type(info.source_url) == "string" and info.source_url ~= ""
   local function update()
-    -- Detached, so it outlives the quit that installing needs; a failure after that is reported by the next launch.
-    zwei.proc.spawn({ bin, "update", "--report" }, { detach = true, on_exit = function(code)
-      if code ~= 0 and not report() then zwei.notify { title = "Zwei could not update", body = "Run zwei update in Terminal to see why." } end
-    end })
-    if built then
-      zwei.notify { title = "Updating Zwei to " .. info.latest, body = "Building takes a few minutes. Zwei restarts when it's done." }
-    end
+    if checking or installing then return zwei.toast(update_state()) end
+    if seen.latest ~= info.latest or seen.blocked or feed ~= zwei.opt.updates.feed then return zwei.toast("Check for updates again.") end
+    installing = info.latest
+    -- Detached so the installer can quit and reopen the app.
+    local started, reason = pcall(zwei.proc.spawn, { bin, "update", "--report", "--expect", info.latest },
+      { detach = true, on_exit = function(code)
+        installing = nil
+        if code ~= 0 and not report() then failure("Run zwei update in Terminal to see why.") end
+      end })
+    if not started then installing = nil return failure(reason) end
+    zwei.toast("Updating Zwei to " .. info.latest .. (built and " · Building takes a few minutes" or ""))
   end
-  if install or auto then return update() end
-  zwei.notify { title = "Zwei " .. info.latest .. " is available", body = "Click to update", click = update }
+  if not why and (install or not manual and zwei.opt.updates.check and zwei.opt.updates.auto) then return update() end
+  local title = "Zwei " .. info.latest .. " is available"
+  if manual then
+    if why then return zwei.toast(why, { kind = "warn" }) end
+    if view ~= N.view_id() or not zwei.visible() then return zwei.toast(title .. " · Run Update Zwei") end
+    zwei.push { title = title, items = {
+      { title = "Install Zwei " .. info.latest, subtitle = built and "Build from source and restart" or "Download and restart",
+        icon = "symbol:arrow.down.circle", preview = seen.notes and { text = seen.notes }, action = "Install", run = update },
+      { title = "Update Details", icon = "symbol:doc.text", run = update_details },
+    } }
+  elseif seen.notified ~= info.latest then
+    zwei.toast(why or (title .. " · Run Update Zwei"))
+    if zwei.opt.notify.enabled then
+      local notice = { title = title, body = why or "Click to update" }
+      if not why then notice.click = update end
+      zwei.notify(notice)
+    end
+    seen.notified = info.latest
+  end
 end
 
 local function packages()
@@ -81,17 +155,8 @@ local function packages()
   return out
 end
 
--- Typed Lua runs on Return. While typing, only side-effect-free code previews, with a step limit.
-local S <const> = string
-local PURE <const> = { math = math, table = table, utf8 = utf8,
-                       string = { format = S.format, sub = S.sub, upper = S.upper, lower = S.lower, len = S.len,
-                                  byte = S.byte, char = S.char, reverse = S.reverse }, tostring = tostring,
-                       tonumber = tonumber, type = type, pairs = pairs, ipairs = ipairs, select = select,
-                       os = { date = os.date, time = os.time, clock = os.clock } }
-
-local function compile(text, env)
-  env = env or _ENV
-  return load("return " .. text, "=console", "t", env) or load(text, "=console", "t", env)
+local function compile(text)
+  return load("return " .. text, "=console", "t") or load(text, "=console", "t")
 end
 
 local function shown(ok, v)
@@ -115,12 +180,7 @@ end
 local function console(text)
   if text == "" then return {} end
   if not compile(text) then return { { title = "Incomplete expression", icon = "symbol:ellipsis", subtitle = text } } end
-  local pure, ok, v = compile(text, setmetatable({}, { __index = PURE })), false, nil
-  if pure then
-    debug.sethook(function() error("too many steps", 0) end, "", 1e5)
-    ok, v = pcall(pure)
-    debug.sethook()
-  end
+  local ok, v = N.console_preview(text)
   local preview = ok and select(2, shown(ok, v)) or nil
   return { { title = preview or ("Run “" .. zwei.str.truncate(text, 120) .. "”"),
              subtitle = preview and (type(v) .. " · Return runs it") or "Return runs it",
@@ -134,23 +194,6 @@ local function console(text)
                  preview = { text = full, mono = true }, action = "Copy", run = function() zwei.clip.set(full) end } } }
                return false
              end } }
-end
-
-local function themes()
-  local out = {}
-  local cur = zwei.opt.appearance.theme
-  local schema = zwei.option.schema()
-  for _, page in ipairs(schema.pages) do
-    for _, o in ipairs(page.options) do
-      if o.key == "appearance.theme" then
-        for _, name in ipairs(o.choices) do
-          out[#out + 1] = { title = zwei.str.title(name), icon = "symbol:" .. (name == cur and "checkmark.circle.fill" or "paintpalette"),
-                            keep_open = true, run = function() zwei.option.set("appearance.theme", name) end }
-        end
-      end
-    end
-  end
-  return out
 end
 
 local Problems = { title = "Problems", icon = "symbol:exclamationmark.triangle", size = { w = 660 } }
@@ -177,7 +220,8 @@ function Problems:ui()
     local origin, msg = e:match("^([^:]+): (.*)$")
     msg = msg or e
     local head, rest = msg:match("^([^\n]*)\n?(.*)$")
-    local file, line = msg:match("([%w_/%.%-]+%.lua):(%d+):")
+    local file, line = (" " .. msg):match('[%s@"](/[^\n]-%.lua):(%d+):')
+    if not file then file, line = msg:match("([^%s:]+%.lua):(%d+):") end
     body[#body + 1] = ui.card { gap = 6, pad = 12, align = "fill",
       ui.row { gap = 10, align = "center",
         ui.icon { "symbol:exclamationmark.triangle.fill", size = 18, color = "orange" },
@@ -195,6 +239,9 @@ end
 return {
   name = "zwei", title = "Zwei", icon = "symbol:command.square", order = 0,
   sources = {
+    { name = "search.saved", _targets = "search:", title = "Saved Searches", icon = "symbol:bookmark", items = search.saved_items },
+    { name = "search.history", title = "Recent Searches", root = false, frecency = false, items = search.history_items },
+    { name = "files.pinned", title = "Favorite Files", icon = "symbol:star", items = search.pinned, ttl = 30 },
     { name = "console", title = "Lua", prefix = "=", root = true, query = console, frecency = false },
     { name = "keyword", title = "Keywords", icon = "symbol:magnifyingglass", root = true, min_query = 3, query = keyword,
       weight = 0.6, frecency = false },
@@ -203,20 +250,31 @@ return {
     { "selection", "", key = "zwei.hotkey.selection", title = "Selection Actions", run = zwei.drag.selection },
   },
   commands = {
+    { "Recent Searches", icon = "symbol:clock.arrow.circlepath", keywords = { "history", "queries", "recall" }, run = search.history },
+    { "Saved Searches", icon = "symbol:bookmark", keywords = { "bookmarks", "queries" }, run = search.saved },
     { "Selection Actions", icon = "symbol:wand.and.stars", keywords = { "universal", "selected text", "selected files" },
       needs = "host", keep_open = true, run = zwei.drag.selection },
     { "Clipboard Actions", icon = "symbol:wand.and.stars", keywords = { "universal", "pasteboard" },
       needs = "host", keep_open = true, run = function()
+        local change = zwei.clip.count()
+        if zwei.clip.protected() then zwei.fail("The clipboard contains protected content") end
         local text, files, url = zwei.clip.get(), zwei.clip.files(), zwei.clip.get("url")
+        local image
         if (not text or text == "") and (not files or #files == 0) and not url then
-          local image = zwei.clip.image()
-          if image then zwei.drag.open { image = image } else zwei.toast("The clipboard is empty") end
-          return
+          image = zwei.clip.image()
+          if not image then zwei.toast("The clipboard is empty") return end
         end
-        zwei.drag.open { text = text, files = files, url = url }
+        if change ~= zwei.clip.count() then zwei.fail("The clipboard changed. Try again.") end
+        zwei.drag.open { text = text, files = files, url = url, image = image }
       end },
     { "Settings", icon = "symbol:gearshape", keywords = { "preferences", "config" },
       keep_open = true, run = function() zwei.settings.open() end },
+    { "Hotkeys", icon = "symbol:keyboard", keywords = { "show hotkeys", "keyboard shortcuts", "bindings" },
+      keep_open = true, run = function() zwei.settings.open("search", "launcher.shortcuts") end },
+    { "Aliases", icon = "symbol:tag", keywords = { "abbreviations", "keywords" },
+      keep_open = true, run = function() zwei.settings.open("search", "launcher.aliases") end },
+    { "Favorites", icon = "symbol:star", keywords = { "favourites", "pins", "reorder" },
+      keep_open = true, run = function() zwei.settings.open("search", "launcher.favorites") end },
     { "Edit Config", icon = "symbol:doc.text", keywords = { "init.lua", "config", "lua" }, run = function() zwei.edit(zwei.paths.init) end },
     { "Reset Learned Ranking", icon = "symbol:arrow.counterclockwise", keywords = { "clear search history", "usage", "suggestions", "frecency" },
       keep_open = true, run = function()
@@ -238,15 +296,21 @@ return {
       end
     end },
     { "Themes", icon = "symbol:paintpalette", keywords = { "appearance", "look" },
-      run = function() zwei.push { title = "Themes", items = themes } end },
+      run = function() require("zwei.builtin.zwei.appearance").choose("appearance.theme") end },
+    { "Customize Launcher", icon = "symbol:slider.horizontal.3",
+      keywords = { "appearance", "personalize", "layout", "font", "density", "size", "style", "colors", "preview" },
+      run = function() require("zwei.builtin.zwei.appearance").show() end },
     { "Problems", icon = "symbol:exclamationmark.triangle", keywords = { "errors", "log" },
       state = function() local n = #current_problems(false) return n > 0 and (n .. " problem" .. (n == 1 and "" or "s")) or nil end,
       run = function() zwei.push(Problems) end },
     { "Open Log", icon = "symbol:list.bullet.rectangle", run = function() zwei.edit(zwei.paths.log) end },
     { "Check for Updates", icon = "symbol:arrow.down.circle", keywords = { "upgrade", "version" },
-      run = function() check(true) end },
+      state = update_state, keep_open = true, run = function() check(true) end,
+      actions = { { "Update Details", icon = "symbol:doc.text", run = update_details } } },
+    { "Update Details", icon = "symbol:doc.text", keywords = { "release notes", "changelog", "update error" },
+      state = update_state, run = update_details },
     { "Update Zwei", icon = "symbol:arrow.triangle.2.circlepath", keywords = { "upgrade" },
-      run = function() check(true, true) end },
+      state = update_state, run = function() check(true, true) end },
     { "Menu Bar Items", icon = "symbol:menubar.rectangle", keywords = { "status", "show", "hide", "battery", "cpu" },
       needs = "host", view = function()
         return { title = "Menu Bar Items", placeholder = "Search status items", items = function()
@@ -270,14 +334,29 @@ return {
     { "feed", "", key = "updates.feed", title = "Update Feed", group = "Source" },
   },
   setup = function()
+    search.setup()
     if zwei.headless then return end
     local file = zwei.paths.data .. "/update-url"
     local function sync()
       local url = zwei.str.trim(zwei.opt.updates.feed or "")
-      if url ~= "" then zwei.fs.write(file, url .. "\n") elseif zwei.fs.exists(file) then zwei.fs.rm(file) end
+      local meta = zwei.fs.exists(file) and zwei.fs.stat(file)
+      feed_error = nil
+      if meta and (meta.link or not meta.file) then feed_error = "Move the invalid update-url file aside." return end
+      if url ~= "" then
+        if #url > 8191 or not url:match("^https://%S+$") then feed_error = "Use an HTTPS update feed." return end
+        if zwei.fs.read(file) ~= url .. "\n" then
+          local ok, err = zwei.fs.write(file, url .. "\n")
+          if not ok then feed_error = err end
+        end
+      elseif zwei.fs.exists(file) then
+        local ok, err = os.remove(file)
+        if not ok then feed_error = err end
+      end
     end
     sync()
     zwei.option.watch("updates.feed", sync)
+    local seen = updates()
+    if seen.latest == zwei.version then seen.latest, seen.error, seen.blocked = nil, nil, nil end
     report()
     local function auto() if zwei.opt.updates.check then check(false) end end
     zwei.timer.every(INTERVAL, auto)

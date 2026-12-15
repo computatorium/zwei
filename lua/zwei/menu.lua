@@ -1,9 +1,9 @@
 local M = {}
 local count = 0
 
-function M.describe(items)
+function M.describe(items, snapshot)
   local out = {}
-  for _, it in ipairs(items or {}) do
+  for i, it in ipairs(items or {}) do
     if it == "-" or it.separator then
       out[#out + 1] = { separator = true }
     elseif it.header then
@@ -11,10 +11,13 @@ function M.describe(items)
     else
       local kids = it.items
       if type(kids) == "function" then kids = kids() end
+      local disabled = zwei.has.why(it)
+      local children = snapshot and kids and {}
+      if snapshot and not disabled then snapshot[i] = { run = it.run, items = children } end
       out[#out + 1] = {
         name = it[1] or it.title or it.name, icon = it.icon, key = it.key, checked = it.checked or nil,
-        disabled = zwei.has.why(it), detail = it.detail, badge = it.badge,
-        children = kids and M.describe(kids) or nil,
+        disabled = disabled, detail = it.detail, badge = it.badge,
+        children = kids and M.describe(kids, children) or nil,
       }
     end
   end

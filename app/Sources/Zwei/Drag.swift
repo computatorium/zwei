@@ -69,7 +69,10 @@ enum Drag {
                 down = nil
                 return e
             }
-            guard let view, let window = view.window, e.window === window else { return e }
+            guard let view, !view.isHiddenOrHasHiddenAncestor, let window = view.window, e.window === window else {
+                down = nil
+                return e
+            }
             let p = view.convert(e.locationInWindow, from: nil)
             switch e.type {
             case .leftMouseDown:
@@ -77,6 +80,7 @@ enum Drag {
             case .leftMouseDragged:
                 guard let start = down, hypot(p.x - start.point.x, p.y - start.point.y) >= Drag.threshold else { return e }
                 down = nil
+                guard file(start.point) == start.path else { return e }
                 view.beginDraggingSession(with: [Drag.item(Drag.fileWriter(start.path), at: start.point)], event: e, source: source)
                 return nil
             default:
@@ -88,7 +92,9 @@ enum Drag {
     }
 
     static func icon(_ item: Any) -> NSImage? {
-        if let url = item as? NSURL, url.isFileURL, let path = url.path { return NSWorkspace.shared.icon(forFile: path) }
+        if let url = item as? NSURL, url.isFileURL, let path = url.path {
+            return Icons.artwork("file:" + path, size: 48, fallback: "doc")
+        }
         return NSImage(systemSymbolName: item is NSURL ? "link" : "text.alignleft", accessibilityDescription: nil)
     }
 
@@ -129,6 +135,7 @@ enum Drag {
     }
 
     static func accept(_ info: NSDraggingInfo) -> Bool {
+        guard !(info.draggingSource is Source) else { return false }
         let p = payload(info.draggingPasteboard)
         guard !p.isEmpty else { return false }
         DispatchQueue.main.async {

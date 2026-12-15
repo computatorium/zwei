@@ -1,6 +1,6 @@
 ---@meta
 
----@alias zwei.Icon string `symbol:name` · `app:/path.app` · `file:/path` · `bundle:id` · `type:ext` · `color:#hex` · `emoji:😀` · `zwei:`
+---@alias zwei.Icon string `symbol:name` · `app:/path.app` · `file:/path` · `folder:/path` · `image:/path` · `/path/image.png` · `bundle:id` · `type:ext` · `color:#hex` · `emoji:😀` · `zwei:`
 ---@alias zwei.Chord string e.g. `"cmd+shift+k"`, `"alt+space"`
 ---@alias zwei.Needs string|string[]|{any: string[]} `app:` `cli:` `perm:` `hw:` `os:` `host` `pkg:` `opt:` `shortcut:` `kit:`
 ---@alias zwei.LauncherActions (zwei.Action|false)[]|fun(): (zwei.Action|false)[] A false entry is a separator; functions are evaluated once per table.
@@ -36,7 +36,8 @@
 ---@field section string?
 ---@field keywords string|string[]?
 ---@field alias string|string[]? exact-match shortcuts
----@field id string?
+---@field shortcut zwei.Chord? display an existing hotkey on the row
+---@field id string? stable key shared across sources for deduplication and favorites
 ---@field score number? rank boost
 ---@field disabled string|boolean? reason the item cannot run here
 ---@field fix fun()? runs when a disabled item is chosen
@@ -241,6 +242,7 @@ function zwei.spans.of(text) end
 ---@field search boolean? keep the search field in a mini-app
 ---@field live boolean? redraw every frame
 ---@field escape boolean? handle Escape yourself
+---@field shortcuts zwei.Chord[]? modified keys sent to keypressed even when a control or text editor has focus
 ---@field load (async fun(self, args: any))? receives the second argument to zwei.push in a mini-app
 ---@field update fun(self, dt: number)?
 ---@field draw fun(self, w: number, h: number)?
@@ -309,7 +311,7 @@ function zwei.query(text) end
 function zwei.pick(items, opts) end
 ---Ask for several values at once; nil when cancelled
 ---@async
----@param fields (string|{[1]: string, [2]: any?, type: "text"|"number"|"bool"?, choices: string[]?, key: string?, hint: string?})[]
+---@param fields (string|{[1]: string, [2]: any?, type: "text"|"number"|"bool"|"hotkey"?, choices: string[]?, key: string?, hint: string?})[]
 ---@param opts {title: string?, prompt: string?, ok: string?, icon: zwei.Icon?}?
 ---@return table<string, any>?
 function zwei.form(fields, opts) end
@@ -357,6 +359,7 @@ function zwei.host_op(op, args) end
 function zwei.quicklook(path) end
 ---@async
 ---@return zwei.Payload?
+---@return string? error if access is unavailable
 function zwei.selection() end
 ---@param fn async fun(...)
 ---@return zwei.Task
@@ -385,11 +388,11 @@ function zwei.timeout(secs, fn, ...) end
 ---@overload fun(module: string, cb: fun(value: any, err: string?)): zwei.Cancel
 ---@overload fun(module: string, args: any, cb: fun(value: any, err: string?)): zwei.Cancel
 ---@param module string pure Lua module returning `function(args) … end`
----@param args? any
+---@param args? any JSON-compatible data. Empty arrays, false and zwei.json.null are preserved.
 ---@return any value, string? err
 function zwei.worker(module, args) end
 
----@param event string `app.launch` `app.quit` `app.focus` `sys.wake` `sys.sleep` `sys.lock` `sys.unlock` `sys.dark` `clip.change` `screen.change` `space.change` `zwei.show` `zwei.hide` `zwei.ready` `opt.change` …
+---@param event string `app.launch` `app.quit` `app.focus` `sys.wake` `sys.sleep` `sys.clock` `sys.lock` `sys.unlock` `sys.dark` `clip.change` `screen.change` `space.change` `zwei.show` `zwei.hide` `zwei.ready` `opt.change` …
 ---@param fn fun(...)
 ---@return fun() off
 function zwei.on(event, fn) end
@@ -458,7 +461,8 @@ function zwei.theme(name, values) end
 ---@overload fun(tree: table)
 zwei.settings = {}
 ---@param page string?
-function zwei.settings.open(page) end
+---@param focus string? Option key to reveal on the page.
+function zwei.settings.open(page, focus) end
 
 ---@class zwei.timer
 zwei.timer = {}
@@ -468,7 +472,7 @@ function zwei.timer.after(secs, fn) end
 function zwei.timer.every(secs, fn) end
 ---@return fun(...)
 function zwei.timer.debounce(secs, fn) end
----Run `fn` at a wall-clock unix time; re-armed after the Mac wakes.
+---Run `fn` at a wall-clock unix time. Re-armed on wake and clock changes.
 ---@return {stop: fun(self), reset: fun(self, unix: number?)}
 function zwei.timer.at(unix, fn) end
 ---Unix time with monotonic precision, re-anchored after sleep.
@@ -524,15 +528,26 @@ function zwei.proc.which(name) end
 ---The search path for commands: the login shell's PATH (cached; re-read at launch when over an hour old) plus common tool dirs
 ---@return string
 function zwei.proc.path() end
----@return {pid: integer, name: string, cpu: number, mem: integer}[]
+---@class zwei.ProcessInfo
+---@field pid integer
+---@field name string
+---@field cpu number
+---@field mem integer resident bytes
+---@field path string
+---@field start string process start time
+
+---@return zwei.ProcessInfo[], string? err
 function zwei.proc.list() end
----Processes by CPU use, busiest first; at most `n`.
----@return {pid: integer, cpu: number, mem: integer, name: string, path: string}[]
+---Processes by CPU use, busiest first, up to n.
+---@return zwei.ProcessInfo[], string? err
 function zwei.proc.top(n) end
----Quit a process (`force` sends SIGKILL). True, or nil and why.
+---Quit a process. Pass its list entry as expected to check the start time and executable again first.
 ---@async
+---@param pid integer greater than one
+---@param force boolean? send SIGKILL
+---@param expected zwei.ProcessInfo?
 ---@return true?, string? err
-function zwei.proc.kill(pid, force) end
+function zwei.proc.kill(pid, force, expected) end
 ---Decoded JSON stdout; `lines` decodes one value per line.
 ---@param opts (zwei.ProcessOptions|{lines: boolean?})?
 ---@return any value, string? err
@@ -609,6 +624,7 @@ function zwei.path.split(name) end
 ---@class zwei.json
 ---@field null lightuserdata JSON null, distinct from a missing value
 zwei.json = {}
+---Tables must be string-keyed objects or dense arrays. Use `zwei.json.null` for missing array values.
 ---@return string
 function zwei.json.encode(v, pretty) end
 ---@return any value, string? err
@@ -646,7 +662,7 @@ function zwei.url.is(s) end
 ---@param loose boolean? also domains that look like file names, such as `docs.rs`
 ---@return string?
 function zwei.url.full(s, loose) end
----@return {scheme: string, host: string, path: string, query: table<string, string>}? host and path percent-decoded
+---@return {scheme: string, host: string, path: string, query: table<string, string>, fragment: string?}? Host, path and fragment are percent-decoded.
 function zwei.url.parse(s) end
 ---A `file://` URL for a path.
 ---@return string
@@ -658,17 +674,19 @@ function zwei.url.file(path) end
 function zwei.url.handle(route, fn) end
 
 ---@class zwei.store
----@overload fun(ns: string?, defaults: table?): table persistent table, saved automatically; `defaults` fill missing keys
+---@overload fun(ns: string?, defaults: table?): table persistent JSON data, saved automatically. Use a single file name for ns. Defaults fill missing keys.
 zwei.store = {}
 ---Save after changing a nested table (nested changes are also saved at reload and quit).
 function zwei.store.save(t) end
 function zwei.store.flush() end
 ---Empty a namespace; the old file is kept as `<ns>.json.bak`.
 function zwei.store.clear(ns) end
----`fn()`'s value cached for `ttl` seconds; concurrent callers share one call. `stale` returns an expired value at
----once and refreshes it in the background; `mem` keeps it in memory only.
+---Concurrent callers share one result for `ttl` seconds. Prefix the shared key with your package name.
+---`stale` returns an expired value and refreshes it in the background. `mem` skips the 8 MiB disk cache.
+---The caller that starts a background refresh receives its result in `on_refresh(value, err)`.
 ---@async
----@param opts {stale: boolean?, mem: boolean?}?
+---@param key string
+---@param opts {stale: boolean?, mem: boolean?, on_refresh: (fun(value: any, err: string?))?}?
 ---@return any value, string? err
 function zwei.store.cache(key, ttl, fn, opts) end
 ---What `cache` holds for `key`, expired or not, and when it was stored; never calls anything.
@@ -719,8 +737,10 @@ function zwei.str.lines(s) end
 function zwei.str.trim(s) end
 function zwei.str.starts(s, p) end
 function zwei.str.ends(s, p) end
+---An ASCII slug for stable IDs. Use `case(s, "slug")` to retain Unicode letters.
 function zwei.str.slug(s) end
 function zwei.str.title(s) end
+---Expand scalar `{field}` or `{path.field}` values. Unresolved fields stay literal.
 function zwei.str.fmt(template, vars) end
 function zwei.str.truncate(s, n) end
 ---@param style "upper"|"lower"|"title"|"sentence"|"slug"|"snake"|"kebab"|"camel"|"pascal"
@@ -775,6 +795,7 @@ function zwei.str.extract(s, kind) end
 ---@param opts {header: boolean?, sep: string?}?
 ---@return table[] rows, keyed by the header row when `header`
 function zwei.str.csv(s, opts) end
+---Keyed rows share a sorted header containing keys from every row.
 ---@param rows table[]
 ---@param opts {sep: string?}?
 ---@return string
@@ -874,8 +895,8 @@ function zwei.time.zone.all() end
 function zwei.time.zone.find(text, loose) end
 ---@return {id: string, city: string, time: string, abbr: string, offset: integer, day: integer, hour: integer, t: integer, wday: string}?
 function zwei.time.zone.at(id, t) end
----The unix time when zone `id`'s clock reads local time `t`'s fields.
----@return integer
+---The unix time when zone `id`'s clock reads local time `t`'s fields. Nil for invalid or ambiguous times.
+---@return integer?
 function zwei.time.zone.wall(id, t) end
 function zwei.time.ago(unix) end
 ---Unix time from a number, "now", ISO 8601, `12/25/2026`, `Dec 25`, `tomorrow 9am`, `friday`, `in 2h`, `3 days ago`, `14:30`
@@ -884,11 +905,11 @@ function zwei.time.ago(unix) end
 function zwei.time.date(v, hour) end
 ---Format a date: a strftime pattern or "iso"|"date"|"time"|"datetime"|"long"|"short"|"rfc"|"stamp"|"ago"|"unix"|
 ---"applescript". `time` follows the Mac's 12/24-hour clock.
----@return string
+---@return string? defaults to now for nil input, nil for an invalid date
 function zwei.time.stamp(unix, fmt) end
 
 ---@class zwei.CalcResult
----@field value number? the number shown, in `unit`; nil for mixed units such as "5 feet 11 inches"
+---@field value number? unrounded, in `unit`. Nil for mixed units such as "5 feet 11 inches"
 ---@field unit string? compact unit: "ft", "km/h", "EUR"
 ---@field title string display text: "5.90551 feet", "1,024", "25%"
 ---@field plain string copyable value: "5.90551"
@@ -901,6 +922,10 @@ function zwei.time.stamp(unix, fmt) end
 ---@field time boolean whether a time of day was given
 ---@field allday boolean?
 ---@field recur table? `{freq, days?, every?}` for repeating dates
+---@field finish integer? end of an explicit time range
+---@field rel number? elapsed seconds from now
+---@field label string? local display label
+---@field civil table? original wall clock fields when requested
 
 ---@class zwei.NLMatch
 ---@field id string
@@ -914,6 +939,7 @@ function zwei.time.stamp(unix, fmt) end
 zwei.nl = {}
 ---Parse a whole phrase as a date: "tomorrow 9am", "next fri at 3", "in 2 hours", "dec 25", "every weekday at 8".
 ---@param text string
+---@param opts? {now?:integer, past?:boolean, native?:boolean, civil?:boolean} civil mode returns unzoned wall fields with t encoded as UTC
 ---@return zwei.NLDate?
 function zwei.nl.date(text, opts) end
 ---Find a date inside text: the date, the text without it, and the matched words.
@@ -945,6 +971,7 @@ function zwei.nl.folder(s) end
 function zwei.nl.slot(name, fn, o) end
 ---Declare an intent: `{ "focus for {duration}", id =, title =, run = fn(slots, match) }`. Patterns use literal words,
 ---`[optional]`, `(a|b)` and slots `{name}` or `{name:type}`. Packages declare them with the `intents` spec field.
+---`actions` and `preview` accept item fields or functions of (slots, match).
 function zwei.nl.define(spec, owner) end
 ---Match one pattern against text: the slots and their source words, or nil.
 function zwei.nl.match(pattern, text) end
@@ -954,8 +981,19 @@ function zwei.nl.parse(text, o) end
 ---The best intent for text, or nil.
 ---@return zwei.NLMatch?
 function zwei.nl.intent(text, o) end
----Run an intent phrase later: `zwei.nl.later("dark mode on", "at sunset")`. Persists across restarts.
+---Schedule a phrase at least one minute ahead, for example `zwei.nl.later("dark mode on", "at sunset")`.
+---Persists across restarts. A repeat interval must also be at least one minute.
+---@return table? action, string? error
 function zwei.nl.later(text, when) end
+---Saved actions by next run. A missed one-off has `missed = true`.
+---@return {id:string, text:string, intent:string, t:integer, missed:boolean?, recur:table?}[]
+function zwei.nl.scheduled() end
+---Move an existing action to a new date or repeat schedule. Keeps its ID.
+---@param when string|zwei.NLDate
+---@return table? action, string? error
+function zwei.nl.reschedule(id, when) end
+---@return boolean removed
+function zwei.nl.cancel(id) end
 ---Paraphrase similarity against a corpus name from `index` or a list: `{id, score, text}` best first.
 ---With `o.deep` (in a task) Apple's NLEmbedding refines the scores.
 ---@async
@@ -997,19 +1035,31 @@ function zwei.calc.pad(text, opts) end
 zwei.clip = {}
 ---@param kind "text"|"html"|"url"|"files"|"image"?
 function zwei.clip.get(kind) end
+---True for private, temporary or ignored copies, verification links and in headless mode.
+---@return boolean
+function zwei.clip.protected() end
+---Read text for a preview or action. Nil if protected, unavailable or changed during the read.
+---@return string?
+function zwei.clip.safe_text() end
 ---`transient` and `concealed` tell clipboard managers, Zwei's history included, to skip the copy.
 ---`clear` empties the clipboard after that many seconds unless something else was copied since.
 ---Protected and timed copies need the app and return false when running headless.
 ---@param value string|{text: string?, image: string?, files: string[]?}
 ---@param opts {transient: boolean?, concealed: boolean?, clear: number?}?
+---@return boolean
 function zwei.clip.set(value, opts) end
+---In a task, waits for the paste shortcut to be sent. Returns false on permission or target failure.
 ---@param opts {transient: boolean?, concealed: boolean?, clear: number?}?
+---@return boolean
 function zwei.clip.paste(value, opts) end
 ---Copy and say so: `toast` names what was copied (false: no toast), `paste` pastes into the front app.
 ---@param value string|{text: string?, image: string?, files: string[]?}
 ---@param opts {toast: string|false?, paste: boolean?, concealed: boolean?, clear: number?, icon: zwei.Icon?}?
+---@return boolean
 function zwei.clip.copy(value, opts) end
 function zwei.clip.files() end
+---A temporary PNG path. Outside a task this waits for encoding.
+---@return string?
 function zwei.clip.image() end
 ---Pasteboard type identifiers on the clipboard now, such as `public.utf8-plain-text`.
 ---@return string[]
@@ -1064,10 +1114,11 @@ function zwei.app.prev() end
 ---Zwei's own bundle path; nil without the app.
 ---@return string?
 function zwei.app.self() end
----Focus app `id`, press `chord`, then return to the app that was in front.
+---Focus app `id`, press `chord` and return to the previous app if focus hasn't changed.
 ---@async
----@return boolean
-function zwei.app.keys(id, chord) end
+---@param opts {restore: boolean?}? set restore to false to leave the target in front
+---@return boolean, string? err
+function zwei.app.keys(id, chord, opts) end
 ---@return zwei.App?
 function zwei.app.front() end
 ---@return zwei.App?
@@ -1092,7 +1143,7 @@ function Win:focus() end
 function Win:close() end
 function Win:minimize(on) end
 function Win:fullscreen(on) end
----@param to "left"|"right"|"top"|"bottom"|"max"|"center"|"top-left"|"top-right"|"bottom-left"|"bottom-right"|"left-third"|"center-third"|"right-third"|"left-two-thirds"|"right-two-thirds"|"next-screen"|"prev-screen"|number[] a preset, or `{ x, y, w, h }` in points
+---@param to "left"|"right"|"top"|"bottom"|"max"|"max-width"|"max-height"|"center"|"top-left"|"top-right"|"bottom-left"|"bottom-right"|"left-third"|"center-third"|"right-third"|"left-two-thirds"|"right-two-thirds"|"next-screen"|"prev-screen"|number[] a preset, or `{ x, y, w, h }` in points
 ---@param opts {gap: number?, animate: boolean?, unit: boolean?}? `unit`: the four numbers are 0–1 fractions of the screen
 function Win:move(to, opts) end
 
@@ -1196,6 +1247,8 @@ function zwei.screen.ocr(path, opts) end
 zwei.key = {}
 ---@return {off: fun(self)}
 function zwei.key.bind(chord, fn, opts) end
+---@param opts {pid: integer?}? send only if this process is frontmost
+---@return boolean
 function zwei.key.tap(chord, opts) end
 function zwei.key.type(text) end
 function zwei.key.paste(text) end
@@ -1207,6 +1260,12 @@ function zwei.key.display(chord) end
 zwei.mouse = {}
 function zwei.mouse.pos() end
 function zwei.mouse.move(x, y) end
+---Click at x and y or, when both are omitted, at the current pointer.
+---@param x number?
+---@param y number?
+---@param button 1|2|3? left (default), right or middle
+---@param clicks integer? 1–32
+---@return boolean? false for invalid arguments
 function zwei.mouse.click(x, y, button, clicks) end
 function zwei.mouse.scroll(dx, dy) end
 
@@ -1260,12 +1319,18 @@ function zwei.sys.cli() end
 ---@param o table? options for `zwei.proc.run`; 60 s timeout by default
 ---@return string?, string? err
 function zwei.sys.zwei(args, o) end
+---@param on boolean? omit to read the state
+---@return boolean?, string? err
 function zwei.sys.dark(on) end
 function zwei.sys.battery() end
 function zwei.sys.lid() end
 function zwei.sys.idle() end
 function zwei.sys.thermal() end
+---@param on boolean? omit to read the state
+---@return {on: boolean, ssid: string?, device: string}?, string? err
 function zwei.sys.wifi(on) end
+---@param on boolean? omit to read the state
+---@return boolean?, string? err
 function zwei.sys.bluetooth(on) end
 function zwei.sys.info() end
 ---Step brightness "up"/"down" or set 0–1; returns the level with the `brightness` CLI
@@ -1291,7 +1356,11 @@ function zwei.sys.perm(name) end
 
 ---@class zwei.audio
 zwei.audio = {}
+---@param v number? 0–1, omit to read the volume
+---@return number? level, string? err
 function zwei.audio.volume(v) end
+---@param on boolean? omit to read the state
+---@return boolean?, string? err
 function zwei.audio.mute(on) end
 function zwei.audio.devices(kind) end
 function zwei.audio.output(dev) end
@@ -1302,12 +1371,33 @@ function zwei.audio.say(text, opts) end
 
 ---@class zwei.media
 zwei.media = {}
-function zwei.media.now() end
-function zwei.media.toggle() end
-function zwei.media.play() end
-function zwei.media.pause() end
-function zwei.media.next() end
-function zwei.media.prev() end
+---@alias zwei.Player "Music"|"Spotify"|"auto"
+---@param app zwei.Player? defaults to media.player
+---@return {name: string, id: string}? player, string? err
+function zwei.media.player(app) end
+---@param app zwei.Player? defaults to media.player
+---@return {title: string, artist: string, album: string, playing: boolean, pos: number?, len: number?, app: string, id: string}? track, string? err
+function zwei.media.now(app) end
+---@param app zwei.Player?
+---@return true?, string? err
+function zwei.media.toggle(app) end
+---@param app zwei.Player?
+---@return true?, string? err
+function zwei.media.play(app) end
+---@param app zwei.Player?
+---@return true?, string? err
+function zwei.media.pause(app) end
+---@param app zwei.Player?
+---@return true?, string? err
+function zwei.media.next(app) end
+---@param app zwei.Player?
+---@return true?, string? err
+function zwei.media.prev(app) end
+---Seek by a signed number of seconds.
+---@param seconds integer
+---@param app zwei.Player?
+---@return true?, string? err
+function zwei.media.skip(seconds, app) end
 
 ---@class zwei.power
 zwei.power = {}
@@ -1348,10 +1438,23 @@ function zwei.drag.open(payload) end
 
 ---@class zwei.anim
 zwei.anim = {}
----@param ease "linear"|"in"|"out"|"inout"|"back"|"bounce"|"elastic"|fun(t: number): number?
+---@param obj table
+---@param to table<string,number>
+---@param secs? number
+---@param ease? "linear"|"in"|"out"|"inout"|"back"|"bounce"|"elastic"|fun(t: number): number
 ---@return {stop: fun(self), done: fun(self, fn: fun())}
 function zwei.anim.tween(obj, to, secs, ease) end
+---@param obj table
+---@param to table<string,number>
+---@param opts? {stiffness?: number, damping?: number}
 function zwei.anim.spring(obj, to, opts) end
+---Stop the object's tweens and springs in place without calling completion handlers.
+---@param obj table
+function zwei.anim.stop(obj) end
+---@param secs number
+---@param fn fun()
+---@return {stop: fun(self), reset: fun(self, secs: number?)}
+function zwei.anim.after(secs, fn) end
 function zwei.anim.ease(name, t) end
 function zwei.anim.busy() end
 
@@ -1376,13 +1479,14 @@ function zwei.dev.problems() end
 ---@field table {columns: string[], rows: string[][]}|string[][]? table body; a plain list uses its first row as the header
 ---@field list ({title: string, detail: string?, icon: zwei.Icon?}|string)[]? list body
 ---@field image string? image path or icon spec
+---@field dictionary string? word to look up in the local macOS dictionary
 ---@field quicklook string? path shown with Quick Look
 ---@field file string? path previewed natively
 
 ---@class zwei.PreviewSpec
 ---@field name string|string[]? file names, case-insensitive ("package.json")
 ---@field ext string|string[]? extensions
----@field kind string? UTI prefix ("public.image")
+---@field kind string? UTI or prefix ("public.image" matches JPEG, PNG and other images)
 ---@field run fun(path: string): zwei.Preview|string|nil nil falls through; a header-only result decorates the built-in preview
 
 ---@class zwei.preview
@@ -1398,6 +1502,8 @@ function zwei.preview.file(path) end
 ---@param o zwei.Preview? header fields
 ---@return zwei.Preview
 function zwei.preview.text(s, lang, o) end
+---@return zwei.Preview
+function zwei.preview.dictionary(word, o) end
 ---@return zwei.Preview
 function zwei.preview.markdown(s, o) end
 ---@param columns string[]

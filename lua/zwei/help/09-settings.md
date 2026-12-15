@@ -10,12 +10,17 @@ Zwei keeps all its configuration in one Lua file, `~/.config/zwei/init.lua`. The
 
 Press ⌘, in the launcher, run **Settings** (alias `zs`), or choose **Settings…** from the Zwei menu bar icon.
 
-- The toolbar has one page per area: General, Search, Appearance, Keys, Switcher, Menu Bar, Files, Clipboard, Workflows, Packages, Updates and Advanced. Pages with several tabs show them at the top.
-- Use the search field in the toolbar to find a setting by name, key or section. Click **Show** on a result to jump to it.
-- Right-click any setting for **Reset to Default**, **Copy as Lua** and **Copy Key**.
-- Each package's settings are on its row in Settings › Packages.
+Run **Hotkeys**, **Aliases** or **Favorites** to jump directly to that setting.
 
-Settings take effect immediately. You don't need to save or reload.
+- Expand a page in the sidebar to browse groups and individual settings. Package controls live under **Packages**.
+- Search by name, key, page, group or choice. Try `shortcut selection`, `screen recording` or `liquid glass`. Click **Show** to jump to a group, or right-click a result and choose **Show in Settings**.
+- Right-click a setting to **Copy as Lua** or **Copy Key**. **Reset to Inherited Value** removes an editable override. A source link shows where to edit protected values.
+- Open **Search › Personal** to reorder **Favorites**, edit **Saved Searches** or give a command, app or saved search a hotkey. Escape cancels recording. Delete clears a shortcut.
+- Choose **Files…** under **Favorites** to add files or folders together. In the aliases table, type part of a name in **Target** to choose a command, app or saved search by its ID.
+- To find invoices again, click **Add** under **Saved Searches**, name the search **Invoices** and enter `'invoice` as the query. Renaming a search updates its favorite, aliases and hotkey together. Saved queries appear in plain text in `init.lua`.
+- Under **Appearance**, **Use Theme Settings** clears the editable settings block overrides for the current theme in one save. The tooltip lists the affected keys.
+
+Most settings apply as you edit. Finish a text field with Return. For structured JSON, click **Apply**. In the built-in Lua editor, use **Save and Reload**. Switching to the form or searching also saves your Lua edits first.
 
 ## Where your configuration lives
 
@@ -28,6 +33,8 @@ Settings take effect immediately. You don't need to save or reload.
 | Log | `~/.local/share/zwei/zwei.log` |
 
 `zwei config path` prints the real locations. **Edit Config** (alias `ec`) or **Edit init.lua** in the menu bar opens the file in your editor (`launcher.editor` in Settings › Advanced).
+
+**Advanced** includes **Open Config Folder** and **Reveal Backup**. The backup is a copy of your previous configuration file. It can include private information. To recover edits, compare that copy with `init.lua`, restore the lines you need, then reload. Workflows, installed packages and their data live separately.
 
 ## The settings block
 
@@ -48,7 +55,8 @@ zwei.settings {
 - When Settings changes a value, it edits it where it is, in the form you wrote it, and keeps your comments.
 - Zwei rewrites only the text between the markers. Leave the markers in place; without the end marker, Zwei refuses to save settings.
 - Values are sorted, and durations are written as text such as `"25m"`.
-- Setting something back to its default removes it from the block.
+- Setting an option to its inherited value removes the override. Unfenced `zwei.settings` declarations supply defaults ahead of the theme.
+- If a table contains expressions or comments, edit it in Lua to keep them intact. Write a map as `search = { reserve = { ["files.root"] = 2 } }` to edit it in Settings. A dotted field like `["search.reserve.files.root"] = 2` needs a manual edit.
 - The first time Zwei changes the file in a session, it saves the previous version as `init.lua.bak`.
 - If the block has a Lua error, Zwei won't change settings until you fix it.
 
@@ -82,7 +90,7 @@ zwei config get launcher.hotkey
 zwei config set appearance.width 800
 zwei config set web.fallbacks '["g", "w"]'
 zwei config toggle files.hidden
-zwei config unset appearance.width  # back to the default
+zwei config unset appearance.width  # remove an override
 zwei config lua                    # print the settings block
 zwei config edit                   # open init.lua in $EDITOR, then reload
 zwei config schema                 # every setting as JSON

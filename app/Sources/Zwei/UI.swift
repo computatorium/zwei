@@ -30,29 +30,39 @@ enum UI {
         return NSFont(descriptor: d, size: f.pointSize) ?? f
     }
 
+    static func font(_ size: CGFloat, weight: NSFont.Weight, design: String, theme: Theme) -> NSFont {
+        let size = Theme.clampedFontSize(size)
+        switch design {
+        case "", "default": return theme.font(size, weight)
+        case "mono", "monospaced":
+            return theme.mono ? theme.font(size, weight) : .monospacedSystemFont(ofSize: size, weight: weight)
+        case "rounded", "serif":
+            let base = NSFont.systemFont(ofSize: size, weight: weight)
+            guard let desc = base.fontDescriptor.withDesign(design == "rounded" ? .rounded : .serif) else { return base }
+            return NSFont(descriptor: desc, size: size) ?? base
+        default:
+            var custom = theme
+            custom.fontName = design
+            return custom.font(size, weight)
+        }
+    }
+
     /// A plugin view's named text style, shared by drawing and `text.measure` so layouts match what's drawn.
     static func textStyle(_ style: String, size: CGFloat = 0, weight: String = "", design: String = "",
                           theme t: Theme = .current) -> (font: NSFont, color: NSColor) {
         let weights: [String: NSFont.Weight] = ["light": .light, "medium": .medium, "semibold": .semibold, "bold": .bold, "heavy": .heavy]
-        let w = weights[weight] ?? .regular
-        func mono(_ s: CGFloat, _ w: NSFont.Weight) -> NSFont { t.mono ? t.font(s, w) : .monospacedSystemFont(ofSize: s, weight: w) }
-        var f: NSFont, c = t.text
+        let w = weights[weight] ?? (weight.isEmpty && ["title", "headline", "label"].contains(style) ? .semibold : .regular)
+        let base: CGFloat
         switch style {
-        case "title": f = t.font(20, .semibold)
-        case "headline": f = t.font(Size.callout, .semibold)
-        case "caption": f = t.font(Size.caption); c = t.dim
-        case "label": f = t.font(Size.caption, .semibold); c = t.dim
-        case "mono": f = mono(Size.footnote, .regular)
-        case "digits": f = digits(t.font(Size.body))
-        default: f = t.font(Size.body)
+        case "title": base = 20
+        case "headline": base = Size.callout
+        case "caption", "label": base = Size.caption
+        case "mono": base = Size.footnote
+        default: base = Size.body
         }
-        if size > 0 || !weight.isEmpty {
-            let s = size > 0 ? size : f.pointSize
-            f = style == "mono" ? mono(s, w) : style == "digits" ? digits(t.font(s, w)) : t.font(s, w)
-        }
-        if design == "mono" { f = mono(f.pointSize, w) }
-        if design == "rounded", let d = f.fontDescriptor.withDesign(.rounded) { f = NSFont(descriptor: d, size: f.pointSize) ?? f }
-        return (f, c)
+        let face = style == "mono" && design.isEmpty ? "mono" : design
+        let f = font(size > 0 ? size : base, weight: w, design: face, theme: t)
+        return (style == "digits" ? digits(f) : f, style == "label" || style == "caption" ? t.dim : t.text)
     }
 
     /// Snaps the edges, so neither side blurs.
@@ -90,8 +100,15 @@ enum UI {
     }
 
     static func ink(_ t: Theme, selected: Bool, disabled: Bool = false) -> (primary: NSColor, secondary: NSColor) {
-        if selected && t.selection == "accent" { return (t.onAccent, t.onAccent.withAlphaComponent(0.78)) }
-        return (disabled ? t.faint : t.text, t.dim)
+        guard selected else { return (disabled ? t.dim : t.text, t.dim) }
+        let onAccent = t.selection == "accent"
+        let primary = onAccent ? t.onAccent : t.text
+        let secondary = onAccent ? primary.withAlphaComponent(0.78) : t.dim
+        let look = t.selectionLook(dark: NSAppearance.currentDrawing().isDark)
+        let surface = look.fill.over(t.background ?? .windowBackgroundColor)
+        if Theme.contrast(secondary.over(surface), surface) >= 4.5 { return (primary, secondary) }
+        let stronger = primary.withAlphaComponent(0.93)
+        return (primary, Theme.contrast(stronger.over(surface), surface) >= 4.5 ? stronger : primary)
     }
 
     @discardableResult
@@ -173,8 +190,7 @@ class DrawnView: NSView {
 
 extension NSPasteboard {
     static func copy(_ s: String) {
-        general.clearContents()
-        general.setString(s, forType: .string)
+        _ = Host.setClip(["text": s])
     }
 }
 

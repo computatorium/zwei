@@ -1,4 +1,5 @@
 local fs, path = zwei.fs, zwei.path
+local N <const> = _zwei_native
 local M = {}
 
 function M.absolute(p)
@@ -67,49 +68,38 @@ local function allowed(p, root, rules, folder, stats)
     prefix = prefix .. "/" .. part
     info = stat(prefix, stats)
     if not info or info.link then return false end
-    bundle = info.dir and bundles[path.ext(part)]
+    bundle = info.dir and bundles[(path.ext(part) or ""):lower()]
   end
   return (not folder or not bundle) and info
 end
 
-local function metadata(e)
-  local m = fs.stat(e.path)
-  e.mtime, e.size = m and m.mtime or 0, m and not e.dir and m.size or -1
-end
-
-function M.sorted(entries, text, sort, limit, bulk, offset, full, folders_first)
-  if offset then
-    if #entries <= full then
-      limit, offset = full, 0
-    else
-      offset = math.min(offset, ((#entries - 1) // limit) * limit)
+-- Project absolute skips onto the configured spelling of a symlinked root.
+local function resolve(a)
+  local aliases, skip = {}, {}
+  for _, s in ipairs(a.skip) do
+    if s:sub(1, 1) == "/" then
+      local target = N.fs_real(s)
+      if target and target ~= s then skip[#skip + 1] = target end
+    end
+    skip[#skip + 1] = s
+  end
+  local count = #skip
+  for _, r in ipairs(a.roots) do
+    local root = M.absolute(r)
+    local real = root and N.fs_real(root)
+    if real and real ~= root then
+      aliases[root] = real
+      for i = 1, count do
+        local s = skip[i]
+        if s:sub(1, 1) == "/" then
+          if within(real, s) then skip[#skip + 1] = root
+          elseif within(s, real) then skip[#skip + 1] = path.join(root, s:sub(#real + 1)) end
+        end
+      end
     end
   end
-  local first, last = (offset or 0) + 1, (offset or 0) + limit
-  local page
-  if text ~= "" then
-    page = zwei.str.rank(text, entries, "name", limit)
-  elseif folders_first or not bulk or sort ~= "name" or offset ~= nil then
-    local field = ({ date = "mtime", size = "size" })[sort]
-    local names, out = {}, bulk and entries or {}
-    for i, e in ipairs(entries) do
-      if bulk and field then metadata(e) end
-      names[e], out[i] = lower(e.name), e
-    end
-    table.sort(out, function(a, b)
-      if folders_first and a.dir ~= b.dir then return a.dir end
-      if field and a[field] ~= b[field] then return a[field] > b[field] end
-      if names[a] ~= names[b] then return names[a] < names[b] end
-      return a.name < b.name
-    end)
-    page = table.move(out, first, math.min(#out, last), 1, {})
-  else
-    page = table.move(entries, first, math.min(#entries, last), 1, {})
-  end
-  if bulk and (text ~= "" or sort == "name") then
-    for _, e in ipairs(page) do metadata(e) end
-  end
-  return page, offset, offset ~= nil and last < #entries
+  a.skip = skip
+  return aliases
 end
 
 local function locations(a)
@@ -134,22 +124,29 @@ local function locations(a)
   return { roots = roots, dirs = dirs }
 end
 
-local function hits(a)
+local function hits(a, aliases)
   local seen, entries, stats = {}, {}, {}
   for _, value in ipairs(a.paths) do
-    local p = M.absolute(value)
-    if p and not seen[p] and (not a.within or within(p, a.within)) then
-      seen[p] = true
-      if not a.scope or (lower(path.dir(p)) .. "/"):find(a.scope, 1, true) then
-        for _, root in ipairs(a.roots) do
-          local info = within(p, root) and allowed(p, root, a, false, stats)
-          if info and (not a.folders or info.dir) and
-             (not a.extensions or not info.dir and a.extensions[(path.ext(p) or ""):lower()]) then
-            entries[#entries + 1] = { path = p, name = path.base(p), dir = info.dir }
+    local original = M.absolute(value)
+    if original and not seen[original] then
+      seen[original] = true
+      for _, root in ipairs(a.roots) do
+        local p, real = original, aliases[root]
+        if real and within(original, real) then p = path.join(root, original:sub(#real + 1)) end
+        if within(p, root) and (not a.within or within(p, a.within))
+            and (not a.scope or (lower(path.dir(p)) .. "/"):find(a.scope, 1, true)) then
+          local info = allowed(p, root, a, false, stats)
+          if info and (not a.folders or info.dir) and (not a.files or not info.dir)
+              and (not a.extensions or not info.dir and a.extensions[(path.ext(p) or ""):lower()]) then
+            if p == original or not seen[p] then
+              entries[#entries + 1] = { path = p, name = path.base(p), dir = info.dir }
+              seen[p] = true
+            end
             break
           end
         end
       end
+      if #entries >= a.limit and (not a.text or a.text == "") then break end
     end
   end
   if not a.text or a.text == "" then return table.move(entries, 1, math.min(#entries, a.limit), 1, {}) end
@@ -180,28 +177,48 @@ end
 
 function M.work(a)
   if a.locations then return folders(a) end
-  if a.roots then return a.paths and hits(a) or locations(a) end
+  if a.hits then
+    local keys = {}
+    for _, hit in ipairs(a.hits) do
+      local m = a.sort ~= "name" and fs.stat(hit.path)
+      if m and a.sort == "date" then hit.modified = m.mtime
+      elseif m and not m.dir then hit.bytes = m.size end
+      keys[hit] = { hit.modified or hit.bytes or -1, lower(hit.name) }
+    end
+    table.sort(a.hits, function(x, y)
+      local l, r = keys[x], keys[y]
+      if l[1] ~= r[1] then return l[1] > r[1] end
+      if l[2] ~= r[2] then return l[2] < r[2] end
+      return x.path < y.path
+    end)
+    return a.hits
+  end
+  if a.watch then
+    local paths = {}
+    for _, p in ipairs(a.watch) do paths[p] = N.fs_real(p) or false end
+    return paths
+  end
+  if a.apps then
+    local apps = {}
+    for _, p in ipairs(a.apps) do
+      if fs.exists(p .. "/Contents/Info.plist") then apps[#apps + 1] = p end
+    end
+    return apps
+  end
+  if a.roots then
+    local aliases = resolve(a)
+    return a.paths and hits(a, aliases) or locations(a)
+  end
   if a.paths then
     local entries = {}
     for i, p in ipairs(a.paths) do
       local st = fs.stat(p)
-      entries[i] = { path = p, dir = st and st.dir or false }
+      entries[i] = { path = p, dir = st and st.dir or false, missing = not st }
     end
     return entries
   end
-  local stamp, problem = fs.stamp(a.dir)
-  if not stamp then return { error = problem or "Folder is unavailable." } end
-  local entries, err = fs.list(a.dir, { hidden = a.hidden })
-  if err then return { error = err } end
-  local small = #entries <= a.small
-  local offset, more
-  if small then
-    for _, e in ipairs(entries) do metadata(e) end
-  else
-    entries, offset, more = M.sorted(entries, a.text, a.sort, a.limit, true, a.offset, a.full, a.folders_first)
-  end
-  return { stamp = fs.stamp(a.dir) == stamp and stamp or nil, entries = entries,
-           small = small, offset = offset, more = more }
+  local entries, err, offset, more = N.fs_list(a.dir, a)
+  return { entries = entries, error = err, offset = offset, more = more }
 end
 
 return M

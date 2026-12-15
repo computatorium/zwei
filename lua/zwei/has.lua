@@ -42,6 +42,7 @@ local function title(id)
   local parts = {}
   for p in id:gmatch("[^.]+") do parts[#parts + 1] = p end
   local i = #parts
+  if i == 0 then return id end
   while i > 1 and SUFFIX[parts[i]:lower()] do i = i - 1 end
   local n = parts[i]:gsub("%d+$", ""):gsub("[-_]", " ")
   return (n:gsub("^%l", string.upper))
@@ -65,6 +66,7 @@ end
 function probes.perm(v)
   if zwei.headless then return false, "Only available in the Zwei app" end
   local kind = v:match("^[^:]+")
+  if not kind then return false, "Specify a permission" end
   local pane = panes[kind] or { kind }
   local ok = N.host("perm", { name = v }) == "granted"
   return ok, "Needs " .. pane[1] .. " access", { pane[3] or "Open Privacy Settings", function()
@@ -73,7 +75,7 @@ function probes.perm(v)
 end
 
 function probes.hw(v)
-  if v == "battery" then return zwei.sys.battery() ~= nil, "This Mac has no battery" end
+  if v == "battery" then return N.has_battery(), "This Mac has no battery" end
   if v == "lid" then return zwei.sys.lid() ~= nil, "This Mac has no lid" end
   return false, "Unknown hardware " .. v
 end
@@ -115,6 +117,7 @@ function probes.shortcut(v)
 end
 
 local function one(req)
+  if type(req) ~= "string" then return false, "Expected a requirement name" end
   if req:sub(1, 4) == "app:" then
     local gen = N.apps_gen()
     if gen ~= app_gen then
@@ -139,7 +142,9 @@ local has = {}
 function has.all(needs)
   if not needs then return true end
   if type(needs) == "string" then return one(needs) end
+  if type(needs) ~= "table" then return false, "Expected a requirement or a list" end
   if needs.any then
+    if type(needs.any) ~= "table" then return false, "Expected a list of requirements" end
     local reason, fix
     for _, req in ipairs(needs.any) do
       local ok, r, f = one(req)
@@ -163,7 +168,10 @@ function has.why(x)
   if x.disabled then return x.disabled == true and "Unavailable" or x.disabled end
 end
 
-function has.define(kind, fn) probes[kind] = fn end
+function has.define(kind, fn)
+  probes[kind] = fn
+  has.reset(kind)
+end
 
 function has.reset(kind)
   if not kind then
@@ -173,7 +181,7 @@ function has.reset(kind)
   if kind == "app" then apps, rescan = nil, true end
   if kind == "shortcut" then shortcuts = nil end
   for req in pairs(cache) do
-    if req:sub(1, #kind) == kind then cache[req] = nil end
+    if req == kind or req:sub(1, #kind + 1) == kind .. ":" then cache[req] = nil end
   end
 end
 

@@ -52,8 +52,13 @@ local function selected_items(paths)
   if not entries then error(err, 0) end
   local items = {}
   for i, entry in ipairs(entries) do
-    items[i] = B.item(entry.path, entry.dir)
-    items[i].subtitle = path.short(entry.path)
+    if entry.missing then
+      items[i] = { title = path.base(entry.path), icon = "symbol:exclamationmark.triangle", disabled = "File unavailable",
+                   subtitle = path.short(entry.path) .. " · Unavailable" }
+    else
+      items[i] = B.item(entry.path, entry.dir)
+      items[i].subtitle = path.short(entry.path)
+    end
   end
   return items
 end
@@ -65,7 +70,7 @@ end
 local function new_file(dir)
   local name = zwei.ask("File name", { default = "untitled.txt", icon = ICON })
   if not name or name == "" then return end
-  if name == "." or name == ".." or name:find("/", 1, true) then error("Enter a file name without folder components", 0) end
+  if name == "." or name == ".." or name:find("[/%z]") then error("Enter a file name without folder components", 0) end
   local dest = path.join(dir or fd.dir(), name)
   require("zwei.builtin.files.stage").empty(dest)
   fd.reveal(dest)
@@ -74,6 +79,7 @@ end
 local function folder_actions(dir)
   return {
     { title = "Browse Folder", icon = "symbol:folder", run = function() return B.open(dir) end },
+    { title = "Search This Folder", icon = "symbol:doc.text.magnifyingglass", run = function() return B.search(nil, dir) end },
     { title = "Copy Folder Path", icon = "symbol:doc.on.doc", run = function() copy_paths { dir } end },
     { title = "Copy Folder File URL", icon = "symbol:link", run = function() copy_as({ dir }, zwei.url.file, "file URL") end },
     { title = "Reveal Folder in Finder", icon = "symbol:arrow.up.forward.app", run = function() fd.reveal(dir) end },
@@ -108,6 +114,8 @@ return {
       run = function() zwei.term(nil, { dir = fd.dir() }) end, drill = folder_options, drill_title = "Folder Actions" },
     { "Finder: Browse Front Folder", icon = ICON, keywords = { "files", "list" }, keep_open = true, needs = "pkg:files",
       run = function() B.open(fd.dir()) end, drill = folder_options, drill_title = "Folder Actions" },
+    { "Finder: Search Front Folder", icon = "symbol:doc.text.magnifyingglass", keywords = { "files", "find", "subfolders" },
+      needs = "pkg:files", run = function() return B.search(nil, fd.dir()) end, drill = folder_options, drill_title = "Folder Actions" },
     { "Finder: Get Info", icon = "symbol:info.circle",
       run = function() fd.info(selection()[1]) end, drill = selection_options, drill_title = "Selection Actions" },
     { "Finder: Selection in Launcher", icon = "symbol:checklist", keywords = { "selected" },

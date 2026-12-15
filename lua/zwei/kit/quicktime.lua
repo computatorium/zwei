@@ -22,7 +22,7 @@ end run]]
 local DOCS <const> = [[
 var app = Application("com.apple.QuickTimePlayerX");
 if (!app.running()) return [];
-return app.documents().map(function (d) { return { name: d.name(), path: d.file() ? d.file().toString() : null }; });]]
+return app.documents().map(function (d) { var f = d.file(); return { name: d.name(), path: f ? f.toString() : null }; });]]
 
 return {
   name = "quicktime", title = "QuickTime Player", app = ID, summary = "Play media and start recordings",
@@ -36,6 +36,11 @@ return {
       run = function(p) u.osa(RECORD, p.kind, tostring(p.start)) end },
   },
   sources = {
-    { "documents", "Open Documents", returns = "{name, path}", ttl = 3, run = function() return u.jxa(DOCS) or {} end },
+    { "documents", "Open Documents", returns = "{name, path}", ttl = 3, run = function() return u.jxa(DOCS) or {} end,
+      item = function(d)
+        local path = type(d.path) == "string" and d.path or nil
+        return { title = d.name, subtitle = path and zwei.path.short(path) or "Unsaved", icon = "symbol:film", file = path,
+                 action = path and "Open" or "Show QuickTime", run = function() u.open(ID, path) end }
+      end },
   },
 }

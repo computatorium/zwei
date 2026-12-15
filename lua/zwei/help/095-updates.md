@@ -8,19 +8,24 @@ Zwei checks for a new version and tells you when one is out. Builtin packages sh
 
 ## Update Zwei
 
-- Run **Check for Updates** in the launcher. Zwei says it is up to date, or posts a notification **Zwei X is available**; click it to update.
-- Run **Update Zwei** to check and install in one step.
-- Or run `zwei update` in Terminal. `zwei update --check` only reports; `--force` reinstalls the current version.
+- **Check for Updates** shows the available version and lets you start the installation.
+- **Update Details** shows the installed version, release notes from the last check and any recent error. Check again here even if notifications are off.
+- **Update Zwei** checks and installs in one step. If you’re on 0.2.1, run this once to get the automatic update fix.
+- In Terminal, run `zwei update`. Use `zwei update --check` to check only or `zwei update --force` to reinstall the latest version.
 
-The update downloads the release for your Mac, checks its SHA-256 checksum, then quits Zwei, installs the new version and opens it again. If an update fails, a notification gives the reason; `~/Library/Logs/Zwei/install.log` has the details. Updates need the `zwei` command, which the installer adds.
+**Upgrading to 0.3.0 resets your configuration once.** Look for **Zwei Config before 0.3.0** in Trash or your config folder to recover `init.lua` and `init.lua.bak`. Workflows, installed packages and data stay in place. Reapply any custom settings, including automatic installation, in the new configuration.
 
-Source installations can build a release when there is no ready-made app for your Mac. That takes a few minutes and needs the macOS 26 SDK, Swift 6.2 or later and Rust. A Developer ID installation needs a signed update. For Homebrew installations, run `brew upgrade --cask zwei`.
+Save open edits before installing. Zwei checks the archive for your Mac against its SHA-256 checksum, verifies the app and helper, then quits and replaces the running app. If the new app doesn’t respond, open it in Finder. Run `zwei update` in Terminal to see detailed errors.
 
-Zwei reuses the latest verified download and keeps source and build caches under `~/Library/Caches/Zwei`. To refresh the source and build caches, run the site installer with `--clean`.
+If Zwei can’t verify the installed app, updates stop before replacing it. Reinstall manually from a trusted copy. A successful repair keeps the damaged bundle and prints its location in Terminal.
+
+When a release has no archive for your Mac, a source installation can build it locally. Allow a few minutes and 4 GB free. You need the macOS 26 SDK, Swift 6.2 or later and Rust 1.88 or later with rust-docs. Check `~/Library/Logs/Zwei/install.log` for build errors. A Developer ID installation needs a signed update from the same team. For Homebrew installations, run `brew upgrade --cask zwei`.
+
+Zwei reuses the latest verified archive and build caches under `~/Library/Caches/Zwei`. Run the source installer with `--clean` to rebuild from scratch.
 
 ## Settings
 
-Settings › Updates:
+Open Settings and search for Updates.
 
 | Setting | Key | Default |
 | --- | --- | --- |
@@ -28,7 +33,7 @@ Settings › Updates:
 | Install Updates Automatically | `updates.auto` | off |
 | Update Feed | `updates.feed` | empty (GitHub releases) |
 
-Automatic checks run 30 seconds after launch and then every 6 hours. Each new version is announced once. With **Install Updates Automatically** on, Zwei installs without asking, and tries again at the next check if an install fails.
+Automatic checks run 30 seconds after launch and then every 6 hours. Zwei announces each available version once and keeps its status in the launcher. With **Install Updates Automatically** on, Zwei installs without asking, and tries again at the next check if an install fails.
 
 ## Update packages
 
@@ -36,4 +41,4 @@ Packages are never updated automatically. Run `zwei pkg update` to pull every pa
 
 ## Remove Zwei
 
-`zwei uninstall` removes the app and the `zwei` command. `zwei uninstall --purge` also moves your settings, packages and data to the Trash. If you installed with Homebrew, use `brew uninstall --cask zwei`.
+`zwei uninstall` removes the app and the `zwei` command. `zwei uninstall --purge` also moves recognized settings, package and data folders to the Trash. Review any folders Zwei reports keeping. If you installed with Homebrew, use `brew uninstall --cask zwei`.

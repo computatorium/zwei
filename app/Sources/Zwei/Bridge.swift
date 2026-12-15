@@ -23,9 +23,9 @@ enum Core {
         guard let p = zwei_call(method, json) else { throw CallError("Zwei’s engine is unavailable.") }
         defer { zwei_free(p) }
         let te = CACurrentMediaTime()
-        let rs = String(cString: p)
-        guard let reply = JSON.parse(rs) as? [String: Any] else { throw CallError("Zwei’s engine returned an invalid response.") }
-        if Trace.on { let d = (CACurrentMediaTime() - tt) * 1000; if d > 1 { Trace.log(String(format: "call %@ %@ %.2f ms (ffi %.2f, %d bytes) thread=%@", method, (args["key"] as? String) ?? "", d, (te - tt) * 1000, rs.utf8.count, Thread.isMainThread ? "main" : "bg")) } }
+        let size = strlen(p)
+        guard let reply = JSON.parse(p, count: size) as? [String: Any] else { throw CallError("Zwei’s engine returned an invalid response.") }
+        if Trace.on { let d = (CACurrentMediaTime() - tt) * 1000; if d > 1 { Trace.log(String(format: "call %@ %@ %.2f ms (ffi %.2f, %d bytes) thread=%@", method, (args["key"] as? String) ?? "", d, (te - tt) * 1000, size, Thread.isMainThread ? "main" : "bg")) } }
         guard reply["ok"] as? Bool == true else { throw CallError(reply["error"] as? String ?? "Zwei could not complete the request.") }
         return reply["result"]
     }
@@ -52,7 +52,7 @@ enum Core {
 
 /// Host-side warnings, appended to the engine's zwei.log so release builds keep them.
 enum Log {
-    private static let fd = open(Core.logPath, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+    private static let fd = open(Core.logPath, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
 
     static func warn(_ s: String) {
         let line = "\(Int(Date().timeIntervalSince1970)) warn  app: \(s)\n"
@@ -69,6 +69,12 @@ enum JSON {
         guard JSONSerialization.isValidJSONObject(value),
               let data = try? JSONSerialization.data(withJSONObject: value, options: sorted ? [.sortedKeys] : []) else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// The caller owns this UTF-8 buffer through synchronous deserialization.
+    static func parse(_ bytes: UnsafePointer<CChar>, count: Int) -> Any? {
+        let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes), count: count, deallocator: .none)
+        return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     }
 
     static func parse(_ text: String) -> Any? {
@@ -113,7 +119,7 @@ enum Host {
             Log.warn("no host op \(String(cString: op))")
             return nil
         }
-        let parsed = args.flatMap { JSON.parse(String(cString: $0)) } as? [String: Any] ?? [:]
+        let parsed = args.flatMap { JSON.parse($0, count: strlen($0)) } as? [String: Any] ?? [:]
         let th = CACurrentMediaTime()
         let res = handler(parsed)
         if Trace.on { let d = (CACurrentMediaTime() - th) * 1000; if d > 1 { Trace.log(String(format: "hostop %s %.2f ms thread=%@", op, d, Thread.isMainThread ? "main" : "bg")) } }
@@ -127,13 +133,4 @@ enum Host {
         }
         return text.flatMap { strdup($0) }
     }
-}
-
-extension Dictionary where Key == String, Value == Any {
-    func str(_ k: String) -> String { self[k] as? String ?? "" }
-    func num(_ k: String, _ d: Double = 0) -> Double { (self[k] as? NSNumber)?.doubleValue ?? d }
-    func int(_ k: String, _ d: Int = 0) -> Int { (self[k] as? NSNumber)?.intValue ?? d }
-    func bool(_ k: String, _ d: Bool = false) -> Bool { (self[k] as? NSNumber)?.boolValue ?? d }
-    func list(_ k: String) -> [[String: Any]] { self[k] as? [[String: Any]] ?? [] }
-    func dict(_ k: String) -> [String: Any] { self[k] as? [String: Any] ?? [:] }
 }

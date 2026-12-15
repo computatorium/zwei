@@ -85,7 +85,7 @@ function zwei.bar.status(id, t) end
 function zwei.bar.stats() end
 ---@return {percent: integer, charging: boolean, charged: boolean, plugged: boolean, empty: integer?, full: integer?, health: number?, cycles: integer?, temp: number?, condition: string?}?
 function zwei.bar.battery() end
----@return {on: boolean?, name: string?, symbol: string?, error: string?}
+---@return {on: boolean?, mode: string?, name: string?, symbol: string?, error: string?}
 function zwei.bar.focus() end
 ---@param ids string[] IANA zone names
 ---@return {id: string, city: string, time: string, abbr: string, offset: number, day: integer, hour: integer}[]

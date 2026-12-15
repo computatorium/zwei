@@ -35,8 +35,12 @@ local function why(r, err, expr, o)
     if n and n == n and math.abs(n) ~= math.huge then return "Can't show this result that way" end
     return expr:find("/", 1, true) and "Division by zero" or "Not a finite number"
   end
+  if #expr > 300 then return expr:find("%d") and "Use at most 300 bytes per calculation" or nil end
   local _, unknown, ops = P.tokens(expr, o)
   if #unknown == 1 and ops > 0 then return "Unknown name " .. unknown[1] end
+  if expr:match("^%s*[%a_][%w_]*%s*=") or expr:match("^%s*[%d.+-]") and (ops > 0 or expr:find("[+*/^=]")) then
+    return "Check the expression"
+  end
 end
 
 -- The last pad: its lines, options and the state after each line, so an edit re-evaluates from the first change.
@@ -70,9 +74,10 @@ function M.eval(text, o, rate_error)
   if memo.sig == sig then
     while keep < #src and keep < #memo.text and src[keep + 1] == memo.text[keep + 1] do keep = keep + 1 end
     if memo.fx and (memo.rates ~= rates or memo.rate_error ~= rate_error) then keep = math.min(keep, memo.fx - 1) end
-    if keep == #src and keep == #memo.text and limited == memo.limited then return memo.out, memo.fx end
+    if keep == #src and keep == #memo.text and limited == memo.limited then return memo.out, memo.fx, memo.missing end
   end
   local fx = memo.fx and memo.fx <= keep and memo.fx or nil
+  local missing = memo.missing and memo.missing <= keep and memo.missing or nil
   local after = memo.after or {}
   local snap = keep > 0 and after[keep] or nil
   local res, row, sum, count = {}, 0, nil, 0
@@ -82,12 +87,13 @@ function M.eval(text, o, rate_error)
   if snap then
     table.move(memo.out.lines, 1, keep, 1, lines)
     table.move(memo.out.spans, 1, snap.spans, 1, spans)
-    for k = 1, keep do if memo.res[k] then res[k] = memo.res[k] end end
+    table.move(memo.res, 1, keep, 1, res)
     pos, sum, count = snap.pos, snap.sum, snap.count
     work.left = snap.work
+    table.move(memo.changes, 1, snap.changes, 1, changes)
     for i = 1, snap.changes do
-      local c = memo.changes[i]
-      bindings[c[1]][c[2]], changes[i] = c[3], c
+      local c = changes[i]
+      bindings[c[1]][c[2]] = c[3]
     end
   else
     keep, after = 0, {}
@@ -134,7 +140,7 @@ function M.eval(text, o, rate_error)
       if not expr:find("%S") then
         L.kind = "comment"
       else
-        po.work.left = 4096
+        po.work.left, po.work.lexed, po.work.tokens = 4096, nil, nil
         local ok, r, err = pcall(P.run, expr, po)
         if not ok then
           zwei.log.warn("calc pad: " .. tostring(r))
@@ -148,15 +154,19 @@ function M.eval(text, o, rate_error)
           if rec then
             L.kind, L.text, L.plain = "result", rec.title, rec.plain
             if rec.short ~= rec.title then L.short = rec.short end
-            res[n] = r.q
+            res[n], env.vars.ans = r.q, r.q
             if not AGG[expr:lower():match("^%s*(.-)%s*$")] then sum, count = total(sum, r.q), count + 1 end
           else
+            if r.name then env.vars[r.name] = { bad = "Fix the value of " .. r.name } end
             L.kind, L.err = "error", why(r, nil, expr, po)
           end
         else
-          if err and err.rates then res[n], env.vars.ans, sum = err, err, err end
+          if err and err.rates then res[n], sum, missing = err, err, missing or n end
           L.err = why(nil, err, expr, po)
           L.kind = L.err and "error" or "prose"
+        end
+        if L.kind == "error" and not (sum and (sum.bad or sum.rates)) then
+          sum = { bad = "Fix line " .. n .. " to complete the total" }
         end
         if L.kind ~= "prose" then
           local base = start + sp.off - 2
@@ -173,8 +183,8 @@ function M.eval(text, o, rate_error)
   local out = { lines = lines, spans = spans }
   memo.text, memo.sig, memo.rates, memo.after, memo.res, memo.out = src, sig, rates, after, res, out
   memo.changes, memo.limited = changes, limited
-  memo.fx, memo.rate_error = fx, rate_error
-  return out, fx
+  memo.fx, memo.rate_error, memo.missing = fx, rate_error, missing
+  return out, fx, missing
 end
 
 return M

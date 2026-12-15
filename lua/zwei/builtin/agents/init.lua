@@ -20,6 +20,8 @@ local function opt() return zwei.opt.agents end
 local q <const> = zwei.str.shell
 
 local function harness(id) return zwei.tbl.find(HARNESSES, function(h) return h.id == id end) end
+M.harness = harness
+
 local function setup_kind(h)
   if h.skill_only then return "Skill" end
   return (h.id == "claude" or h.id == "codex") and "Skill and MCP" or "MCP"
@@ -38,7 +40,14 @@ end
 
 local function write_new(path, text)
   if zwei.fs.exists(path) then return end
-  zwei.fs.write(path, text)
+  local tmp = path .. "." .. zwei.str.uuid()
+  local ok, err = zwei.fs.write(tmp, text)
+  if not ok then zwei.fail(err) end
+  local moved, why, exists = zwei.fs.move(tmp, path, { exclusive = true })
+  if not moved then
+    zwei.fs.rm(tmp)
+    if not exists then zwei.fail(why) end
+  end
 end
 
 ---Put AGENTS.md and CLAUDE.md (the Zwei plugin guide) in `dir` unless present.
@@ -52,24 +61,43 @@ end
 
 local zwei_cmd <const> = zwei.sys.zwei
 
----Whether the Zwei skill and MCP server are set up for a harness: true, false, or nil when it has none.
+local function registration(h, dry)
+  local args = { "--json", "editor", "install", h.setup }
+  if dry then args[#args + 1] = "--dry-run" end
+  local out, err = zwei_cmd(args)
+  if not out then return nil, err end
+  local results = zwei.json.decode(out)
+  local r = type(results) == "table" and results[1]
+  if not r or r.target ~= h.setup or type(r.changed) ~= "boolean" or r.dry_run ~= dry then
+    return nil, "Update the zwei command to check agent setup"
+  end
+  return not dry or not r.changed
+end
+
 ---@async
 function M.registered(id)
   local h = harness(id)
-  if not (h and h.setup) then return nil end
-  local out = zwei_cmd { "editor", "install", h.setup, "--dry-run" }
-  if out == nil then return nil end
-  return not out:find("would", 1, true)
+  if h and h.setup then return registration(h, true) end
 end
 
----Install the Zwei skill and register `zwei mcp` with a harness (`zwei editor install`).
 ---@async
 function M.install(id)
   local h = harness(id)
-  if not (h and h.setup) then return zwei.toast(id .. " has no MCP or skill support", { kind = "warn" }) end
-  local out, err = zwei_cmd { "editor", "install", h.setup }
-  if not out then return zwei.toast(err, { kind = "error" }) end
+  if not (h and h.setup) then return false end
+  local ok, err = registration(h, false)
+  if not ok then zwei.toast(err, { kind = "error" }) return false end
   zwei.toast("Zwei set up for " .. h.title)
+  return true
+end
+
+local function terminal()
+  local name, app, why = require("zwei.kit").choose("terminal", nil, "run")
+  if not name then return why or (app .. " can't run commands from Zwei") end
+end
+
+local function missing(dir)
+  local info = dir and dir ~= "" and zwei.fs.stat(dir)
+  if not info or not info.dir then return "Choose an existing project folder" end
 end
 
 ---Start a harness at `dir`, optionally with a first prompt.
@@ -77,22 +105,35 @@ end
 function M.launch(id, dir, prompt)
   local h = harness(id)
   if not h then error("no harness " .. tostring(id), 0) end
-  local ok, why = zwei.has("cli:" .. h.bin)
-  if not ok then return zwei.toast(why, { kind = "warn" }) end
   dir = zwei.path.expand(dir or zwei.paths.config)
-  local info = zwei.fs.stat(dir)
-  if not info or not info.dir then return zwei.toast("Choose an existing folder", { kind = "warn" }) end
-  if opt().mcp and h.setup and not h.skill_only and M.registered(id) == false then M.install(id) end
+  zwei.has.reset("cli:" .. h.bin)
+  local ok, why = zwei.has("cli:" .. h.bin)
+  local issue = not ok and why or missing(dir) or terminal()
+  if issue then zwei.toast(issue, { kind = "warn" }) return false end
+  if prompt and prompt:find("[%z\1-\8\11\12\14-\31\127]") then zwei.fail("Remove control characters from the prompt") end
+  if prompt and prompt ~= "" and h.paste and not zwei.confirm("Replace the clipboard with the prompt for " .. h.title .. "?",
+    { ok = "Copy and Launch", default = "cancel" }) then return false end
+  if opt().mcp and h.setup and not h.skill_only then
+    local ready, err = M.registered(id)
+    if ready == nil then zwei.toast(err, { kind = "error" }) return false end
+    if not ready and not M.install(id) then return false end
+  end
   local cmd = h.bin
   if prompt and prompt ~= "" then
     if h.paste then
-      zwei.clip.set(prompt)
-      zwei.toast("Prompt copied; paste it into " .. h.title)
+      if not zwei.clip.set(prompt, { concealed = true, transient = true }) then zwei.fail("Could not copy the prompt") end
+      zwei.toast("Prompt copied. Paste it into " .. h.title)
     else
+      if prompt:sub(1, 1) == "-" then prompt = " " .. prompt end
       cmd = cmd .. (h.flag and (" " .. h.flag) or "") .. " " .. q(prompt)
     end
   end
-  zwei.term(cmd, { dir = dir })
+  local launched, err = zwei.term(cmd, { dir = dir })
+  if launched == false or (not launched and err) then
+    zwei.toast(err or "Couldn’t open the terminal", { kind = "error" })
+    return false
+  end
+  return true
 end
 
 ---"Open in ▸" entries for every harness; missing ones are disabled with the reason.
@@ -137,20 +178,30 @@ local function epoch(iso) return zwei.time.date(iso) or 0 end
 
 local function money(v) return string.format("$%.2f", tonumber(v) or 0) end
 
-local function active(s) return os.time() - epoch(s.last) < 600 end
+local function active(s) local age = os.time() - epoch(s.last) return age >= 0 and age < 600 end
 
 local function short(p) return p and zwei.path.short(p) or "?" end
 
 ---Refresh today's usage and sessions in the background.
 function M.refresh()
   zwei.has.reset("ax")
-  if S.busy or not opt().bar or not zwei.has("ax") then return end
-  S.busy = true
+  if S.busy or not opt().bar then return end
+  if not zwei.has("ax") then
+    S.card, S.sessions = nil, {}
+    zwei.bar.update("agents")
+    return
+  end
+  local day, ticket = os.date("%Y-%m-%d"), {}
+  S.busy, S.failed = ticket, nil
   zwei.go(function()
     local r = zwei.all { function() return usage(nil, "today") end, function() return usage("sessions", "today") end }
+    if S.busy ~= ticket then return end
     S.busy = false
-    if r[1] then S.card = r[1] end
-    if r[2] then S.sessions = r[2].session_list or {} end
+    if type(r[1]) == "table" and type(r[2]) == "table" and day == os.date("%Y-%m-%d") then
+      S.card, S.sessions, S.day = r[1], r[2].session_list or {}, day
+    else
+      S.card, S.sessions, S.failed = nil, {}, true
+    end
     zwei.bar.update("agents")
   end)
 end
@@ -158,7 +209,7 @@ end
 ---Today's spend, tokens and active sessions from the last refresh.
 function M.today()
   local c = S.card
-  if not c then return nil end
+  if not c or S.day ~= os.date("%Y-%m-%d") then return nil end
   local n = 0
   for _, s in ipairs(S.sessions) do if active(s) then n = n + 1 end end
   return { cost = c.total and c.total.cost or 0, tokens = c.total and c.total.tokens or 0, active = n,
@@ -170,26 +221,36 @@ local function open_menu(dir) return require("zwei.builtin.develop").menu(dir) e
 local function session_item(s)
   local h = harness(s.harness)
   local live = active(s)
-  local proj = s.project
+  local proj = type(s.project) == "string" and s.project ~= "" and zwei.path.expand(s.project)
+  local resume = h and h.resume and s.id and s.id ~= "" and not tostring(s.id):match("^%-")
+  local label = resume and "Continue Session" or "Start New in Project"
+  local folder_issue = missing(proj)
+  local function issue()
+    if not h then return "Unknown harness. Choose one in Agent Harnesses." end
+    local ok, reason = zwei.has("cli:" .. h.bin)
+    return not ok and reason or terminal()
+  end
+  local disabled = folder_issue or issue()
   local function continue()
-    if h and h.resume and s.id then
-      return zwei.term(string.format(h.resume, q(s.id)), { dir = proj })
-    end
-    M.launch(h and h.id or opt().harness, proj)
+    if h then zwei.has.reset("cli:" .. h.bin) end
+    local why = missing(proj) or issue()
+    if why then zwei.toast(why, { kind = "warn" }) return false end
+    if resume then return zwei.term(string.format(h.resume, q(s.id)), { dir = proj }) end
+    return M.launch(h.id, proj)
   end
   return {
-    title = proj and zwei.path.base(proj) or s.id, icon = live and "symbol:circle.fill" or "symbol:circle",
+    title = proj and zwei.path.base(proj) or s.id or "Unknown project", icon = live and "symbol:circle.fill" or "symbol:circle",
     subtitle = zwei.str.join(" · ", s.harness or "?", s.model, money(s.cost), zwei.str.compact(s.tokens) .. " tokens",
                              zwei.time.ago(epoch(s.last))),
     mark = live and "running" or nil, badge = live and "Active" or nil, text = s.id,
-    action = "Continue", run = continue,
+    action = label, run = continue, disabled = disabled,
     actions = {
-      { "Continue Session", icon = "symbol:arrow.uturn.forward", run = continue },
-      { "Open Project", icon = "symbol:folder", disabled = not proj and "No project" or nil,
+      { label, disabled = disabled, icon = "symbol:arrow.uturn.forward", run = continue },
+      { "Open Project", icon = "symbol:folder", disabled = folder_issue,
         run = function() zwei.open(proj) end },
-      { "Open Project in", icon = "symbol:arrow.up.forward.app", disabled = not proj and "No project" or nil,
+      { "Open Project in", icon = "symbol:arrow.up.forward.app", disabled = folder_issue,
         items = function() return open_menu(proj) end },
-      { "Copy Session ID", icon = "symbol:doc.on.doc", run = function() zwei.clip.set(s.id) end },
+      { "Copy Session ID", disabled = not s.id and "No session ID" or nil, icon = "symbol:doc.on.doc", run = function() zwei.clip.set(s.id) end },
     },
   }
 end
@@ -215,7 +276,7 @@ local function usage_view(range)
                          function() return usage("plans") end }
     local c, plans = r[1], r[2]
     if not c then zwei.fail("Couldn't read usage: " .. tostring(err or "ax usage failed")) end
-    if range == "today" then S.card = c end
+    if range == "today" then S.card, S.day = c, os.date("%Y-%m-%d") end
     local switch = {}
     for _, k in ipairs { "today", "7d", "30d", "all" } do
       if k ~= range then switch[#switch + 1] = { RANGES[k], run = function() zwei.push(usage_view(k)) end } end
@@ -262,9 +323,12 @@ local function progress_view(run, dir)
     local out = {}
     for _, a in ipairs(list) do
       local state = pick(a, "state", "status") or "?"
+      local result = pick(a, "output", "result", "answer", "summary", "error")
+      local text = type(result) == "string" and result or zwei.json.encode(result or a, true)
       out[#out + 1] = { title = tostring(pick(a, "title", "name", "assignment", "id") or "?"), subtitle = state,
                         icon = state == "done" and "symbol:checkmark.circle.fill" or "symbol:circle.dotted",
-                        text = zwei.json.encode(a) }
+                        text = text, preview = zwei.preview.text(text),
+                        action = result and "Copy Output" or "Copy Assignment", run = function() zwei.clip.copy(text) end }
     end
     if #out == 0 then out[1] = { title = "No assignments recorded", disabled = true, preview = zwei.json.encode(r, true) } end
     return out
@@ -280,29 +344,45 @@ local function runs_items()
   local jobs = {}
   for i = 1, math.min(#projects, 12) do
     local dir = projects[i].dir
-    jobs[#jobs + 1] = function() return { dir = dir, runs = M.ax { "history", "list", "--project", dir } } end
+    jobs[#jobs + 1] = function()
+      local runs, why = M.ax { "history", "list", "--project", dir }
+      return { dir = dir, runs = runs, error = why }
+    end
   end
-  local out = {}
-  for _, r in ipairs(zwei.all(jobs)) do
+  local out, errors = {}, {}
+  local results, failures = zwei.all(jobs)
+  for i = 1, #jobs do
+    local r = results[i] or { dir = projects[i].dir, error = failures and failures[i] }
+    if type(r.runs) ~= "table" then errors[#errors + 1] = short(r.dir) .. " · " .. tostring(r.error or "No history returned") end
+    local folder_issue = missing(r.dir)
     for _, run in ipairs(type(r.runs) == "table" and r.runs or {}) do
       local id = tostring(pick(run, "id", "run", "name") or "?")
       local dir = r.dir
-      local resume = function() zwei.term("ax resume " .. q(id), { dir = dir }) end
+      local invalid = (id == "?" or id:sub(1, 1) == "-") and "Missing or invalid run ID" or nil
+      local function resume()
+        local why = missing(dir) or terminal() or invalid
+        if why then return zwei.toast(why, { kind = "warn" }) end
+        zwei.term("ax resume " .. q(id), { dir = dir })
+      end
       out[#out + 1] = {
         title = tostring(pick(run, "title", "task", "goal", "prompt", "id") or id),
         subtitle = zwei.str.join(" · ", zwei.path.base(dir), pick(run, "state", "status"), id),
         icon = "symbol:point.3.connected.trianglepath.dotted", section = short(dir),
-        action = "Progress", run = function() zwei.push(progress_view(id, dir)) end,
+        action = "Progress", disabled = invalid, run = function() zwei.push(progress_view(id, dir)) end,
         actions = {
-          { "Resume Run", icon = "symbol:play.fill", run = resume },
+          { "Resume Run", icon = "symbol:play.fill", disabled = folder_issue or invalid, run = resume },
           { "Progress", icon = "symbol:list.bullet", run = function() zwei.push(progress_view(id, dir)) end },
-          { "Open Project", icon = "symbol:folder", run = function() zwei.open(dir) end },
-          { "Open Project in", icon = "symbol:arrow.up.forward.app", items = function() return open_menu(dir) end },
+          { "Open Project", icon = "symbol:folder", disabled = folder_issue, run = function() zwei.open(dir) end },
+          { "Open Project in", icon = "symbol:arrow.up.forward.app", disabled = folder_issue, items = function() return open_menu(dir) end },
         },
       }
     end
   end
-  if #out == 0 then
+  if #errors > 0 then
+    table.insert(out, 1, { title = "Couldn’t read history for " .. #errors .. (#errors == 1 and " project" or " projects"),
+      action = "Retry", icon = "symbol:arrow.clockwise", subtitle = errors[1], preview = zwei.preview.text(table.concat(errors, "\n")),
+      keep_open = true, run = function() zwei.refresh() end })
+  elseif #out == 0 then
     out[1] = { title = "No saved runs", icon = "symbol:tray", disabled = "Start one with ax run in a project",
                subtitle = "Checked the " .. math.min(#projects, 12) .. " most recent projects" }
   end
@@ -312,8 +392,7 @@ end
 local function folders()
   local out = { { title = "Config", subtitle = short(zwei.paths.config), path = zwei.paths.config, icon = "symbol:gearshape" } }
   for _, p in ipairs(require("zwei.pkg").list()) do
-    local spec = require("zwei.pkg").get(p.name).spec
-    if spec.path then out[#out + 1] = { title = p.title, subtitle = short(spec.path), path = spec.path, icon = p.icon } end
+    if p.path then out[#out + 1] = { title = p.title, subtitle = short(p.path), path = p.path, icon = p.icon } end
   end
   local seen = {}
   for _, s in ipairs(S.sessions) do
@@ -350,27 +429,54 @@ end
 ---Prompt for a task, a harness and a folder, then launch it.
 ---@async
 function M.ask()
-  local task = zwei.ask("Ask an agent", { placeholder = "What should it do?" })
-  if not task or task == "" then return end
+  local task = zwei.ask("Ask an agent", { placeholder = "What should it do?", verbatim = true })
+  if not task or not task:find("%S") then return end
   local id = choose_harness("Ask an Agent")
   if not id then return end
   local dir = choose_folder()
   if dir then M.launch(id, dir, task) end
 end
 
+local function ask_about(p)
+  local paths = p.files and #p.files > 0 and p.files
+  local context = paths and table.concat(paths, "\n") or p.text and p.text ~= "" and p.text or p.url
+  if not context or context == "" then return zwei.toast("Select text, a link or files first", { kind = "warn" }) end
+  local dir = paths and (missing(paths[1]) and zwei.path.dir(paths[1]) or paths[1]) or choose_folder()
+  if not dir then return end
+  local id = opt().harness
+  if not harness(id) or not zwei.has("cli:" .. harness(id).bin) then id = choose_harness("Ask About Selection") end
+  if not id then return end
+  local text = (paths and "Review these paths:" or "Explain this selection:") .. "\n\n" .. context
+  require("zwei.builtin.agents.compose")(M, choose_folder, id, dir, text)
+end
+
+function M.ask_in(dir)
+  ask_about { files = { dir } }
+end
+
+local function selection()
+  if zwei.visible() then zwei.hide() end
+  local p, why = zwei.selection()
+  if zwei.visible() then return end
+  if not p then return zwei.toast(why or "Select text or files first", { kind = "warn" }) end
+  zwei.show()
+  ask_about(p)
+end
+
 local function harness_items()
   local info = {}
   for _, h in ipairs(M.ax { "harness", "list" } or {}) do info[h.name] = h end
-  local jobs = {}
-  for i, t in ipairs(M.targets()) do jobs[i] = function() return t.ok and M.registered(t.id) end end
+  local jobs, targets = {}, M.targets()
+  for i, t in ipairs(targets) do jobs[i] = function() return t.ok and M.registered(t.id) end end
   local reg = zwei.all(jobs)
   local out = {}
-  for i, t in ipairs(M.targets()) do
-    local h, a = harness(t.id), info[t.id] or info[harness(t.id).bin] or {}
+  for i, t in ipairs(targets) do
+    local h, a = harness(t.id), info[t.id] or {}
     local bits = {}
     local kind = setup_kind(h)
     if reg[i] == true then bits[#bits + 1] = "Zwei " .. kind .. " ✓"
-    elseif reg[i] == false then bits[#bits + 1] = "Zwei " .. kind .. " not set up" end
+    elseif reg[i] == false and t.ok then bits[#bits + 1] = "Zwei " .. kind .. " not set up"
+    elseif t.ok and h.setup then bits[#bits + 1] = "Check setup" end
     if a.skill_installed then bits[#bits + 1] = "ax skill ✓" end
     if a.path then bits[#bits + 1] = short(a.path) end
     out[#out + 1] = {
@@ -386,6 +492,22 @@ local function harness_items()
   return out
 end
 
+M.views = {
+  sessions = function() return { title = "Agent Sessions", placeholder = "Search sessions", items = sessions_items } end,
+  usage = function() return usage_view("today") end,
+  runs = function() return { title = "Agent Runs", placeholder = "Search runs", items = runs_items } end,
+  harnesses = function() return { title = "Agent Harnesses", placeholder = "Search harnesses", items = harness_items } end,
+}
+
+local pages <const> = {
+  { "sessions", "Sessions", "bubble.left.and.text.bubble.right", "Continue a conversation or open a project", needs = "ax" },
+  { "usage", "Usage", "chart.bar", "Compare spend, tokens and plan limits", needs = "ax", keywords = { "spend", "tokens", "cost" } },
+  { "runs", "Runs", "point.3.connected.trianglepath.dotted", "Inspect progress and copy reported output", needs = "ax" },
+  { "harnesses", "Harnesses", "sparkle", "Launch a coding agent or set up Zwei", keywords = { "mcp", "skill" } },
+}
+
+local function settings() zwei.settings.open("agents") end
+
 local function bar_menu()
   local s = M.today()
   local out = {}
@@ -397,39 +519,49 @@ local function bar_menu()
     if #live > 0 then out[#out + 1] = "Active" end
     for _, x in ipairs(live) do
       local it = session_item(x)
-      out[#out + 1] = { it.title, detail = money(x.cost), icon = "symbol:circle.fill", run = it.run }
+      out[#out + 1] = { it.title, detail = it.disabled or it.action, icon = "symbol:circle.fill", disabled = it.disabled ~= nil, run = it.run }
     end
   else
-    out[#out + 1] = { zwei.has("ax") and "Loading…" or "Install ax to see usage", disabled = true }
+    out[#out + 1] = { not zwei.has("ax") and "Install ax to see usage" or S.busy and "Loading…" or "Usage unavailable. Refresh to retry.", disabled = true }
   end
   out[#out + 1] = "-"
-  out[#out + 1] = { "Ask an Agent…", icon = "symbol:sparkle", run = M.ask }
-  out[#out + 1] = { "Sessions…", run = function() zwei.push(M.views.sessions()) zwei.show() end }
-  out[#out + 1] = { "Usage…", run = function() zwei.push(usage_view("today")) zwei.show() end }
-  out[#out + 1] = { "Runs…", run = function() zwei.push(M.views.runs()) zwei.show() end }
-  out[#out + 1] = { "Harnesses…", run = function() zwei.push(M.views.harnesses()) zwei.show() end }
+  out[#out + 1] = { "Ask an Agent…", icon = "symbol:text.bubble", run = M.ask }
+  out[#out + 1] = { "Ask About Selection…", icon = "symbol:text.magnifyingglass", run = selection }
+  for _, p in ipairs(pages) do
+    out[#out + 1] = { p[2] .. "…", icon = "symbol:" .. p[3], run = function() zwei.push(M.views[p[1]]()) zwei.show() end }
+  end
+  out[#out + 1] = "-"
   out[#out + 1] = { "Refresh", icon = "symbol:arrow.clockwise", run = M.refresh }
+  out[#out + 1] = { "Agent Settings…", icon = "symbol:gearshape", run = settings }
   return out
 end
 
-M.views = {
-  sessions = function() return { title = "Agent Sessions", placeholder = "Search sessions", items = sessions_items } end,
-  usage = function() return usage_view("today") end,
-  runs = function() return { title = "Agent Runs", placeholder = "Search runs", items = runs_items } end,
-  harnesses = function() return { title = "Agent Harnesses", placeholder = "Search harnesses", items = harness_items } end,
-}
-
 local function root()
-  return { title = "Agents", items = {
-    { title = "Sessions", icon = "symbol:bubble.left.and.text.bubble.right", run = function() zwei.push(M.views.sessions()) end, keep_open = true },
-    { title = "Usage", icon = "symbol:chart.bar", run = function() zwei.push(M.views.usage()) end, keep_open = true },
-    { title = "Runs", icon = "symbol:point.3.connected.trianglepath.dotted", run = function() zwei.push(M.views.runs()) end, keep_open = true },
-    { title = "Harnesses", icon = "symbol:sparkle", run = function() zwei.push(M.views.harnesses()) end, keep_open = true },
-    { title = "Ask an Agent…", icon = "symbol:text.bubble", run = M.ask },
-  } }
+  local rows = {
+    { title = "Ask an Agent…", icon = "symbol:text.bubble", section = "Start", run = M.ask },
+    { title = "Ask About Selection…", icon = "symbol:text.magnifyingglass", section = "Start", run = selection },
+  }
+  local ax, why, fix = zwei.has("ax")
+  if not ax and fix then
+    rows[#rows + 1] = { title = "Set Up Agent Activity", subtitle = why, section = "Activity",
+                        icon = "symbol:terminal", action = fix[1], run = fix[2] }
+  end
+  for _, p in ipairs(pages) do
+    rows[#rows + 1] = { title = p[2], icon = "symbol:" .. p[3], subtitle = p[4], keywords = p.keywords,
+                        section = p.needs and "Activity" or "Tools", disabled = p.needs and not ax and why or nil,
+                        run = function() zwei.push(M.views[p[1]]()) end, keep_open = true }
+  end
+  rows[#rows + 1] = { title = "Agent Settings…", section = "Tools", icon = "symbol:gearshape", run = settings }
+  return { title = "Agents", placeholder = "Find an action or activity", items = rows }
 end
 
-local timer
+local timer, initial
+
+local function disarm()
+  if timer then timer:stop() timer = nil end
+  if initial then initial:stop() initial = nil end
+  S.busy = false
+end
 
 M.spec = {
   name = "agents", title = "Agents", icon = "symbol:sparkle", order = 85,
@@ -443,20 +575,21 @@ M.spec = {
     { "ax_flags", "", title = "Extra ax usage Flags", group = "agent tricks" },
     { "ax_install", "go run ./tools/setup", title = "ax Install Command", group = "agent tricks" },
   },
+  actions = {
+    { "Ask an Agent About Selection…", icon = "symbol:text.bubble", accepts = { "text", "url", "files" }, run = ask_about },
+  },
   commands = {
+    { "Ask an Agent About Selection…", icon = "symbol:text.bubble", keywords = { "ai", "explain", "file", "selected" },
+      needs = "host", run = selection },
     { "Agents", icon = "symbol:sparkle", keywords = { "ai", "ax", "claude", "codex" }, view = root },
     { "Ask an Agent…", icon = "symbol:text.bubble", keywords = { "ai", "claude", "codex", "prompt" }, run = M.ask },
-    { "Agent Sessions", icon = "symbol:bubble.left.and.text.bubble.right", needs = "ax", view = M.views.sessions },
-    { "Agent Usage", icon = "symbol:chart.bar", needs = "ax", keywords = { "spend", "tokens", "cost" }, view = M.views.usage },
-    { "Agent Runs", icon = "symbol:point.3.connected.trianglepath.dotted", needs = "ax", view = M.views.runs },
-    { "Agent Harnesses", icon = "symbol:sparkle", keywords = { "mcp", "skill" }, view = M.views.harnesses },
   },
   bar = {
     id = "agents", name = "Agents", show = "agents.bar", icon = "symbol:sparkle",
     state = function()
       local s = M.today()
       if not zwei.has("ax") then return { hidden = true } end
-      if not s then return { title = "", tooltip = "Agents" } end
+      if not s then return { title = "", tooltip = S.failed and "Usage unavailable. Refresh to retry." or "Agents" } end
       return { title = money(s.cost) .. (s.active > 0 and (" · " .. s.active) or ""), active = s.active > 0,
                icon = "symbol:sparkle",
                tooltip = s.active .. " active sessions · " .. zwei.str.compact(s.tokens) .. " tokens today" }
@@ -466,14 +599,21 @@ M.spec = {
   setup = function()
     if zwei.headless then return end
     local function arm()
-      if timer then timer:stop() end
+      disarm()
+      if not opt().bar then return end
       timer = zwei.timer.every(math.max(30, opt().refresh or 120), M.refresh)
+      initial = zwei.timer.after(3, M.refresh)
     end
     zwei.option.watch("agents.refresh", arm)
+    zwei.option.watch("agents.bar", arm)
     arm()
-    zwei.timer.after(3, M.refresh)
   end,
-  teardown = function() if timer then timer:stop() end end,
+  teardown = disarm,
 }
+
+for _, p in ipairs(pages) do
+  local commands = M.spec.commands
+  commands[#commands + 1] = { "Agent " .. p[2], icon = "symbol:" .. p[3], keywords = p.keywords, needs = p.needs, view = M.views[p[1]] }
+end
 
 return setmetatable(M.spec, { __index = M })

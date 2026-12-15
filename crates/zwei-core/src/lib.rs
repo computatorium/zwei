@@ -6,6 +6,7 @@
 mod api;
 mod apps;
 mod canvas;
+mod console;
 mod conv;
 pub mod engine;
 pub mod ffi;
@@ -23,6 +24,7 @@ pub mod runtime;
 mod shellpath;
 mod sqlite;
 mod state;
+mod text;
 mod worker;
 pub mod writer;
 
@@ -54,6 +56,15 @@ impl Out {
     }
 }
 
+fn response(result: Result<JV, String>) -> JV {
+    let mut reply = json!({ "ok": result.is_ok() });
+    match result {
+        Ok(value) => reply["result"] = value,
+        Err(error) => reply["error"] = JV::String(error),
+    }
+    reply
+}
+
 pub struct Core {
     lua: RefCell<Option<Lua>>,
     remote_query: RefCell<Option<(u64, JV)>>,
@@ -77,6 +88,26 @@ impl Drop for Enter<'_> {
 }
 
 impl Core {
+    /// Prepare the installed app or bundled CLI before either executes user code.
+    pub fn installed(host: Option<HostFn>) -> Result<Rc<Core>, String> {
+        let core = Self::new(host);
+        match core.st.paths.migrate_installed_app() {
+            Ok(Some(path)) => core.st.log(
+                "info",
+                &format!("Previous config saved in {}", path.display()),
+            ),
+            Ok(None) => {}
+            Err(e) => {
+                let why = format!(
+                    "Could not reset the old config. Check the config folder and try again. {e}"
+                );
+                core.st.log("error", &why);
+                return Err(why);
+            }
+        }
+        Ok(core)
+    }
+
     pub fn new(host: Option<HostFn>) -> Rc<Core> {
         let paths = paths::Paths::discover();
         paths.ensure();
@@ -109,11 +140,12 @@ impl Core {
 
     fn boot_with_package(&self, enable: Option<(&str, &str)>) {
         let _g = self.enter();
-        let init = &self.st.paths.init_lua;
-        if !init.exists() {
-            if let Some(t) = runtime::file("zwei/template.lua") {
-                let _ = std::fs::write(init, t.as_bytes());
-            }
+        let was = apps::gen();
+        if let Err(e) = self.st.paths.initialize_config() {
+            self.st.report("init.lua", &e.to_string());
+        }
+        if let Some(err) = &self.st.frecency.borrow().read_error {
+            self.st.report("usage history", err);
         }
         // SAFETY: packages are trusted user code and get the full standard library.
         let lua = unsafe { Lua::unsafe_new() };
@@ -145,12 +177,20 @@ impl Core {
             self.st.report("settings", &p);
         }
         let stamp = self.st.options.borrow().stamp();
-        if !runtime::types_current(&self.st.paths, stamp) {
+        let types = if runtime::types_current(&self.st.paths, stamp) {
+            None
+        } else {
             let types = self.lua_rpc("types.options", JV::Null).ok();
-            let types = types.and_then(|v| v.as_str().map(String::from));
-            runtime::materialize_bg(&self.st.paths, types, stamp);
+            types.and_then(|v| v.as_str().map(String::from))
+        };
+        runtime::materialize_bg(&self.st.paths, types, stamp);
+        if self.st.reload_pending.replace(false) {
+            self.st.report(
+                "startup",
+                "Remove zwei.reload() from startup and teardown handlers",
+            );
         }
-        let (epoch, sp, was) = (self.st.epoch.get(), self.st.spawner.clone(), apps::gen());
+        let (epoch, sp) = (self.st.epoch.get(), self.st.spawner.clone());
         apps::ready(Box::new(move |gen| {
             sp.post(Box::new(move |core| {
                 if core.st.epoch.get() != epoch {
@@ -163,7 +203,9 @@ impl Core {
                     }
                     engine::mark_dirty(&core.st, None);
                 }
-                engine::prewarm(&core.lua(), &core.st);
+                if core.st.host.is_some() && !core.st.reload_pending.get() {
+                    engine::prewarm(&core.st);
+                }
             }))
         }));
     }
@@ -174,8 +216,11 @@ impl Core {
 
     /// Run quit handlers and wait for pending writes, before a headless process exits.
     pub fn shutdown(&self) {
+        let _g = self.enter();
         let _ = self.lua_rpc("event", json!({ "name": "zwei.quit" }));
         self.teardown();
+        self.st.reload_pending.set(false);
+        sqlite::clear_snapshots();
     }
 
     fn teardown(&self) {
@@ -189,6 +234,7 @@ impl Core {
         }
         st.flush();
         writer::sync();
+        st.frecency.borrow_mut().retry();
         st.epoch.set(st.epoch.get() + 1);
         st.timer_queue.epoch(st.epoch.get());
         for (_, raw) in st.holds.borrow_mut().drain() {
@@ -198,22 +244,32 @@ impl Core {
             p.pid.signal(libc::SIGKILL);
         }
         for (_, w) in st.workers.borrow_mut().drain() {
-            w.store(true, Ordering::Relaxed);
+            worker::cancel(w);
         }
         self.remote_query.take();
         for (_, tx) in st.replies.borrow_mut().drain() {
             let _ = tx.send(json!({ "ok": false, "error": "Zwei reloaded" }));
         }
         st.sources.borrow_mut().clear();
+        st.views.borrow_mut().clear();
+        st.action_snapshot.take();
+        st.empty_rank.take();
+        st.search_policy.take();
+        for result in st.results.borrow_mut().iter_mut() {
+            result.refs.clear();
+            result.loading.clear();
+        }
         st.callbacks.borrow_mut().clear();
         st.timers.borrow_mut().clear();
         *st.tramp.borrow_mut() = None;
+        st.owner.take();
+        self.lua.take();
     }
 
     fn reload_with_package(&self, enable: Option<(&str, &str)>) {
         self.teardown();
         let st = &self.st;
-        st.errors.borrow_mut().clear();
+        st.clear_errors();
         st.options.borrow_mut().reset();
         st.host_call("reset", &JV::Null);
         self.boot_with_package(enable);
@@ -252,7 +308,7 @@ impl Core {
 
     pub fn pump_for(&self, dur: Duration) {
         let end = Instant::now() + dur;
-        loop {
+        while Instant::now() < end {
             let left = end.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
                 Ok(job) => {
@@ -352,6 +408,17 @@ impl Core {
 
     /// Deliver background results to a Lua callback. `done` releases it.
     pub fn finish(&self, id: u64, epoch: u64, args: Vec<JV>, done: bool) {
+        self.finish_with(id, epoch, args, done, from_json);
+    }
+
+    fn finish_with(
+        &self,
+        id: u64,
+        epoch: u64,
+        args: Vec<JV>,
+        done: bool,
+        decode: fn(&Lua, &JV) -> mlua::Result<LV>,
+    ) {
         if epoch != self.st.epoch.get() {
             return;
         }
@@ -371,7 +438,7 @@ impl Core {
         let Some(f) = func else { return };
         let args: MultiValue = args
             .iter()
-            .map(|v| from_json(&lua, v).unwrap_or(LV::Nil))
+            .map(|v| decode(&lua, v).unwrap_or(LV::Nil))
             .collect();
         if let Err(e) = f.call::<()>(args) {
             self.st.report("callback", &e.to_string());
@@ -453,11 +520,7 @@ impl Core {
     }
 
     fn reply(tx: Sender<JV>, result: Result<Out, String>) {
-        let reply = match result {
-            Ok(v) => json!({ "ok": true, "result": v.into_json() }),
-            Err(e) => json!({ "ok": false, "error": e }),
-        };
-        let _ = tx.send(reply);
+        let _ = tx.send(response(result.map(Out::into_json)));
     }
 
     pub fn cancel_reply(&self, id: u64) {
@@ -492,6 +555,7 @@ impl Core {
                     && s("text").is_empty()
                     && st.views.borrow().is_empty()
                 {
+                    engine::cancel_inactive(st, client, &[]);
                     st.query_text.borrow_mut().clear();
                     let mut results = st.results.borrow_mut();
                     let slot = &mut results[client as usize];
@@ -540,7 +604,15 @@ impl Core {
                 engine::close_actions(st, client, n("id"));
                 Ok(j(JV::Null))
             }
-            "detail" => Ok(j(engine::detail(&lua, st, client, index()?, n("gen")))),
+            "detail" => Ok(j(engine::detail(
+                &lua,
+                st,
+                client,
+                index()?,
+                n("gen"),
+                args["preview"] != false,
+            ))),
+            "preview" => Ok(j(engine::preview(&lua, st, client, index()?, n("gen")))),
             "view.pop" => {
                 let text = engine::pop_view(&lua, st);
                 st.view_dirty.set(false);
@@ -562,7 +634,11 @@ impl Core {
             "config.schema" => Ok(j(st.options.borrow().schema())),
             "config.choices" => match s("provider").as_str() {
                 "apps" => {
-                    let (apps, _) = apps::list();
+                    let (apps, _) = if st.headless() {
+                        apps::list_wait()
+                    } else {
+                        apps::list()
+                    };
                     Ok(j(JV::Array(
                         apps.iter()
                             .map(|a| {
@@ -589,23 +665,28 @@ impl Core {
                 ))),
                 _ => Ok(j(json!([]))),
             },
-            "config.get" => {
-                let opts = st.options.borrow();
-                let key = s("key");
-                if key.is_empty() {
-                    let prefix = s("prefix");
-                    let map: serde_json::Map<String, JV> = opts
-                        .defs
-                        .iter()
-                        .filter(|d| d.key.starts_with(&prefix))
-                        .map(|d| (d.key.clone(), opts.public_value(d)))
-                        .collect();
-                    return Ok(j(JV::Object(map)));
+            "config.get" => config_get(&st.options.borrow(), &args).map(j),
+            "config.source" if client == Client::Ui => {
+                if st.depth.get() > 1 {
+                    return Err("Zwei is busy. Save again in a moment.".into());
                 }
-                match opts.def(&key) {
-                    Some(d) => Ok(j(opts.describe(d))),
-                    None => Err(opts.unknown(&key)),
+                st.options.borrow_mut().save_source(
+                    &s("target"),
+                    args["expected"].as_str(),
+                    args["text"].as_str().ok_or("Missing init.lua text.")?,
+                )?;
+                st.reload_pending.set(true);
+                Ok(j(json!({ "saved": true })))
+            }
+            "config.reset_managed" if client == Client::Ui => {
+                let keys: Vec<String> = serde_json::from_value(args["keys"].clone())
+                    .map_err(|_| "Choose settings to reset.")?;
+                st.options.borrow_mut().reset_managed(&keys)?;
+                for key in keys {
+                    engine::option_changed(st, &key);
+                    let _ = self.lua_rpc("option.changed", json!({ "key": key }));
                 }
+                Ok(j(json!({ "saved": true })))
             }
             "config.set" | "config.unset" => {
                 let key = s("key");
@@ -776,9 +857,13 @@ impl Core {
             }
             "gc" => {
                 lua.expire_registry_values();
-                let _ = lua.gc_collect();
                 st.flush();
-                writer::sync();
+                if client == Client::Ui {
+                    let _ = lua.gc_step();
+                } else {
+                    let _ = lua.gc_collect();
+                    writer::sync();
+                }
                 Ok(j(json!(lua.used_memory())))
             }
             "search.sources" => {
@@ -944,5 +1029,122 @@ impl Core {
                 false
             }
         }
+    }
+}
+
+fn config_get(opts: &options::Options, args: &JV) -> Result<JV, String> {
+    if let Some(key) = args["key"].as_str().filter(|s| !s.is_empty()) {
+        return opts
+            .def(key)
+            .map(|d| opts.describe(d))
+            .ok_or_else(|| opts.unknown(key));
+    }
+    let value = opts.projection(args["theme"].as_str())?;
+    let mut map = serde_json::Map::new();
+    if let Some(keys) = args.get("keys") {
+        for key in keys.as_array().ok_or("keys must be an array")? {
+            let key = key.as_str().ok_or("keys must contain option names")?;
+            if let Some(d) = opts.def(key) {
+                map.insert(d.key.clone(), value(d));
+            }
+        }
+    }
+    let prefixes = if let Some(prefixes) = args.get("prefixes") {
+        prefixes
+            .as_array()
+            .ok_or("prefixes must be an array")?
+            .iter()
+            .map(|v| v.as_str().ok_or("prefixes must contain strings"))
+            .collect::<Result<Vec<_>, _>>()?
+    } else if args.get("keys").is_none() {
+        vec![args["prefix"].as_str().unwrap_or_default()]
+    } else {
+        return Ok(JV::Object(map));
+    };
+    for d in &opts.defs {
+        if prefixes.iter().any(|p| d.key.starts_with(p)) {
+            map.insert(d.key.clone(), value(d));
+        }
+    }
+    Ok(JV::Object(map))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_changes_only_inherited_values_and_never_persists() {
+        let mut opts = options::Options::new(Default::default());
+        for (key, kind, value) in [
+            ("appearance.theme", "enum", json!("normal")),
+            ("appearance.icons", "bool", json!(true)),
+            ("appearance.footer", "bool", json!(true)),
+            ("appearance.width", "int", json!(600)),
+            ("vault", "credential", json!("")),
+        ] {
+            opts.define(options::OptionDef {
+                key: key.into(),
+                kind: kind.into(),
+                default: value,
+                ..Default::default()
+            });
+        }
+        opts.define_theme(
+            "normal",
+            serde_json::from_value(json!({"appearance.icons": false})).unwrap(),
+        );
+        opts.define_theme(
+            "other",
+            serde_json::from_value(
+                json!({"appearance.footer": false, "appearance.width": 760, "vault":"secret"}),
+            )
+            .unwrap(),
+        );
+        opts.load_user(json!({"appearance":{"width":700}}), true);
+        let before = config_get(&opts, &JV::Null).unwrap();
+        let draft = config_get(&opts, &json!({"theme":"other"})).unwrap();
+        assert_eq!(before["appearance.icons"], false);
+        assert_eq!(draft["appearance.icons"], true);
+        assert_eq!(draft["appearance.theme"], "other");
+        assert_eq!(draft["appearance.footer"], false);
+        assert_eq!(draft["appearance.width"], 700);
+        assert_eq!(draft["vault"], JV::Null);
+        assert!(config_get(&opts, &json!({"theme":"missing"})).is_err());
+        assert_eq!(config_get(&opts, &JV::Null).unwrap(), before);
+    }
+
+    #[test]
+    fn config_projections_select_requested_public_values_only() {
+        let mut opts = options::Options::new(Default::default());
+        for (key, kind) in [
+            ("app.secret", "credential"),
+            ("app.name", "string"),
+            ("title", "string"),
+            ("snippets", "string"),
+        ] {
+            opts.define(options::OptionDef {
+                key: key.into(),
+                kind: kind.into(),
+                default: json!("test"),
+                ..Default::default()
+            });
+        }
+        let get = |args| config_get(&opts, &args).unwrap();
+        assert_eq!(get(json!({"keys":[]})), json!({}));
+        assert_eq!(
+            get(json!({"keys":["missing","title"]})),
+            json!({"title":"test"})
+        );
+        assert_eq!(
+            get(json!({"prefix":"app."})),
+            json!({"app.name":"test","app.secret":null})
+        );
+        assert_eq!(
+            get(json!({"prefixes":["app."],"keys":["title"]})),
+            json!({"app.name":"test","app.secret":null,"title":"test"})
+        );
+        assert_eq!(get(JV::Null)["snippets"], "test");
+        assert!(config_get(&opts, &json!({"prefixes":[false]})).is_err());
     }
 }

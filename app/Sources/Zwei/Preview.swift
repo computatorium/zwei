@@ -1,14 +1,16 @@
 import AppKit
+import CoreServices
 import AVFoundation
 import AVKit
 import Quartz
 import UniformTypeIdentifiers
 
 final class PreviewHeader: DrawnView {
-    static func drawDivider(in bounds: NSRect, previewLeft: Bool, theme: Theme = .current) {
+    static func drawDivider(in bounds: NSRect, previewLeft: Bool, theme: Theme = .current, view: NSView? = nil) {
+        let scale = UI.scale(view)
         theme.hair.setFill()
-        NSRect(x: previewLeft ? bounds.maxX.rounded() - 1 : bounds.minX.rounded(), y: bounds.minY,
-               width: 1, height: bounds.height).fill(using: .sourceOver)
+        NSRect(x: previewLeft ? UI.snap(bounds.maxX, scale) - 1 / scale : UI.snap(bounds.minX, scale), y: bounds.minY,
+               width: 1 / scale, height: bounds.height).fill(using: .sourceOver)
     }
 
     var spec: Spec? { didSet {
@@ -17,46 +19,51 @@ final class PreviewHeader: DrawnView {
             guard s.header else { return nil }
             return ([s.title, s.subtitle] + s.meta.map { $0.0 + "  " + $0.1 }).filter { !$0.isEmpty }.joined(separator: "\n")
         }
+        setAccessibilityElement(toolTip?.isEmpty == false)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(toolTip)
     } }
     var theme: Theme? { didSet { needsDisplay = true } }
     var rows = 8
     override var isFlipped: Bool { true }
     var iconRect: NSRect { NSRect(x: 16, y: 14, width: 36, height: 36) }
 
-    var height: CGFloat {
+    private var hasSummary: Bool {
+        guard let s = spec else { return false }
+        return s.icon != nil || !s.title.isEmpty || !s.subtitle.isEmpty
+    }
+
+    var height: CGFloat { height(fitting: .greatestFiniteMagnitude) }
+
+    func height(fitting available: CGFloat) -> CGFloat {
         guard let s = spec, s.header else { return 0 }
-        let n = min(s.meta.count, rows)
-        return 14 + 36 + (n > 0 ? 10 + CGFloat(n) * 17 : 0) + 12
+        let base: CGFloat = hasSummary ? 62 : 0
+        let inset: CGFloat = hasSummary ? 72 : 26
+        let n = min(CGFloat(min(s.meta.count, rows)), floor((available - inset) / 17))
+        return n > 0 ? inset + n * 17 : min(base, available)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let s = spec, s.header else { return }
         let t = theme ?? Theme.of(window)
         let w = bounds.width
-        s.icon?.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        if let icon = s.icon { Icons.draw(icon, in: iconRect, tint: icon.isTemplate ? t.dim : nil, alpha: 1) }
         let tx: CGFloat = s.icon == nil ? 16 : 62
         guard w > tx + 16 else { return }
-        let para = NSMutableParagraphStyle()
-        para.lineBreakMode = .byTruncatingMiddle
-        NSAttributedString(string: s.title, attributes: [.font: t.font(13, .semibold), .foregroundColor: t.text, .paragraphStyle: para])
-            .draw(with: NSRect(x: tx, y: 15, width: w - tx - 16, height: 18), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        let tail = NSMutableParagraphStyle()
-        tail.lineBreakMode = .byTruncatingTail
-        NSAttributedString(string: s.subtitle, attributes: [.font: t.font(11), .foregroundColor: t.dim, .paragraphStyle: tail])
-            .draw(with: NSRect(x: tx, y: 33, width: w - tx - 16, height: 16), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        let meta = s.meta.prefix(rows)
+        let both = !s.title.isEmpty && !s.subtitle.isEmpty
+        UI.text(s.title, in: NSRect(x: tx, y: both ? 15 : 23, width: w - tx - 16, height: 18),
+                font: t.font(13, .semibold), color: t.text, truncate: .byTruncatingMiddle)
+        UI.text(s.subtitle, in: NSRect(x: tx, y: both ? 33 : 24, width: w - tx - 16, height: 16), font: t.font(11), color: t.dim)
+        var y: CGFloat = hasSummary ? 60 : 14
+        let meta = s.meta.prefix(max(0, min(rows, Int((bounds.height - y) / 17))))
         guard !meta.isEmpty else { return }
         let keyFont = t.font(11), valFont = t.font(11)
         let kw = min(w * 0.36, (meta.map { ($0.0 as NSString).size(withAttributes: [.font: keyFont]).width }.max() ?? 60) + 4)
-        let right = NSMutableParagraphStyle()
-        right.alignment = .right
-        right.lineBreakMode = .byTruncatingTail
-        var y: CGFloat = 60
+        guard w > kw + 40 else { return }
         for (k, v) in meta {
-            NSAttributedString(string: k, attributes: [.font: keyFont, .foregroundColor: t.dim, .paragraphStyle: right])
-                .draw(with: NSRect(x: 16, y: y, width: kw, height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-            NSAttributedString(string: v.replacingOccurrences(of: "\n", with: " "), attributes: [.font: valFont, .foregroundColor: t.text, .paragraphStyle: tail])
-                .draw(with: NSRect(x: 16 + kw + 8, y: y, width: w - kw - 40, height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            UI.text(k, in: NSRect(x: 16, y: y, width: kw, height: 15), font: keyFont, color: t.dim, align: .right)
+            UI.text(v.replacingOccurrences(of: "\n", with: " "), in: NSRect(x: 16 + kw + 8, y: y, width: w - kw - 40, height: 15),
+                    font: valFont, color: t.text)
             y += 17
         }
     }
@@ -317,6 +324,9 @@ final class MediaView: NSView {
         playerView?.removeFromSuperview()
         playerView = nil
         poster.isHidden = false
+        poster.image = nil
+        url = nil
+        button.isHidden = true
         setIcon(false)
     }
 
@@ -369,6 +379,8 @@ final class PreviewView: DrawnView {
     private var pendingRender: ((PreviewView) -> Void)?
     private var dragFile: String?
     private var fallbackIcon: String?
+    private var fileState: (path: String, revision: String?)?
+    private var checking = false
 
     func refreshIcon() {
         if !isHidden { grid.retryIcons() }
@@ -385,8 +397,7 @@ final class PreviewView: DrawnView {
             return hit || body == "none" ? dragFile : nil
         }
         if body == "image", image.frame.contains(point) { return dragFile }
-        if body == "quick" { return dragFile }
-        if body == "media" {
+        if body == "media", !media.poster.isHidden {
             let hit = convert(point, to: media)
             if media.poster.frame.contains(hit), !media.button.frame.contains(hit) { return dragFile }
         }
@@ -491,6 +502,9 @@ final class PreviewView: DrawnView {
         token = UUID()
         current = ""
         requested = nil
+        requestedFallback = nil
+        fileState = nil
+        checking = false
         dragFile = nil
     }
 
@@ -505,11 +519,27 @@ final class PreviewView: DrawnView {
 
     func restyle() {
         codeScroll.backgroundColor = Syntax.codeBg(Theme.of(window))
+        header.needsDisplay = true
+        needsDisplay = true
     }
 
     func reloadOptions() {
         guard requested != nil || requestedFallback != nil else { return }
         update(requested, fallback: requestedFallback, force: true)
+    }
+
+    private func revalidate() {
+        guard let fileState, !checking else { return }
+        checking = true
+        let token = self.token
+        Preview.queue.addOperation { [weak self] in
+            let revision = FileInfo.revision(fileState.path)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.token == token else { return }
+                self.checking = false
+                if revision != fileState.revision { self.reloadOptions() }
+            }
+        }
     }
 
     func update(_ value: Any?, fallback: [String: Any]? = nil, force: Bool = false) {
@@ -540,12 +570,14 @@ final class PreviewView: DrawnView {
         } else if let d = value as? [String: Any] {
             key = JSON.string(d, sorted: true) ?? UUID().uuidString
         }
-        if !force, key == current, !isHidden { return }
+        if !force, key == current, !isHidden { return revalidate() }
         loading?.cancel()
         loading = nil
         current = key
         media.stop()
         dragFile = nil
+        fileState = nil
+        checking = false
         isHidden = false
         let style = codeStyle()
         let theme = Theme.of(window)
@@ -566,23 +598,25 @@ final class PreviewView: DrawnView {
             spec.body = .prose(NSAttributedString(string: s, attributes: [.font: Theme.of(window).font(13), .foregroundColor: Theme.of(window).text]))
             return show(spec)
         }
-        guard let d = value as? [String: Any] else { isHidden = true; return }
-        let file = (d.str("file").isEmpty ? d.str("quicklook") : d.str("file")) as NSString
-        if file.length > 0 { dragFile = file.expandingTildeInPath }
-        let slow = d["file"] != nil && d["text"] == nil && d["table"] == nil && d["list"] == nil && d["markdown"] == nil
-        let path = file.expandingTildeInPath
+        guard let d = value as? [String: Any] else { return update(nil) }
+        let path = Preview.path(d)
+        let slow = !d.str("file").isEmpty && !["text", "table", "list", "markdown", "image", "quicklook", "dictionary"].contains { d[$0] != nil }
         if slow {
             let quick = Spec()
             quick.title = (path as NSString).lastPathComponent
             quick.icon = Icons.cached("file:" + path, size: 36)
             quick.subtitle = "Loading…"
             show(quick)
+        } else {
+            header.spec = nil
+            mode("none")
         }
         let font = theme.font(13)
         let work = BlockOperation()
         work.addExecutionBlock { [weak self, weak work] in
             guard let work, !work.isCancelled else { return }
             let context = Preview.Context(work: work, font: style.font, size: style.size, theme: theme, highlight: !slow || theme.previewHighlight)
+            let revision = path.isEmpty ? nil : FileInfo.revision(path)
             let s = Preview.request.withValue(context) {
                 if !slow { return Preview.structured(d, font: font, theme: theme) }
                 let s = FileInfo.load(path, archiveContents: theme.previewArchives).copy()
@@ -593,6 +627,7 @@ final class PreviewView: DrawnView {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.token == token else { return }
                 self.loading = nil
+                if !path.isEmpty { self.fileState = (path, revision) }
                 self.renderAfterTracking { preview in
                     if preview.token == token { preview.show(s) }
                 }
@@ -623,7 +658,7 @@ final class PreviewView: DrawnView {
     private func show(_ s: Spec) {
         header.spec = s
         header.rows = { if case .none = s.body { return 20 } else { return 8 } }()
-        if dragFile == nil, let f = s.file { dragFile = f }
+        dragFile = s.file
         switch s.body {
         case .none:
             mode("none")
@@ -656,7 +691,8 @@ final class PreviewView: DrawnView {
             } else {
                 mode("quick")
                 stopQuick()
-                if let q = QLPreviewView(frame: bounds.width > 16 ? bounds.insetBy(dx: UI.Space.s, dy: UI.Space.s) : NSRect(x: 0, y: 0, width: 300, height: 300), style: .compact) {
+                let initial = bounds.width > 16 && bounds.height > 16 ? bounds.insetBy(dx: UI.Space.s, dy: UI.Space.s) : NSRect(x: 0, y: 0, width: 300, height: 300)
+                if let q = QLPreviewView(frame: initial, style: .compact) {
                     q.shouldCloseWithWindow = false
                     q.autostarts = false
                     addSubview(q, positioned: .below, relativeTo: header)
@@ -676,15 +712,19 @@ final class PreviewView: DrawnView {
     override func layout() {
         super.layout()
         guard bounds.width > 48, bounds.height > 48 else { return }
-        let hh = min(header.height, bounds.height * (body == "none" ? 1 : 0.55))
+        let hh = header.height(fitting: bounds.height * (body == "none" ? 1 : 0.55))
         header.frame = NSRect(x: 0, y: bounds.height - hh, width: bounds.width, height: hh)
         let rest = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - hh)
-        codeScroll.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
-        proseScroll.frame = rest.insetBy(dx: 1, dy: 0)
-        grid.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
-        image.frame = Self.fit(image.image?.size ?? .zero, in: rest.insetBy(dx: UI.Space.l, dy: UI.Space.l))
-        media.frame = rest
-        quick?.frame = rest.insetBy(dx: UI.Space.s, dy: UI.Space.s)
+        let inset = rest.height > UI.Space.s * 2 ? rest.insetBy(dx: UI.Space.s, dy: UI.Space.s) : .zero
+        switch body {
+        case "code": codeScroll.frame = inset
+        case "prose": proseScroll.frame = rest.insetBy(dx: 1, dy: 0)
+        case "table": grid.frame = inset
+        case "image": image.frame = Self.fit(image.image?.size ?? .zero, in: rest.insetBy(dx: UI.Space.l, dy: UI.Space.l))
+        case "media": media.frame = rest
+        case "quick": quick?.frame = inset
+        default: break
+        }
         if hh > 0 { header.needsDisplay = true }
         needsDisplay = true
     }
@@ -699,8 +739,8 @@ final class PreviewView: DrawnView {
 
     override func draw(_ dirtyRect: NSRect) {
         let t = Theme.of(window)
-        PreviewHeader.drawDivider(in: bounds, previewLeft: t.previewLeft, theme: t)
-        if header.height > 0, body != "none" {
+        PreviewHeader.drawDivider(in: bounds, previewLeft: t.previewLeft, theme: t, view: self)
+        if header.frame.height > 0, body != "none" {
             UI.hairline(NSRect(x: UI.Space.l, y: header.frame.minY, width: bounds.width - UI.Space.l * 2, height: 0), in: self, theme: t)
         }
     }
@@ -749,18 +789,40 @@ enum Preview {
         s.meta += meta(d["meta"])
     }
 
+    static func path(_ d: [String: Any]) -> String {
+        let image = d.str("image")
+        if image.hasPrefix("/") || image.hasPrefix("~/") { return (image as NSString).expandingTildeInPath }
+        if ["app:", "file:", "image:", "folder:"].contains(where: image.hasPrefix) {
+            return (String(image.drop { $0 != ":" }.dropFirst()) as NSString).expandingTildeInPath
+        }
+        return (d.str("quicklook").ifEmpty(d.str("file")) as NSString).expandingTildeInPath
+    }
+
     static func image(_ spec: String) -> NSImage? {
-        let p = (spec as NSString).expandingTildeInPath
-        if p.hasPrefix("/") { return NSImage(contentsOfFile: p) }
+        let raw = spec.hasPrefix("image:") ? String(spec.dropFirst(6)) : spec
+        let p = (raw as NSString).expandingTildeInPath
+        if p.hasPrefix("/") { return FileInfo.previewImage(URL(fileURLWithPath: p)) }
         return Icons.image(spec, size: 256)
+    }
+
+    private static let dictionary = DispatchQueue(label: "zwei.dictionary", qos: .userInitiated)
+
+    static func definition(_ word: String) -> String? {
+        guard !word.isEmpty, word.utf16.count <= 512 else { return nil }
+        return dictionary.sync {
+            DCSCopyTextDefinition(nil, word as CFString, CFRangeMake(0, word.utf16.count))?.takeRetainedValue() as String?
+        }
     }
 
     static func structured(_ d: [String: Any], font: NSFont, theme: Theme) -> Spec {
         let s = Spec()
         merge(s, d)
-        s.header = !s.title.isEmpty || !s.meta.isEmpty
+        s.header = !s.title.isEmpty || !s.subtitle.isEmpty || s.icon != nil || !s.meta.isEmpty
+        let file = path(d)
+        if !file.isEmpty { s.file = file }
         let size = FileInfo.size
-        if let t = d["text"] as? String {
+        let entry = (d["dictionary"] as? String).map { definition($0) ?? "No local definition. Open Dictionary to try other sources." }
+        if let t = entry ?? d["text"] as? String {
             let lang = (d["lang"] as? String).flatMap { Syntax.canonical($0) }
             if lang != nil || d.bool("mono") || d.bool("code") {
                 s.body = FileInfo.code(t, lang: lang)
@@ -788,15 +850,23 @@ enum Preview {
                 }
                 return ListRow(icon: nil, title: "\(x)")
             })
-        } else if let img = d["image"] as? String, let i = image(img) {
-            s.body = .image(i, frame: false)
-            let p = (img as NSString).expandingTildeInPath
-            if p.hasPrefix("/") { s.file = p } else if img.hasPrefix("app:") || img.hasPrefix("file:") { s.file = (String(img.drop { $0 != ":" }.dropFirst()) as NSString).expandingTildeInPath }
-        } else if let q = d["quicklook"] as? String {
-            let p = (q as NSString).expandingTildeInPath
-            s.file = p
-            s.body = .quick(URL(fileURLWithPath: p))
-            if s.header, s.icon == nil { s.icon = FileInfo.icon(p) }
+        } else if let img = d["image"] as? String {
+            if let i = image(img) { s.body = .image(i, frame: false) }
+            else if !file.isEmpty {
+                s.header = true
+                s.file = nil
+                s.title = s.title.ifEmpty((file as NSString).lastPathComponent)
+                s.subtitle = s.subtitle.ifEmpty("Image unavailable")
+            }
+        } else if !d.str("quicklook").isEmpty {
+            let url = URL(fileURLWithPath: file)
+            guard Icons.localFile(url, directories: true) else {
+                let fallback = FileInfo.load(file, archiveContents: false).copy()
+                merge(fallback, d)
+                return fallback
+            }
+            s.body = .quick(url)
+            if s.header, s.icon == nil { s.icon = FileInfo.icon(file) }
         }
         return s
     }

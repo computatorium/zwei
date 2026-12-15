@@ -13,14 +13,13 @@ local actions = u.player(ID, { { "artist", "artist of t" }, { "album", "album of
 for _, a in ipairs {
   { "uri", "Play URI", params = { { "uri", "string", hint = "spotify:track:… or open.spotify.com link" } },
     run = function(p)
-      local kind, id = p.uri:match("open%.spotify%.com/(%a+)/([%w]+)")
-      u.osa(PLAY, kind and ("spotify:" .. kind .. ":" .. id) or p.uri)
+      u.osa(PLAY, u.need(require("zwei.kit.links").spotify(p.uri), "Enter a Spotify URI or open.spotify.com link"))
     end },
   { "shuffle", "Shuffle", params = { { "on", "bool", "Shuffle" } },
     run = function(p) zwei.auto.tell(ID, "set shuffling to " .. tostring(p.on), T) end },
   { "loop", "Repeat", params = { { "on", "bool", "Repeat" } }, run = function(p) zwei.auto.tell(ID, "set repeating to " .. tostring(p.on), T) end },
   { "search", "Search", params = { { "query", "string" } },
-    run = function(p) zwei.open("spotify:search:" .. zwei.url.encode(p.query)) end },
+    run = function(p) u.need(zwei.open("spotify:search:" .. zwei.url.encode(p.query)), "Could not open Spotify Search") end },
 } do actions[#actions + 1] = a end
 
 return {

@@ -82,7 +82,7 @@ pub fn materialize(paths: &Paths) -> io::Result<()> {
             .map(|_| ())
             .and(result);
     }
-    super::write_if_changed(&paths.types.join("llms.txt"), llms_text()).and(result)
+    super::write_if_changed(&paths.types.join("llms.txt"), &llms()).and(result)
 }
 
 #[derive(Clone, Debug)]
@@ -348,15 +348,6 @@ pub fn type_entries() -> &'static [Entry] {
 
 /// A compact llms.txt-style summary of the Lua API.
 pub fn llms() -> String {
-    llms_text().to_owned()
-}
-
-fn llms_text() -> &'static str {
-    static LLMS: OnceLock<String> = OnceLock::new();
-    LLMS.get_or_init(render_llms)
-}
-
-fn render_llms() -> String {
     let mut out = String::from(
         "# Zwei Lua API\n\n\
          > Signatures generated from the LuaLS types. `T?` is optional. `async` functions yield:\n\
@@ -364,10 +355,9 @@ fn render_llms() -> String {
          > or wrap them in `zwei.go(function() ... end)`. The guide is AGENTS.md in the config dir;\n\
          > the full annotations sit next to this file.\n",
     );
-    let mut entries = type_entries().iter().peekable();
-    for (file, _) in super::type_sources() {
+    for (file, src) in super::type_sources() {
         out.push_str(&format!("\n## {file}\n\n"));
-        while let Some(e) = entries.next_if(|e| e.file == file) {
+        for e in parse(std::iter::once((file, src))) {
             out.push_str(&format!("- {}\n", e.sig));
         }
     }

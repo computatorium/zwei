@@ -131,8 +131,10 @@ class LuaSemanticTextView: NSTextView {
         showCompletions(sender, automatic: false)
     }
 
+    func cancelCompletion() { completionRequest = nil }
+
     func showCompletions(_ sender: Any?, automatic: Bool) {
-        guard !hasMarkedText(), selectedRange().length == 0 else { return }
+        guard isEditable, !hasMarkedText(), selectedRanges.count == 1, selectedRange().length == 0 else { return }
         guard let analysis else {
             completionRequest = (selectedRange().location, automatic)
             return
@@ -158,6 +160,7 @@ class LuaSemanticTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if hasMarkedText() { return super.keyDown(with: event) }
         switch event.specialKey {
         case .f8:
             nextIssue(backward: event.modifierFlags.contains(.shift))
@@ -198,9 +201,11 @@ class LuaSemanticTextView: NSTextView {
             item.representedObject = position
             menu.insertItem(item, at: 0)
         }
-        let complete = NSMenuItem(title: "Complete Lua", action: #selector(complete(_:)), keyEquivalent: "")
-        complete.target = self
-        menu.insertItem(complete, at: 0)
+        if isEditable {
+            let complete = NSMenuItem(title: "Complete Lua", action: #selector(complete(_:)), keyEquivalent: "")
+            complete.target = self
+            menu.insertItem(complete, at: 0)
+        }
         return menu
     }
 

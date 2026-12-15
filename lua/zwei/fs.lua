@@ -80,10 +80,10 @@ function M.choose(o)
     if o.multiple then return paths end
     return paths[1]
   end
-  if not zwei.headless and not (o.types and #o.types > 0) then
+  if not zwei.headless then
     return finish(task.call(function(done)
       N.host_async("files.choose", { dir = o.folder or false, prompt = o.prompt, message = o.message,
-                                     start = o.at and N.expand(o.at), multi = o.multiple }, done)
+                                     start = o.at and N.expand(o.at), multi = o.multiple, types = o.types }, done)
     end))
   end
   local s = { "choose", o.folder and "folder" or "file" }
@@ -117,13 +117,19 @@ function M.kind(path) return N.host("fs.kind", { path = N.expand(path) }) end
 function M.watch(path, fn, o)
   o = o or {}
   local id = N.host("fs.watch", { path = N.expand(path), recursive = o.recursive or false, names = o.names,
-                                  files = o.files, hidden = o.hidden, skip = o.skip })
+                                  files = o.files, hidden = o.hidden, skip = o.skip, index = o._index })
+  if not id or id == 0 then
+    if not o._index and not zwei.headless then N.report(N.owner() or "files", "Could not watch " .. path) end
+    return { _failed = true, stop = function() end }
+  end
   local off = zwei.on("fs.change", function(e)
     if e.id == id then fn(e.paths) end
   end)
   return { stop = function()
+    if not id then return end
     off()
     N.host("fs.unwatch", { id = id })
+    id = nil
   end }
 end
 
@@ -140,7 +146,7 @@ function M.search(spec, cb)
   argv[#argv + 1] = q
   return task.call(function(done)
     if limit == 0 then done({}); return end
-    local id = N.proc_run(argv, { timeout = spec.timeout or 5, max_nul_records = limit <= 500 and limit or nil }, function(r)
+    local id = N.proc_run(argv, { timeout = spec.timeout or 5, max_nul_records = limit <= 4096 and limit or nil }, function(r)
       if not r.ok then done({}, r.stderr ~= "" and r.stderr or "Spotlight search failed"); return end
       local out = {}
       for line in r.stdout:gmatch("[^%z]+") do

@@ -16,6 +16,9 @@ return {
         u.open(ID, zwei.url.build("maps://", { daddr = p.to, saddr = p.from, dirflg = MODES[p.mode] }))
       end },
     { "show", "Show Location", params = { { "lat", "number" }, { "lon", "number" }, { "label", "string", opt = true } },
-      run = function(p) u.open(ID, zwei.url.build("maps://", { ll = p.lat .. "," .. p.lon, q = p.label })) end },
+      run = function(p)
+        if math.abs(p.lat + 0.0) > 90 or math.abs(p.lon + 0.0) > 180 then error("Check the latitude and longitude", 0) end
+        u.open(ID, zwei.url.build("maps://", { ll = p.lat .. "," .. p.lon, q = p.label }))
+      end },
   },
 }

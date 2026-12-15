@@ -86,6 +86,9 @@ enum Events {
         case "disk.unmount": observe(ws, NSWorkspace.didUnmountNotification, vol)
         case "display.sleep": observe(ws, NSWorkspace.screensDidSleepNotification) { _ in nil }
         case "display.wake": observe(ws, NSWorkspace.screensDidWakeNotification) { _ in nil }
+        case "sys.clock":
+            observe(.default, .NSSystemClockDidChange) { _ in nil }
+            observe(.default, .NSSystemTimeZoneDidChange) { _ in nil }
         case "sys.session": observe(ws, NSWorkspace.sessionDidBecomeActiveNotification) { _ in true }
             observe(ws, NSWorkspace.sessionDidResignActiveNotification) { _ in false }
         case "thermal.change": observe(NotificationCenter.default, ProcessInfo.thermalStateDidChangeNotification) { _ in

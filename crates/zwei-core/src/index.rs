@@ -17,7 +17,7 @@ const MASK: u64 = (1 << 39) - 1;
 
 /// 16 bytes: name offset, parent, and the character mask packed with the
 /// dir flag, depth and name length.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Hash)]
 struct Entry {
     name: u32,
     parent: u32,
@@ -52,6 +52,9 @@ struct Tree {
     names: String,
     entries: Vec<Entry>,
     roots: Vec<String>,
+    unavailable: Vec<String>,
+    unreadable: usize,
+    truncated: bool,
 }
 
 #[derive(Clone, PartialEq, Hash)]
@@ -63,6 +66,8 @@ pub struct Options {
     pub depth: u8,
 }
 
+type Configuration = (Options, Option<Arc<Rules>>);
+
 #[derive(Default)]
 pub struct Index {
     tree: RwLock<Arc<Tree>>,
@@ -71,12 +76,21 @@ pub struct Index {
     scanning: AtomicBool,
     count: AtomicUsize,
     built: Mutex<Option<SystemTime>>,
-    opts: Mutex<Option<(Options, Arc<Rules>)>>,
+    opts: Mutex<Option<Configuration>>,
+    pending: Mutex<Pending>,
+    again: AtomicBool,
     latest: [AtomicU64; 2],
     gen: AtomicU64,
     snapshot_loaded: AtomicBool,
     snapshot: PathBuf,
     on_publish: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+#[derive(Default)]
+struct Pending {
+    events: HashSet<String>,
+    running: bool,
+    overflow: bool,
 }
 
 pub struct Hit {
@@ -268,12 +282,13 @@ impl Rules {
                 names.insert(s.clone());
             }
         }
+        let mut seen = HashSet::new();
         let roots: Vec<_> = opts
             .roots
             .iter()
-            .map(|root| {
+            .filter_map(|root| {
                 let real = root.canonicalize().unwrap_or_else(|_| root.clone());
-                (root.clone(), real)
+                seen.insert(real.clone()).then(|| (root.clone(), real))
             })
             .collect();
         let mut skips = Vec::new();
@@ -287,6 +302,8 @@ impl Rules {
             }
         }
         paths.extend(skips);
+        paths.sort_unstable();
+        paths.dedup();
         Rules {
             names,
             paths,
@@ -395,36 +412,50 @@ impl Scope {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Missing,
+    File,
+    Folder,
+}
+
 mod recents {
+    use super::Kind;
     use std::collections::HashMap;
     use std::path::PathBuf;
 
     #[derive(Clone, Default)]
     pub struct Recent {
         pub order: Vec<PathBuf>,
-        pub present: HashMap<PathBuf, bool>,
-        pub evicted_deletion: bool,
+        pub present: HashMap<PathBuf, (Kind, u64)>,
+        pub overflow: u64,
         pub version: u64,
     }
 
     impl Recent {
-        pub fn put(&mut self, p: PathBuf, exists: bool) {
+        pub fn put(&mut self, p: PathBuf, kind: Kind) {
             self.version += 1;
-            if self.present.insert(p.clone(), exists).is_none() {
+            if self
+                .present
+                .insert(p.clone(), (kind, self.version))
+                .is_none()
+            {
                 self.order.push(p);
             }
             if self.order.len() > 5000 {
-                let drop: Vec<PathBuf> = self.order.drain(..1000).collect();
-                for d in drop {
-                    self.evicted_deletion |= self.present.remove(&d) == Some(false);
+                for old in self.order.drain(..1000) {
+                    self.present.remove(&old);
                 }
+                self.overflow = self.version;
             }
         }
 
-        pub fn clear(&mut self) {
-            self.order.clear();
-            self.present.clear();
-            self.evicted_deletion = false;
+        pub fn covered(&mut self, version: u64) {
+            self.present.retain(|_, (_, v)| *v > version);
+            self.order.retain(|p| self.present.contains_key(p));
+            if self.overflow <= version {
+                self.overflow = 0;
+            }
         }
     }
 }
@@ -433,6 +464,8 @@ mod recents {
 /// children when it was descended into.
 #[derive(Default)]
 struct Chunk {
+    errors: usize,
+    truncated: bool,
     names: String,
     kids: Vec<Entry>,
 }
@@ -454,29 +487,42 @@ fn read(
     let limit = rules.limit;
     let mut c = Chunk::default();
     let Ok(rd) = std::fs::read_dir(dir) else {
+        c.errors += 1;
         return c;
     };
-    for e in rd.flatten() {
+    for entry in rd {
         if found.load(Ordering::Relaxed) >= limit || stop() {
+            c.truncated = true;
             break;
         }
+        let Ok(e) = entry else {
+            c.errors += 1;
+            continue;
+        };
         let name = e.file_name();
         let Some(name) = name.to_str() else { continue };
         if rules.skip_name(name) || (!rules.paths.is_empty() && rules.skip_path(&e.path())) {
             continue;
         }
-        let Ok(ft) = e.file_type() else { continue };
+        let Ok(ft) = e.file_type() else {
+            c.errors += 1;
+            continue;
+        };
         if ft.is_symlink() {
             continue;
         }
         if found.fetch_add(1, Ordering::Relaxed) >= limit {
+            c.truncated = true;
             break;
         }
         let is_dir = ft.is_dir();
         let mut sub = NONE;
         if is_dir && !bundle(name) && depth < rules.depth {
-            sub = ids.fetch_add(1, Ordering::Relaxed);
-            more.push((e.path(), sub, depth + 1));
+            let child = e.path();
+            if rules.roots.len() == 1 || !rules.roots.iter().any(|(root, _)| root == &child) {
+                sub = ids.fetch_add(1, Ordering::Relaxed);
+                more.push((child, sub, depth + 1));
+            }
         }
         let Ok(len) = u16::try_from(name.len()) else {
             continue;
@@ -495,7 +541,11 @@ fn scan(rules: &Rules, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
     let mut queue = Vec::new();
     let mut tops = Vec::new();
     for (root, _) in &rules.roots {
-        if rules.skip_path(root) || !root.is_dir() {
+        if rules.skip_path(root) {
+            continue;
+        }
+        if !root.is_dir() {
+            t.unavailable.push(root.to_string_lossy().into_owned());
             continue;
         }
         let name = match root.to_string_lossy().trim_end_matches('/') {
@@ -516,6 +566,8 @@ fn scan(rules: &Rules, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
     if queue.is_empty() || stop() {
         return t;
     }
+    queue.reverse();
+    let home = crate::paths::expand("~");
     let work = Mutex::new(Work { queue, active: 0 });
     let cv = std::sync::Condvar::new();
     let found = AtomicUsize::new(0);
@@ -524,49 +576,67 @@ fn scan(rules: &Rules, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
         .unwrap_or(4)
         .clamp(1, 6);
     let mut chunks: Vec<Option<Chunk>> = Vec::new();
+    let run = || {
+        let (work, cv, ids, found) = (&work, &cv, &ids, &found);
+        lower_qos();
+        let mut done: Vec<(u32, Chunk)> = Vec::new();
+        let mut w = work.lock().unwrap();
+        loop {
+            let Some((dir, id, depth)) = w.queue.pop() else {
+                if w.active == 0 {
+                    cv.notify_all();
+                    break;
+                }
+                w = cv.wait(w).unwrap();
+                continue;
+            };
+            w.active += 1;
+            drop(w);
+            let mut more = Vec::new();
+            let halt = found.load(Ordering::Relaxed) >= rules.limit || stop();
+            if !halt {
+                let c = read(rules, &dir, depth, ids, &mut more, found, stop);
+                if home.starts_with(&dir) {
+                    more.sort_by_key(|(p, _, _)| {
+                        home.starts_with(p)
+                            || matches!(
+                                p.file_name().and_then(|n| n.to_str()),
+                                Some("Desktop" | "Documents" | "Downloads" | "Projects")
+                            )
+                    });
+                }
+                done.push((id, c));
+            } else {
+                done.push((
+                    id,
+                    Chunk {
+                        truncated: true,
+                        ..Default::default()
+                    },
+                ));
+            }
+            w = work.lock().unwrap();
+            w.active -= 1;
+            if halt {
+                w.queue.clear();
+            }
+            let wake = !more.is_empty() || w.active == 0;
+            w.queue.append(&mut more);
+            if wake {
+                cv.notify_all();
+            }
+        }
+        done
+    };
     std::thread::scope(|s| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                let (work, cv, ids, found) = (&work, &cv, &ids, &found);
-                s.spawn(move || {
-                    lower_qos();
-                    let mut done: Vec<(u32, Chunk)> = Vec::new();
-                    let mut w = work.lock().unwrap();
-                    loop {
-                        let Some((dir, id, depth)) = w.queue.pop() else {
-                            if w.active == 0 {
-                                cv.notify_all();
-                                break;
-                            }
-                            w = cv.wait(w).unwrap();
-                            continue;
-                        };
-                        w.active += 1;
-                        drop(w);
-                        let mut more = Vec::new();
-                        let halt = found.load(Ordering::Relaxed) >= rules.limit || stop();
-                        if !halt {
-                            let c = read(rules, &dir, depth, ids, &mut more, found, stop);
-                            done.push((id, c));
-                        }
-                        w = work.lock().unwrap();
-                        w.active -= 1;
-                        if halt {
-                            w.queue.clear();
-                        }
-                        let wake = !more.is_empty() || w.active == 0;
-                        w.queue.append(&mut more);
-                        if wake {
-                            cv.notify_all();
-                        }
-                    }
-                    done
-                })
-            })
+        let workers: Vec<_> = (1..threads)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(s, run).ok())
             .collect();
+        let local = run();
         chunks.resize_with(ids.load(Ordering::Relaxed) as usize, || None);
-        for h in handles {
-            for (id, c) in h.join().unwrap_or_default() {
+        let others = workers.into_iter().filter_map(|h| h.join().ok());
+        for batch in std::iter::once(local).chain(others) {
+            for (id, c) in batch {
                 let id = id as usize;
                 if id >= chunks.len() {
                     chunks.resize_with(id + 1, || None);
@@ -592,6 +662,11 @@ fn scan(rules: &Rules, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
         let Some(c) = chunks.get_mut(id as usize).and_then(Option::take) else {
             continue;
         };
+        if depth == 0 && c.errors > 0 && c.kids.is_empty() {
+            t.unavailable.push(t.path(parent));
+        }
+        t.unreadable += c.errors;
+        t.truncated |= c.truncated;
         let mut at = 0usize;
         for mut entry in c.kids {
             let len = entry.len() as usize;
@@ -617,14 +692,14 @@ fn lower_qos() {
     }
 }
 
-fn opts_hash(opts: &Options) -> u64 {
-    use std::hash::{Hash, Hasher};
+fn hash(value: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    opts.hash(&mut h);
+    value.hash(&mut h);
     h.finish()
 }
 
-const MAGIC: &[u8; 8] = b"ZWEIIDX4";
+const MAGIC: &[u8; 8] = b"ZWEIIDX5";
 
 /// Removes `<path>.<pid>.tmp` files that processes which have since exited left behind.
 fn sweep(path: &Path) {
@@ -667,6 +742,7 @@ fn save(path: &Path, key: u64, t: &Tree) -> std::io::Result<()> {
         w.write_all(&e.parent.to_le_bytes())?;
         w.write_all(&e.bits.to_le_bytes())?;
     }
+    w.write_all(&hash((&t.names, &t.entries)).to_le_bytes())?;
     w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     std::fs::rename(&tmp, path)
 }
@@ -702,14 +778,22 @@ fn load(path: &Path, key: u64, opts: &Options) -> Option<Tree> {
     }
     let mut roots = Vec::new();
     for _ in 0..roots_count {
-        roots.push(read_string(&mut r, len).filter(|s| !s.is_empty())?);
+        let root = read_string(&mut r, u16::MAX.into())?;
+        if !opts.roots.iter().any(|p| p == Path::new(&root)) || roots.contains(&root) {
+            return None;
+        }
+        roots.push(root);
     }
-    let names = read_string(&mut r, len)?;
+    let names = read_string(
+        &mut r,
+        len.min(opts.limit.saturating_add(roots_count).saturating_mul(1024) as u64),
+    )?;
     let count: usize = read_num(&mut r)?.try_into().ok()?;
     if count.saturating_sub(roots_count) > opts.limit || count as u64 > len / 16 {
         return None;
     }
-    let mut entries = Vec::with_capacity(count);
+    let mut entries: Vec<Entry> = Vec::with_capacity(count);
+    let mut offset = 0;
     let mut raw = [0; 16];
     for _ in 0..count {
         r.read_exact(&mut raw).ok()?;
@@ -719,21 +803,40 @@ fn load(path: &Path, key: u64, opts: &Options) -> Option<Tree> {
             bits: u64::from_le_bytes(raw[8..16].try_into().ok()?),
         };
         let (a, b) = (e.name as usize, e.name as usize + e.len() as usize);
-        let parent_ok = e.parent == NONE || (e.parent as usize) < entries.len();
-        if !parent_ok
-            || (e.parent == NONE && e.len() == 0)
-            || b > names.len()
-            || !names.is_char_boundary(a)
-            || !names.is_char_boundary(b)
-        {
+        let name = names.get(a..b)?;
+        if offset != a || name.is_empty() || name.contains('\0') {
             return None;
         }
+        offset = b;
+        if entries.len() < roots_count {
+            if e.parent != NONE || !e.dir() || e.depth() != 0 || name != roots[entries.len()] {
+                return None;
+            }
+        } else {
+            let parent = entries.get(e.parent as usize)?;
+            if !parent.dir()
+                || parent.depth() > opts.depth
+                || Some(e.depth()) != parent.depth().checked_add(1)
+                || name.contains('/')
+                || matches!(name, "." | "..")
+            {
+                return None;
+            }
+        }
         entries.push(e);
+    }
+    if offset != names.len()
+        || count < roots_count
+        || read_num(&mut r)? != hash((&names, &entries))
+        || r.read(&mut [0]).ok()? != 0
+    {
+        return None;
     }
     Some(Tree {
         names,
         entries,
         roots,
+        ..Tree::default()
     })
 }
 
@@ -751,18 +854,18 @@ impl Index {
 
     pub fn configure(self: &Arc<Self>, opts: Options) {
         {
-            let mut cur = self.opts.lock().unwrap();
-            if cur.as_ref().is_some_and(|(old, _)| old == &opts)
-                && (self.count.load(Ordering::Relaxed) > 0 || self.scanning.load(Ordering::Acquire))
-            {
+            let mut current = self.opts.lock().unwrap();
+            if current.as_ref().is_some_and(|(old, _)| old == &opts) {
                 return;
             }
-            if cur.as_ref().is_some_and(|(old, _)| old != &opts) {
-                let version = self.recent.lock().unwrap().version;
-                self.publish(Tree::default(), None, Some(version), false);
-            }
-            let rules = Arc::new(Rules::new(&opts));
-            *cur = Some((opts, rules));
+            self.gen.fetch_add(1, Ordering::AcqRel);
+            let mut pending = self.pending.lock().unwrap();
+            pending.events.clear();
+            pending.overflow = false;
+            drop(pending);
+            *current = Some((opts, None));
+            let version = self.recent.lock().unwrap().version;
+            self.publish(Tree::default(), None, Some(version), false);
         }
         self.rebuild();
     }
@@ -776,10 +879,17 @@ impl Index {
 
     fn clear_recent(&self, version: u64) -> bool {
         let mut recent = self.recent.lock().unwrap();
-        if recent.version != version || recent.order.is_empty() {
+        if recent.order.is_empty() {
             return false;
         }
-        Arc::make_mut(&mut recent).clear();
+        if recent.version == version {
+            *recent = Arc::new(recents::Recent {
+                version,
+                ..Default::default()
+            });
+        } else {
+            Arc::make_mut(&mut recent).covered(version);
+        }
         true
     }
 
@@ -794,7 +904,8 @@ impl Index {
         let mut current = self.tree.write().unwrap();
         *current = tree.clone();
         self.snapshot_loaded.store(cached, Ordering::Release);
-        self.count.store(tree.entries.len(), Ordering::Relaxed);
+        self.count
+            .store(tree.entries.len() - tree.roots.len(), Ordering::Relaxed);
         if let Some(version) = cover {
             self.clear_recent(version);
         }
@@ -806,17 +917,15 @@ impl Index {
         tree
     }
 
-    /// Scan in the background. A call during a scan restarts it with the
-    /// latest options; a saved snapshot serves searches until the first
-    /// scan finishes.
+    /// Configuration changes cancel the walk. Filesystem changes request one trailing walk.
     pub fn rebuild(self: &Arc<Self>) {
         {
             let opts = self.opts.lock().unwrap();
             if opts.is_none() {
                 return;
             }
-            self.gen.fetch_add(1, Ordering::AcqRel);
             if self.scanning.swap(true, Ordering::AcqRel) {
+                self.again.store(true, Ordering::Release);
                 return;
             }
         }
@@ -826,43 +935,50 @@ impl Index {
             .spawn(move || {
                 lower_qos();
                 loop {
-                    let (gen, opts, rules) = {
-                        let mut current = me.opts.lock().unwrap();
-                        let gen = me.gen.load(Ordering::Acquire);
-                        let Some((opts, rules)) = current.as_mut() else {
+                    let (gen, opts) = {
+                        let current = me.opts.lock().unwrap();
+                        let Some((opts, _)) = current.as_ref() else {
                             me.scanning.store(false, Ordering::Release);
                             break;
                         };
-                        *rules = Arc::new(Rules::new(opts));
-                        (gen, opts.clone(), rules.clone())
+                        me.again.store(false, Ordering::Release);
+                        (me.gen.load(Ordering::Acquire), opts.clone())
                     };
-                    let key = opts_hash(&opts);
+                    let stale = || me.gen.load(Ordering::Relaxed) != gen;
+                    let rules = Arc::new(Rules::new(&opts));
+                    {
+                        let mut current = me.opts.lock().unwrap();
+                        if stale() {
+                            continue;
+                        }
+                        if let Some((_, active)) = current.as_mut() {
+                            *active = Some(rules.clone());
+                        }
+                    }
+                    let key = hash((&opts, &rules.roots, &rules.paths));
                     let snap = !me.snapshot.as_os_str().is_empty();
-                    if snap && me.count.load(Ordering::Relaxed) == 0 {
+                    if snap && me.built.lock().unwrap().is_none() && !opts.roots.is_empty() {
                         if let Some(t) = load(&me.snapshot, key, &opts) {
                             let at = std::fs::metadata(&me.snapshot)
                                 .and_then(|m| m.modified())
                                 .ok();
-                            let current = me.opts.lock().unwrap();
-                            if me.gen.load(Ordering::Acquire) != gen
-                                || current.as_ref().map(|(opts, _)| opts).is_none()
-                            {
+                            let _current = me.opts.lock().unwrap();
+                            if stale() {
                                 continue;
                             }
                             me.publish(t, at, None, true);
                         }
                     }
                     let version = me.recent.lock().unwrap().version;
-                    let t = scan(&rules, &|| me.gen.load(Ordering::Relaxed) != gen);
+                    let t = scan(&rules, &stale);
+                    let old = me.tree.read().unwrap().clone();
+                    let same = *old == t;
                     let current = me.opts.lock().unwrap();
-                    if me.gen.load(Ordering::Acquire) != gen
-                        || current.as_ref().map(|(opts, _)| opts) != Some(&opts)
-                    {
+                    if stale() {
                         continue;
                     }
                     let cached = me.snapshot_loaded.load(Ordering::Acquire);
-                    let same = **me.tree.read().unwrap() == t;
-                    if same {
+                    let tree = if same {
                         let cleared = {
                             let _tree = me.tree.write().unwrap();
                             me.snapshot_loaded.store(false, Ordering::Release);
@@ -874,19 +990,16 @@ impl Index {
                                 notify();
                             }
                         }
-                        drop(current);
-                        if snap && t.entries.is_empty() {
-                            let _ = save(&me.snapshot, key, &t);
-                        }
+                        old
                     } else {
-                        let t = me.publish(t, Some(SystemTime::now()), Some(version), false);
-                        drop(current);
-                        if snap {
-                            let _ = save(&me.snapshot, key, &t);
-                        }
+                        me.publish(t, Some(SystemTime::now()), Some(version), false)
+                    };
+                    drop(current);
+                    if snap && (!same || tree.entries.is_empty()) && !stale() {
+                        let _ = save(&me.snapshot, key, &tree);
                     }
                     let _current = me.opts.lock().unwrap();
-                    if me.gen.load(Ordering::Acquire) == gen {
+                    if !stale() && !me.again.load(Ordering::Acquire) {
                         me.scanning.store(false, Ordering::Release);
                         break;
                     }
@@ -897,36 +1010,103 @@ impl Index {
         }
     }
 
-    /// Note changed paths; returns true when any of them is indexable.
     pub fn touch(self: &Arc<Self>, paths: &[String]) -> bool {
+        self.enqueue(paths.to_owned())
+    }
+
+    pub(crate) fn enqueue(self: &Arc<Self>, paths: Vec<String>) -> bool {
         let current = self.opts.lock().unwrap();
-        let Some((_, rules)) = current.as_ref() else {
+        if paths.is_empty() || current.is_none() {
+            return false;
+        }
+        let mut pending = self.pending.lock().unwrap();
+        drop(current);
+        for event in paths {
+            if pending.events.len() >= 10000 {
+                pending.overflow = true;
+                break;
+            }
+            pending.events.insert(event);
+        }
+        if pending.running {
+            return true;
+        }
+        let me = self.clone();
+        pending.running = std::thread::Builder::new()
+            .name("zwei-changes".into())
+            .spawn(move || {
+                lower_qos();
+                loop {
+                    let (gen, paths, overflow) = {
+                        let mut pending = me.pending.lock().unwrap();
+                        if pending.events.is_empty() {
+                            pending.running = false;
+                            break;
+                        }
+                        (
+                            me.gen.load(Ordering::Acquire),
+                            std::mem::take(&mut pending.events),
+                            std::mem::take(&mut pending.overflow),
+                        )
+                    };
+                    if me.apply(gen, paths) || overflow {
+                        me.rebuild();
+                    }
+                }
+            })
+            .is_ok();
+        true
+    }
+
+    fn apply(&self, gen: u64, events: HashSet<String>) -> bool {
+        let stale = || self.gen.load(Ordering::Relaxed) != gen;
+        let Some((opts, rules)) = self.opts.lock().unwrap().clone() else {
             return false;
         };
-        let mut guard = self.recent.lock().unwrap();
-        let mut any = false;
+        let rules = rules.unwrap_or_else(|| Arc::new(Rules::new(&opts)));
+        let mut changes = Vec::new();
         let mut rebuild = false;
-        for event in paths {
-            for (path, root) in rules.affected(Path::new(event)) {
-                let exists = std::fs::symlink_metadata(&path)
-                    .is_ok_and(|m| !m.file_type().is_symlink() || (root && path.is_dir()));
-                any = true;
-                let recent = Arc::make_mut(&mut guard);
-                let had_overflow = recent.evicted_deletion;
-                rebuild |=
-                    root || (exists && recent.present.get(&path) != Some(&true) && path.is_dir());
-                if !root || !exists {
-                    recent.put(path, exists);
+        for event in events {
+            if stale() {
+                return false;
+            }
+            for (path, root) in rules.affected(Path::new(&event)) {
+                let meta = if root {
+                    std::fs::metadata(&path)
+                } else {
+                    std::fs::symlink_metadata(&path)
+                };
+                let kind = match meta {
+                    Ok(m) if m.is_dir() => Kind::Folder,
+                    Ok(m) if !m.is_symlink() && !root => Kind::File,
+                    _ => Kind::Missing,
+                };
+                rebuild |= root;
+                if !root || kind == Kind::Missing {
+                    changes.push((path, kind));
                 }
-                rebuild |= recent.evicted_deletion && !had_overflow;
             }
         }
-        drop(guard);
-        drop(current);
-        if rebuild {
-            self.rebuild();
+        if !changes.is_empty() {
+            let _current = self.opts.lock().unwrap();
+            if stale() {
+                return false;
+            }
+            let mut guard = self.recent.lock().unwrap();
+            let recent = Arc::make_mut(&mut guard);
+            let overflow = recent.overflow;
+            for (path, kind) in changes {
+                rebuild |=
+                    kind == Kind::Folder && recent.present.get(&path).map(|v| v.0) != Some(kind);
+                recent.put(path, kind);
+            }
+            rebuild |= recent.overflow != overflow;
+            drop(guard);
+            if let Some(notify) = &self.on_publish {
+                notify();
+            }
         }
-        any
+        rebuild
     }
 
     pub fn status(&self) -> (usize, bool, Option<SystemTime>) {
@@ -935,6 +1115,11 @@ impl Index {
             self.scanning.load(Ordering::Relaxed),
             *self.built.lock().unwrap(),
         )
+    }
+
+    pub(crate) fn coverage(&self) -> (bool, usize, Vec<String>) {
+        let tree = self.tree.read().unwrap();
+        (tree.truncated, tree.unreadable, tree.unavailable.clone())
     }
 
     pub fn ticket(&self, client: usize) -> (usize, u64) {
@@ -956,13 +1141,15 @@ impl Index {
         dirs_only: bool,
         ticket: Option<(usize, u64)>,
     ) -> Vec<Hit> {
+        let generation = self.gen.load(Ordering::Acquire);
         let stale = || {
-            ticket.is_some_and(|(client, ticket)| {
-                self.latest[client].load(Ordering::Relaxed) != ticket
-            })
+            self.gen.load(Ordering::Relaxed) != generation
+                || ticket.is_some_and(|(client, ticket)| {
+                    self.latest[client].load(Ordering::Relaxed) != ticket
+                })
         };
         let query = query.trim();
-        if query.is_empty() || limit == 0 || stale() {
+        if limit == 0 || stale() {
             return Vec::new();
         }
         let (extensions, query) = if let Some(query) = query.strip_prefix("ext:") {
@@ -995,7 +1182,7 @@ impl Index {
             return Vec::new();
         };
         let lower = needle.trim().to_lowercase();
-        if lower.is_empty() && extensions.is_none() {
+        if lower.is_empty() && extensions.is_none() && !dirs_only {
             return Vec::new();
         }
         let words: Vec<_> = lower
@@ -1033,18 +1220,20 @@ impl Index {
                 self.snapshot_loaded.load(Ordering::Acquire),
             )
         };
-        let verify = cached || recent.evicted_deletion;
-        let mut deleted = HashSet::new();
-        for (path, _) in recent.present.iter().filter(|(_, exists)| !**exists) {
-            deleted.insert(path.file_name().and_then(|name| name.to_str()));
-        }
-        let named = deleted.iter().filter_map(|name| *name).collect();
-        let check_all_ancestors = deleted.contains(&None);
-        let is_deleted = |path: &Path| {
-            !deleted.is_empty()
-                && path
-                    .ancestors()
-                    .any(|p| recent.present.get(p) == Some(&false))
+        let verify = cached || recent.overflow > 0;
+        let named = recent
+            .present
+            .keys()
+            .filter_map(|p| p.file_name()?.to_str())
+            .collect();
+        let check_all_ancestors = recent.present.contains_key(Path::new("/"));
+        let blocked = |path: &Path| {
+            path.ancestors().skip(1).any(|p| {
+                recent
+                    .present
+                    .get(p)
+                    .is_some_and(|(kind, _)| *kind != Kind::Folder)
+            })
         };
         let n = tree.entries.len();
         let scan_range = |start: usize, end: usize| {
@@ -1101,11 +1290,15 @@ impl Index {
                 }
                 if verify
                     || check_all_ancestors
-                    || (!deleted.is_empty() && tree.has_named_ancestor(i as u32, &named))
+                    || (!recent.present.is_empty() && tree.has_named_ancestor(i as u32, &named))
                 {
                     let path = tree.path(i as u32);
                     let path = Path::new(&path);
-                    if is_deleted(path)
+                    if stale() {
+                        return BinaryHeap::new();
+                    }
+                    if recent.present.contains_key(path)
+                        || blocked(path)
                         || (verify
                             && !std::fs::symlink_metadata(path).is_ok_and(|m| {
                                 !m.file_type().is_symlink() && m.is_dir() == e.dir()
@@ -1136,10 +1329,15 @@ impl Index {
                 let scan_range = &scan_range;
                 let handles: Vec<_> = (chunk..n)
                     .step_by(chunk)
-                    .map(|start| s.spawn(move || scan_range(start, (start + chunk).min(n))))
+                    .map(|start| {
+                        let run = move || scan_range(start, (start + chunk).min(n));
+                        (std::thread::Builder::new().spawn_scoped(s, run), run)
+                    })
                     .collect();
                 let mut heaps = vec![scan_range(0, chunk)];
-                heaps.extend(handles.into_iter().filter_map(|h| h.join().ok()));
+                for (worker, run) in handles {
+                    heaps.push(worker.ok().and_then(|h| h.join().ok()).unwrap_or_else(run));
+                }
                 heaps
             })
         };
@@ -1151,7 +1349,8 @@ impl Index {
             .flat_map(|h| h.into_iter().map(|Reverse((score, Reverse(i)))| (score, i)))
             .collect();
         all.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        all.truncate(limit);
+
+        let mut seen = HashSet::new();
         let mut out: Vec<Hit> = all
             .into_iter()
             .map(|(score, i)| {
@@ -1163,15 +1362,21 @@ impl Index {
                     score,
                 }
             })
+            .filter(|h| seen.insert(h.path.clone()))
+            .take(limit)
             .collect();
-        let mut seen = HashSet::new();
-        out.retain(|h| seen.insert(h.path.clone()));
         let mut m = None;
         let mut buf = Vec::new();
         let mut bytes = Vec::new();
+        let mut matches = Vec::new();
         for p in recent.order.iter().rev() {
-            if recent.present.get(p) != Some(&true)
-                || is_deleted(p)
+            if stale() {
+                return Vec::new();
+            }
+            let Some(&(kind, _)) = recent.present.get(p) else {
+                continue;
+            };
+            if kind == Kind::Missing
                 || scope.as_ref().is_some_and(|scope| {
                     !p.parent()
                         .is_some_and(|parent| scope.matches(&parent.to_string_lossy()))
@@ -1182,15 +1387,8 @@ impl Index {
             let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let path = p.to_string_lossy();
-            if seen.contains::<str>(&path) {
-                continue;
-            }
-            let Ok(meta) = std::fs::symlink_metadata(p) else {
-                continue;
-            };
-            let dir = meta.is_dir();
-            if meta.file_type().is_symlink() || (dirs_only && !dir) || !matches_ext(name, dir) {
+            let dir = kind == Kind::Folder;
+            if (dirs_only && !dir) || !matches_ext(name, dir) {
                 continue;
             }
             let score = if pattern.is_empty() {
@@ -1203,15 +1401,41 @@ impl Index {
             } else {
                 continue;
             };
+            let score = score as u32 * 4 + aligned_bonus(name, &lower, &words) + 40;
+            if out.len() < limit || score > out[limit - 1].score {
+                matches.push((score, p, name, dir));
+            }
+        }
+        matches.sort_by_key(|m| Reverse(m.0));
+        let originals = out.len();
+        let mut take = limit;
+        for (score, p, name, dir) in matches {
+            if stale() {
+                return Vec::new();
+            }
+            if take == 0 || (originals >= take && score <= out[take - 1].score) {
+                break;
+            }
+            if blocked(p)
+                || !std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_symlink() && m.is_dir() == dir)
+            {
+                continue;
+            }
             out.push(Hit {
-                path: path.into_owned(),
+                path: p.to_string_lossy().into_owned(),
                 name: name.to_string(),
                 dir,
-                score: score as u32 * 4 + aligned_bonus(name, &lower, &words) + 40,
+                score,
             });
+            take -= 1;
         }
-        out.sort_by_key(|a| std::cmp::Reverse(a.score));
-        out.truncate(limit);
+        if stale() {
+            return Vec::new();
+        }
+        if out.len() > originals {
+            out.sort_by_key(|a| std::cmp::Reverse(a.score));
+            out.truncate(limit);
+        }
         out
     }
 }
@@ -1241,6 +1465,168 @@ pub const SKIP: &[&str] = &[
     "out",
 ];
 
+/// The last browsed folder is shared by short-lived worker interpreters.
+pub(crate) mod folder {
+    use super::*;
+    use nucleo_matcher::pattern::Pattern;
+    use std::io;
+    use std::os::unix::fs::MetadataExt;
+    use std::time::Instant;
+
+    #[derive(PartialEq)]
+    pub struct Order {
+        pub hidden: bool,
+        pub folders_first: bool,
+        pub sort: String,
+        pub token: u64,
+    }
+
+    #[derive(Clone)]
+    pub struct Item {
+        pub name: String,
+        pub dir: bool,
+        pub size: i64,
+        pub mtime: i64,
+    }
+
+    impl Item {
+        pub fn metadata(&mut self, dir: &Path) {
+            if let Ok(m) = std::fs::metadata(dir.join(&self.name)) {
+                self.mtime = m.mtime();
+                if !self.dir {
+                    self.size = m.len() as i64;
+                }
+            }
+        }
+    }
+
+    pub fn stamp(dir: &Path) -> io::Result<String> {
+        let m = std::fs::metadata(dir)?;
+        if !m.is_dir() {
+            return Err(io::Error::other("This path is not a folder"));
+        }
+        Ok(format!(
+            "{}:{}:{}:{}:{}:{}",
+            m.dev(),
+            m.ino(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec()
+        ))
+    }
+
+    pub fn list(dir: &Path, order: &Order, stop: &dyn Fn() -> bool) -> io::Result<Vec<Item>> {
+        let mut items = Vec::new();
+        for e in std::fs::read_dir(dir)? {
+            if stop() {
+                return Err(io::Error::other("cancelled"));
+            }
+            let e = e?;
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
+            if !order.hidden && name.starts_with('.') {
+                continue;
+            }
+            let is_dir = match e.file_type() {
+                Ok(ft) if ft.is_symlink() => e.path().is_dir(),
+                Ok(ft) => ft.is_dir(),
+                Err(_) => false,
+            };
+            let mut item = Item {
+                name,
+                dir: is_dir,
+                size: -1,
+                mtime: 0,
+            };
+            if order.sort != "name" {
+                item.metadata(dir);
+            }
+            items.push(item);
+        }
+        items.sort_by_cached_key(|e| {
+            let field = match order.sort.as_str() {
+                "date" => e.mtime,
+                "size" => e.size,
+                _ => 0,
+            };
+            (
+                order.folders_first && !e.dir,
+                Reverse(field),
+                e.name.to_lowercase(),
+            )
+        });
+        Ok(items)
+    }
+
+    struct Cache {
+        dir: PathBuf,
+        stamp: String,
+        order: Order,
+        at: Instant,
+        items: Arc<Vec<Item>>,
+    }
+
+    static LAST: Mutex<Option<Cache>> = Mutex::new(None);
+
+    pub fn snapshot(
+        dir: &Path,
+        order: Order,
+        stop: &dyn Fn() -> bool,
+    ) -> io::Result<Arc<Vec<Item>>> {
+        let before = stamp(dir)?;
+        if let Some(c) = LAST.lock().unwrap().as_ref() {
+            if c.dir == dir && c.stamp == before && c.order == order && c.at.elapsed().as_secs() < 5
+            {
+                return Ok(c.items.clone());
+            }
+        }
+        let items = Arc::new(list(dir, &order, stop)?);
+        if before != stamp(dir)? {
+            return Err(io::Error::other("changed"));
+        }
+        if items.len() <= 50_000 && !stop() {
+            *LAST.lock().unwrap() = Some(Cache {
+                dir: dir.into(),
+                stamp: before,
+                order,
+                at: Instant::now(),
+                items: items.clone(),
+            });
+        }
+        Ok(items)
+    }
+
+    pub fn rank(items: &[Item], text: &str, limit: usize, stop: &dyn Fn() -> bool) -> Vec<usize> {
+        let pattern = Pattern::new(
+            text,
+            CaseMatching::Ignore,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+        );
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let mut chars = Vec::new();
+        let mut bytes = Vec::new();
+        let mut best = BinaryHeap::new();
+        for (i, e) in items.iter().enumerate() {
+            if i.is_multiple_of(256) && stop() {
+                return Vec::new();
+            }
+            let hay = filename(&e.name, &mut chars, &mut bytes, false);
+            if let Some(score) = pattern.score(hay, &mut matcher) {
+                let hit = (Reverse(score), i);
+                if best.len() < limit {
+                    best.push(hit);
+                } else if let Some(mut worst) = best.peek_mut().filter(|w| hit < **w) {
+                    *worst = hit;
+                }
+            }
+        }
+        best.into_sorted_vec().into_iter().map(|(_, i)| i).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1265,24 +1651,31 @@ mod tests {
         let rules = Arc::new(Rules::new(&opts));
         let index = Arc::new(Index::default());
         index.publish(scan(&rules, &|| false), None, None, false);
-        *index.opts.lock().unwrap() = Some((opts, rules));
+        *index.opts.lock().unwrap() = Some((opts, Some(rules)));
         let find = |query| index.search(query, 10, false);
 
         let parent = real.canonicalize().unwrap();
         let hits = find("ext:pdf");
         assert_eq!(hits.len(), 1);
         assert_eq!(Path::new(&hits[0].path), alias.join("folder/report.PDF"));
+        assert!(find("").is_empty());
+        let folders = index.search("", 10, true);
+        assert_eq!(folders.len(), 2);
+        assert!(folders.iter().all(|hit| hit.dir));
 
         let added = parent.join("added.png");
         fs::write(&added, b"png").unwrap();
-        assert!(index.touch(&[added.to_string_lossy().into_owned()]));
+        index.apply(0, HashSet::from([added.to_string_lossy().into_owned()]));
         assert_eq!(
             Path::new(&find("ext:png added")[0].path),
             alias.join("added.png"),
         );
 
         fs::remove_dir_all(parent.join("folder")).unwrap();
-        assert!(index.touch(&[parent.join("folder").to_string_lossy().into_owned()]));
+        index.apply(
+            0,
+            HashSet::from([parent.join("folder").to_string_lossy().into_owned()]),
+        );
         assert!(find("ext:pdf").is_empty());
         fs::remove_dir_all(scratch).unwrap();
     }
@@ -1304,6 +1697,152 @@ mod tests {
         fs::remove_file(root.join("report.pdf")).unwrap();
         let hits = index.search("report", 1, false);
         assert_eq!(hits[0].name, "report2.pdf");
+        fs::remove_dir_all(root).unwrap();
+    }
+    fn options(root: &Path) -> Options {
+        Options {
+            roots: vec![root.to_owned()],
+            skip: Vec::new(),
+            hidden: false,
+            limit: 100,
+            depth: 4,
+        }
+    }
+
+    #[test]
+    fn replacement_shadows_old_tree_and_respects_generation() {
+        let root = crate::paths::staging(&std::env::temp_dir()).unwrap();
+        let report = root.join("report");
+        fs::create_dir(&report).unwrap();
+        fs::write(report.join("old.pdf"), b"old").unwrap();
+        let opts = options(&root);
+        let rules = Arc::new(Rules::new(&opts));
+        let index = Index::default();
+        index.publish(scan(&rules, &|| false), None, None, false);
+        *index.opts.lock().unwrap() = Some((opts, Some(rules)));
+        fs::remove_dir_all(&report).unwrap();
+        fs::write(&report, b"new").unwrap();
+        let paths = HashSet::from([report.to_string_lossy().into_owned()]);
+        index.apply(1, paths.clone());
+        assert_eq!(index.search("report", 1, true).len(), 1);
+        index.apply(0, paths);
+        assert!(index.search("old.pdf", 1, false).is_empty());
+        assert!(index.search("report", 1, true).is_empty());
+        assert!(!index.search("report", 1, false)[0].dir);
+        let ticket = index.ticket(0);
+        index.ticket(0);
+        assert!(index.search_as("report", 1, false, Some(ticket)).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn roots_limits_and_snapshot_corruption() {
+        let root = crate::paths::staging(&std::env::temp_dir()).unwrap();
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::create_dir(root.join("Example.APP")).unwrap();
+        fs::write(root.join("Example.APP/hidden.pdf"), b"").unwrap();
+        fs::write(nested.join("invoice.pdf"), b"").unwrap();
+        fs::write(root.join("invoice2.pdf"), b"").unwrap();
+        let mut opts = options(&root);
+        opts.roots
+            .extend([nested.clone(), nested.clone(), root.join("missing")]);
+        let tree = scan(&Rules::new(&opts), &|| false);
+        assert_eq!(tree.entries.len() - tree.roots.len(), 4);
+        assert_eq!(tree.unavailable.len(), 1);
+        let cache = root.join("test.bin");
+        save(&cache, 1, &tree).unwrap();
+        assert!(load(&cache, 2, &opts).is_none());
+        let index = Index::default();
+        index.publish(load(&cache, 1, &opts).unwrap(), None, None, true);
+        assert_eq!(index.search("invoice", 2, false).len(), 2);
+        let mut data = fs::read(&cache).unwrap();
+        let pos = data.windows(7).position(|w| w == b"invoice").unwrap();
+        data[pos] ^= 1;
+        fs::write(&cache, &data).unwrap();
+        assert!(load(&cache, 1, &opts).is_none());
+        fs::write(&cache, &data[..pos]).unwrap();
+        assert!(load(&cache, 1, &opts).is_none());
+        opts.limit = 1;
+        assert!(scan(&Rules::new(&opts), &|| false).truncated);
+        opts.roots.clear();
+        assert!(scan(&Rules::new(&opts), &|| false).entries.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reconcile_overflow_and_keep_changes_during_scan() {
+        let mut changes = recents::Recent::default();
+        for i in 0..5001 {
+            changes.put(PathBuf::from(format!("/file{i}")), Kind::File);
+        }
+        assert!(changes.overflow > 0);
+        let covered = changes.version;
+        changes.put(PathBuf::from("/file4000"), Kind::Missing);
+        changes.covered(covered);
+        assert_eq!(changes.overflow, 0);
+        assert_eq!(changes.order, [PathBuf::from("/file4000")]);
+        assert!(changes.present[Path::new("/file4000")].0 == Kind::Missing);
+    }
+
+    #[test]
+    fn directory_snapshot_reuses_names_and_invalidates_changes() {
+        let dir = crate::paths::staging(&std::env::temp_dir()).unwrap();
+        fs::write(dir.join("Zulu"), b"").unwrap();
+        fs::write(dir.join(".hidden"), b"").unwrap();
+        fs::write(dir.join("alpha"), b"").unwrap();
+        let fetch = |token| {
+            folder::snapshot(
+                &dir,
+                folder::Order {
+                    hidden: false,
+                    folders_first: false,
+                    sort: "name".into(),
+                    token,
+                },
+                &|| false,
+            )
+            .unwrap()
+        };
+        let a = fetch(1);
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0].name, "alpha");
+        assert!(Arc::ptr_eq(&a, &fetch(1)));
+        assert_eq!(folder::rank(&a, "zl", 1, &|| false), vec![1]);
+        assert!(!Arc::ptr_eq(&a, &fetch(2)));
+        fs::write(dir.join("beta"), b"").unwrap();
+        assert_eq!(fetch(2).len(), 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn queued_events_publish_then_reconfigure_to_empty() {
+        use std::sync::mpsc;
+        let root = crate::paths::staging(&std::env::temp_dir()).unwrap();
+        let mut index = Index::default();
+        let (send, recv) = mpsc::channel();
+        index.on_publish(move || {
+            let _ = send.send(());
+        });
+        let index = Arc::new(index);
+        let mut opts = options(&root);
+        fs::write(root.join("one.txt"), b"").unwrap();
+        let wait = |q: &str| {
+            while index.search(q, 1, false).is_empty() {
+                recv.recv_timeout(std::time::Duration::from_secs(3))
+                    .unwrap();
+            }
+        };
+        index.configure(opts.clone());
+        wait("one");
+        let two = root.join("two.txt");
+        fs::write(&two, b"").unwrap();
+        assert!(index.touch(&[two.to_string_lossy().into_owned()]));
+        wait("two");
+        opts.roots.clear();
+        index.configure(opts);
+        assert!(index.search("ext:txt", 10, false).is_empty());
+        index.stop();
         fs::remove_dir_all(root).unwrap();
     }
 }

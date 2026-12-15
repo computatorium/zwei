@@ -241,11 +241,22 @@ extension Host {
             }
             return ["moved": out]
         }
+        on("files.reveal") { a in
+            let paths = (a["paths"] as? [String] ?? []).filter { !$0.isEmpty }
+            guard !paths.isEmpty else { return false }
+            NSWorkspace.shared.activateFileViewerSelecting(paths.map(url))
+            return true
+        }
         on("files.choose") { a in
             DispatchQueue.main.async {
                 let p = NSOpenPanel()
                 p.canChooseDirectories = a.bool("dir", true)
                 p.canChooseFiles = !a.bool("dir", true)
+                if p.canChooseFiles, let types = a["types"] as? [String], !types.isEmpty {
+                    p.allowedContentTypes = types.compactMap { name in
+                        UTType(name) ?? UTType(filenameExtension: name.trimmingCharacters(in: CharacterSet(charactersIn: ".")))
+                    }
+                }
                 p.canCreateDirectories = true
                 p.allowsMultipleSelection = a.bool("multi")
                 p.prompt = a.str("prompt").ifEmpty("Choose")
@@ -290,8 +301,13 @@ extension Host {
         }
         on("files.wallpaper") { a in
             let u = url(a.str("path"))
-            for s in NSScreen.screens { try? NSWorkspace.shared.setDesktopImageURL(u, for: s, options: [:]) }
-            return true
+            let screens = NSScreen.screens
+            var success = !screens.isEmpty
+            for s in screens {
+                do { try NSWorkspace.shared.setDesktopImageURL(u, for: s, options: [:]) }
+                catch { success = false }
+            }
+            return success
         }
         on("files.cutout") { a in
             work(a) {

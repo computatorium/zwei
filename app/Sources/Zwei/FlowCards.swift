@@ -76,6 +76,7 @@ final class BlockTip {
         let screen = NSScreen.screens.first { $0.frame.intersects(r) }?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         var x = r.maxX + UI.Space.s
         if x + size.width > screen.maxX { x = r.minX - UI.Space.s - size.width }
+        x = max(screen.minX, min(screen.maxX - size.width, x))
         let y = min(max(r.maxY - size.height, screen.minY), screen.maxY - size.height)
         panel.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
     }
@@ -155,7 +156,13 @@ private final class TipCard: DrawnView {
 final class CodeCard: DrawnView {
     static let width: CGFloat = 260
     static let lines = 6
-    var code = "" { didSet { needsDisplay = true } }
+    private var rows: [Substring] = []
+    var code = "" {
+        didSet {
+            rows = code.split(separator: "\n", maxSplits: Self.lines, omittingEmptySubsequences: false)
+            needsDisplay = true
+        }
+    }
     var onOpen: (() -> Void)?
 
     override init(frame: NSRect) {
@@ -175,9 +182,9 @@ final class CodeCard: DrawnView {
 
     static func mono() -> NSFont { UI.textStyle("mono", size: UI.Size.caption).font }
 
-    static func height(_ code: String) -> CGFloat {
-        let n = min(lines, max(1, code.split(separator: "\n", omittingEmptySubsequences: false).count))
-        return UI.Space.s * 2 + UI.lineHeight(Theme.current.font(UI.Size.caption, .semibold)) + UI.Space.xs + CGFloat(n) * UI.lineHeight(mono())
+    var height: CGFloat {
+        let n = min(Self.lines, max(1, rows.count))
+        return UI.Space.s * 2 + UI.lineHeight(Theme.current.font(UI.Size.caption, .semibold)) + UI.Space.xs + CGFloat(n) * UI.lineHeight(Self.mono())
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -196,7 +203,6 @@ final class CodeCard: DrawnView {
         let head = t.font(UI.Size.caption, .semibold), hh = UI.lineHeight(head)
         UI.text("Lua", in: NSRect(x: pad, y: UI.Space.s, width: w, height: hh), font: head, color: t.dim)
         let mono = Self.mono(), lh = UI.lineHeight(mono)
-        let rows = code.split(separator: "\n", omittingEmptySubsequences: false)
         for (i, row) in rows.prefix(Self.lines).enumerated() {
             let more = i == Self.lines - 1 && rows.count > Self.lines
             UI.text(more ? "…" : String(row), in: NSRect(x: pad, y: UI.Space.s + hh + UI.Space.xs + CGFloat(i) * lh, width: w, height: lh),

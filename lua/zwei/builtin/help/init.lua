@@ -66,7 +66,7 @@ return {
       min_query = 4, debounce = 0.08, query = ask },
   },
   commands = {
-    { "Zwei Help", icon = "symbol:questionmark.circle", keywords = { "manual", "docs", "documentation", "guide" },
+    { "Zwei Help", icon = "symbol:questionmark.circle", keywords = { "user manual", "docs", "documentation", "guide", "features" },
       alias = "help", run = function() help.open("") end },
     { "Lua API Reference", icon = "symbol:book", keywords = { "docs", "api", "lua", "reference" },
       run = function() help.open("api") end },

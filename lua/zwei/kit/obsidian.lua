@@ -6,9 +6,10 @@ local function vaults()
   local raw = zwei.fs.read(zwei.path.expand("~/Library/Application Support/obsidian/obsidian.json"))
   local data = raw and zwei.json.decode(raw) or {}
   local out = {}
-  for id, v in pairs(data.vaults or {}) do
-    if v.path and zwei.fs.exists(v.path) then
-      out[#out + 1] = { id = id, name = zwei.path.base(v.path), path = v.path, open = v.open == true, time = (v.ts or 0) / 1000 }
+  if type(data) ~= "table" or type(data.vaults) ~= "table" then return out end
+  for id, v in pairs(data.vaults) do
+    if type(v) == "table" and type(v.path) == "string" and zwei.fs.exists(v.path) then
+      out[#out + 1] = { id = id, name = zwei.path.base(v.path), path = v.path, open = v.open == true, time = (tonumber(v.ts) or 0) / 1000 }
     end
   end
   table.sort(out, function(a, b)
@@ -25,7 +26,7 @@ local function vault(name)
   error(name and ("no Obsidian vault named " .. name) or "no Obsidian vaults found", 0)
 end
 
-local function go(action, q) zwei.open(zwei.url.build("obsidian://" .. action, q)) end
+local function go(action, q) u.need(zwei.open(zwei.url.build("obsidian://" .. action, q)), "Could not open Obsidian") end
 
 local function markdown(path)
   local rows, err = zwei.store.cache("obsidian.notes:" .. path, 30, function()
@@ -54,16 +55,19 @@ end
 
 local function notes(v, query)
   local files = markdown(v.path)
-  local matched, rest = {}, {}
+  local matched, titles = {}, {}
   if query and query ~= "" then
     local q = query:lower()
     for _, f in ipairs(files) do
-      if zwei.path.stem(f):lower():find(q, 1, true) then matched[#matched + 1] = f else rest[#rest + 1] = f end
+      if zwei.path.stem(f):lower():find(q, 1, true) then
+        matched[#matched + 1], titles[f] = f, true
+        if #matched == 400 then break end
+      end
     end
-    if #matched < 400 and #rest > 0 then
+    if #matched < 400 and #matched < #files then
       local hits = content(v.path, query)
-      for _, f in ipairs(rest) do
-        if hits[f] then matched[#matched + 1] = f end
+      for _, f in ipairs(files) do
+        if hits[f] and not titles[f] then matched[#matched + 1] = f end
         if #matched >= 400 then break end
       end
     end
@@ -81,6 +85,9 @@ local function note(n)
   return {
     title = n.title, subtitle = n.vault .. " · " .. n.rel, file = n.path, icon = "symbol:doc.richtext",
     run = function() go("open", { vault = n.vault_id, file = n.rel }) end,
+    actions = { { "Copy Obsidian Link", key = "cmd+shift+c", icon = "symbol:link", run = function()
+      zwei.clip.copy(zwei.url.build("obsidian://open", { vault = n.vault_id, file = n.rel }))
+    end } },
   }
 end
 

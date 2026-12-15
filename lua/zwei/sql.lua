@@ -34,9 +34,7 @@ end
 
 ---Rows from a read-only snapshot of another app's database, then close it; `{}` when there is no such file.
 function M.read(path, sql, params)
-  path = zwei.path.expand(path)
-  if not zwei.fs.exists(path) then return {} end
-  local db <close> = M.open(path, { copy = true, readonly = true })
+  local db <close> = M.open(path, { copy = true, readonly = true, _optional = true })
   return db:query(sql, params)
 end
 

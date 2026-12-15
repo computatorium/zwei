@@ -86,7 +86,8 @@ enum Motion {
 
     /// Brings in new content by opacity alone. A transition snapshot would stretch if the layer resizes mid-fade.
     static func fade(_ layer: CALayer?, _ dur: Double? = nil, from: Float = 0.35) {
-        guard on, let layer else { return }
+        guard let layer else { return }
+        guard on else { layer.removeAnimation(forKey: "fade"); return }
         let a = CABasicAnimation(keyPath: "opacity")
         a.fromValue = layer.animation(forKey: "fade") == nil ? from : layer.presentation()?.opacity ?? from
         a.toValue = layer.opacity
@@ -97,7 +98,8 @@ enum Motion {
 
     /// Cross-fades old content into new; only for layers that keep their size meanwhile.
     static func crossfade(_ layer: CALayer?, _ dur: Double? = nil) {
-        guard on, let layer else { return }
+        guard let layer else { return }
+        guard on else { layer.removeAnimation(forKey: "fade"); return }
         let t = CATransition()
         t.type = .fade
         t.duration = dur ?? feel.xfade
@@ -108,7 +110,11 @@ enum Motion {
     /// Brings new content in. A cross-fade would snapshot the old rows and stretch them while the panel resizes,
     /// so only the incoming layer animates: opacity and a short slide, both on the compositor.
     static func slide(_ layer: CALayer?, _ dir: CGFloat) {
-        guard on, let layer else { return }
+        guard let layer else { return }
+        guard on else {
+            for key in ["enter", "slide", "fade"] { layer.removeAnimation(forKey: key) }
+            return
+        }
         let f = feel
         let o = CABasicAnimation(keyPath: "opacity")
         o.fromValue = layer.animation(forKey: "enter") == nil ? 0 : layer.presentation()?.opacity ?? 0
@@ -138,7 +144,7 @@ final class Fader: NSObject {
     static func run(_ w: NSWindow, to: CGFloat, _ dur: Double, out: Bool, done: (() -> Void)? = nil) {
         let id = ObjectIdentifier(w)
         live[id]?.stop()
-        guard dur > 0, w.alphaValue != to, let v = w.contentView else { w.alphaValue = to; done?(); return }
+        guard dur.isFinite, dur > 0, w.alphaValue != to, let v = w.contentView else { w.alphaValue = to; done?(); return }
         let f = Fader()
         f.window = w; f.id = id; f.from = w.alphaValue; f.to = to; f.dur = dur; f.out = out; f.done = done
         f.start = CACurrentMediaTime()
@@ -146,6 +152,11 @@ final class Fader: NSObject {
         l.add(to: .main, forMode: .common)
         f.link = l
         live[id] = f
+        // Display links can pause when the window is occluded or switches Spaces.
+        DispatchQueue.main.asyncAfter(deadline: .now() + dur + 0.12) { [weak f] in
+            guard let f, let link = f.link else { return }
+            f.tick(link)
+        }
     }
 
     static func cancel(_ w: NSWindow) { live[ObjectIdentifier(w)]?.stop() }
@@ -158,6 +169,7 @@ final class Fader: NSObject {
     }
 
     @objc private func tick(_ l: CADisplayLink) {
+        guard link === l else { return }
         guard let w = window else { stop(); return }
         let p = min(1, (CACurrentMediaTime() - start) / dur)
         let e = out ? 1 - pow(1 - p, 3) : p * p
@@ -183,15 +195,22 @@ final class FrameTransition: NSObject {
     init(_ w: NSWindow) { window = w }
 
     func animate(to frame: NSRect, duration: Double, in view: NSView) {
-        guard let w = window, !running || frame != target else { return }
+        guard let w = window else { stop(); return }
+        let immediate = !duration.isFinite || duration <= 0 || w.frame == frame
+        guard immediate || !running || frame != target else { return }
         source = w.frame
         target = frame
+        if immediate { finish(w); return }
         start = CACurrentMediaTime()
         self.duration = duration
         if link == nil {
             let l = view.displayLink(target: self, selector: #selector(tick))
             l.add(to: .main, forMode: .common)
             link = l
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.12) { [weak self, start] in
+            guard let self, self.start == start, self.running else { return }
+            if let window = self.window { self.finish(window) } else { self.stop() }
         }
     }
 
@@ -201,9 +220,22 @@ final class FrameTransition: NSObject {
         onDone = nil
     }
 
+    private func finish(_ w: NSWindow) {
+        let done = onDone
+        stop()
+        if target != w.frame {
+            w.setFrame(target, display: false)
+            onStep?()
+        }
+        w.invalidateShadow()
+        done?()
+    }
+
     @objc private func tick(_ link: CADisplayLink) {
+        guard self.link === link else { return }
         guard let w = window else { stop(); return }
-        let fraction = min(1, (CACurrentMediaTime() - start) / duration)
+        let fraction = (CACurrentMediaTime() - start) / duration
+        if fraction >= 1 { finish(w); return }
         let progress = CGFloat(1 - pow(1 - fraction, 3))
         let scale = max(1, w.backingScaleFactor)
         func pixel(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
@@ -212,16 +244,10 @@ final class FrameTransition: NSObject {
         let height = pixel(blend(source.height, target.height))
         let top = pixel(blend(source.maxY, target.maxY))
         let left = pixel(blend(source.midX, target.midX) - width / 2)
-        let frame = fraction < 1 ? NSRect(x: left, y: top - height, width: width, height: height) : target
+        let frame = NSRect(x: left, y: top - height, width: width, height: height)
         if frame != w.frame {
             w.setFrame(frame, display: false)
             onStep?()
-        }
-        if fraction >= 1 {
-            let done = onDone
-            stop()
-            w.invalidateShadow()
-            done?()
         }
     }
 }

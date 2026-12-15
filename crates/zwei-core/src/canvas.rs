@@ -54,7 +54,7 @@ pub struct Canvas {
     drawing: Cell<bool>,
     pub size: Cell<(f32, f32)>,
     pub mouse: Cell<(f32, f32)>,
-    ctm: RefCell<Vec<Ctm>>,
+    stack: RefCell<Vec<(Ctm, bool)>>,
     palette: RefCell<HashMap<String, Color>>,
 }
 
@@ -78,14 +78,23 @@ impl Canvas {
         if self.drawing.replace(true) {
             return Ok(false);
         }
-        self.rec.borrow_mut().clear();
-        *self.ctm.borrow_mut() = vec![IDENTITY];
+        {
+            let mut buffer = self.rec.borrow_mut();
+            if buffer.capacity() > 1 << 20 && buffer.len() < buffer.capacity() / 4 {
+                buffer.shrink_to(64 * 1024);
+            }
+            buffer.clear();
+            let mut stack = self.stack.borrow_mut();
+            stack.clear();
+            stack.push((IDENTITY, true));
+        }
         self.palette.borrow_mut().clear();
         self.size.set((w, h));
         let res = {
             let _done = Done(&self.drawing);
             draw()
         };
+        self.stack.borrow_mut().clear();
         std::mem::swap(&mut *self.rec.borrow_mut(), &mut *self.out.borrow_mut());
         res
     }
@@ -99,12 +108,16 @@ impl Canvas {
         Ok(Buf(self.rec.borrow_mut()))
     }
 
-    fn top(&self) -> Ctm {
-        self.ctm.borrow().last().copied().unwrap_or(IDENTITY)
+    fn top(&self) -> (Ctm, bool) {
+        self.stack
+            .borrow()
+            .last()
+            .copied()
+            .unwrap_or((IDENTITY, true))
     }
 
     fn concat(&self, m: Ctm) {
-        if let Some(t) = self.ctm.borrow_mut().last_mut() {
+        if let Some((t, _)) = self.stack.borrow_mut().last_mut() {
             let c = *t;
             *t = [
                 m[0] * c[0] + m[1] * c[2],
@@ -118,13 +131,28 @@ impl Canvas {
     }
 
     fn local(&self, x: f32, y: f32) -> (f32, f32) {
-        let [a, b, c, d, tx, ty] = self.top();
+        let [a, b, c, d, tx, ty] = self.top().0;
         let det = a * d - b * c;
-        if det.abs() < 1e-9 {
-            return (x, y);
+        if !det.is_finite() || det.abs() < 1e-9 {
+            return (-1e9, -1e9);
         }
         let (px, py) = (x - tx, y - ty);
         ((d * px - c * py) / det, (a * py - b * px) / det)
+    }
+
+    fn over(&self, x: f32, y: f32, w: f32, h: f32, radius: f32) -> bool {
+        let (mx, my) = self.mouse.get();
+        let (px, py) = self.local(mx, my);
+        if !self.top().1 || !(px >= x && px < x + w && py >= y && py < y + h) {
+            return false;
+        }
+        let r = radius.min(w.min(h) / 2.);
+        if r <= 0. {
+            return true;
+        }
+        let dx = (px - x - w / 2.).abs() - (w / 2. - r);
+        let dy = (py - y - h / 2.).abs() - (h / 2. - r);
+        dx.max(0.).powi(2) + dy.max(0.).powi(2) <= r * r
     }
 
     fn resolve(&self, c: Color) -> Color {
@@ -185,11 +213,11 @@ impl Buf<'_> {
             Color::Rgba(v) => {
                 self.u8(0);
                 for x in v {
-                    self.0.extend_from_slice(&x.to_le_bytes());
+                    self.f(x.clamp(0.0, 1.0) as f64);
                 }
             }
             Color::Token(name, a) => {
-                self.u8(1).f(*a as f64).s(name);
+                self.u8(1).f(a.clamp(0.0, 1.0) as f64).s(name);
             }
         }
         self
@@ -341,32 +369,15 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         Option<String>,
         Option<String>
     )| {
-        let (mut size, mut weight, mut design) = (13.0, weight, design);
-        match &a {
-            LV::String(s) => match s.to_string_lossy().as_str() {
-                "title" => (size, weight) = (20.0, weight.or(Some("semibold".into()))),
-                "headline" => (size, weight) = (14.0, weight.or(Some("semibold".into()))),
-                "caption" => size = 11.0,
-                "mono" => (size, design) = (12.0, Some("mono".into())),
-                _ => {}
-            },
-            other => size = num(Some(other)).unwrap_or(13.0),
-        }
-        let w = match weight.as_deref() {
-            Some("medium") => 1,
-            Some("semibold") => 2,
-            Some("bold") => 3,
-            Some("light") => 4,
-            Some("heavy") => 5,
-            _ => 0,
+        let style = match &a {
+            LV::String(s) => s.to_string_lossy(),
+            _ => String::new(),
         };
-        let d = match design.as_deref() {
-            Some("mono") => 1,
-            Some("rounded") => 2,
-            Some("serif") => 3,
-            _ => 0,
-        };
-        b.op(op::FONT).f(size).u8(w).u8(d);
+        b.op(op::FONT)
+            .f(num(Some(&a)).unwrap_or_default())
+            .s(&style)
+            .s(weight.as_deref().unwrap_or_default())
+            .s(design.as_deref().unwrap_or_default());
     });
     draw!("shadow", |c, b, args: MultiValue| {
         let args: Vec<LV> = args.into_iter().collect();
@@ -380,12 +391,12 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     });
     draw!("push", |c, b, _a: ()| {
         let top = c.top();
-        c.ctm.borrow_mut().push(top);
+        c.stack.borrow_mut().push(top);
         b.op(op::PUSH);
     });
     draw!("pop", |c, b, _a: ()| {
-        if c.ctm.borrow().len() > 1 {
-            c.ctm.borrow_mut().pop();
+        if c.stack.borrow().len() > 1 {
+            c.stack.borrow_mut().pop();
             b.op(op::POP);
         }
     });
@@ -403,7 +414,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         c.concat([sx as f32, 0.0, 0.0, sy as f32, 0.0, 0.0]);
         b.op(op::SCALE).fs(&[sx, sy]);
     });
-    draw!("clip", |_c,
+    draw!("clip", |c,
                    b,
                    (x, y, w, h, r): (
         f64,
@@ -412,7 +423,12 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         f64,
         Option<f64>
     )| {
-        b.op(op::CLIP).fs(&[x, y, w, h, r.unwrap_or(0.0)]);
+        let r = r.unwrap_or(0.0);
+        let hit = c.over(x as f32, y as f32, w as f32, h as f32, r as f32);
+        if let Some(top) = c.stack.borrow_mut().last_mut() {
+            top.1 = hit;
+        }
+        b.op(op::CLIP).fs(&[x, y, w, h, r]);
     });
 
     draw!("rect", |_c,
@@ -553,7 +569,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         Option<f64>,
         Option<Table>
     )| {
-        let [a, bb, cc, d, tx, ty] = c.top().map(f64::from);
+        let [a, bb, cc, d, tx, ty] = c.top().0.map(f64::from);
         let (gx, gy) = (a * x + cc * y + tx, bb * x + d * y + ty);
         let (w, h, r) = (w * a.abs(), h * d.abs(), r.map(|r| r * a.abs()));
         let clear = opt::<String>(&o, "style").as_deref() == Some("clear");
@@ -598,9 +614,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     g.raw_set(
         "over",
         lua.create_function(move |_, (x, y, w, h): (f32, f32, f32, f32)| {
-            let (mx, my) = s.canvas.mouse.get();
-            let (lx, ly) = s.canvas.local(mx, my);
-            Ok(lx >= x && lx < x + w && ly >= y && ly < y + h)
+            Ok(s.canvas.over(x, y, w, h, 0.0))
         })?,
     )?;
     let s = st.clone();
@@ -614,4 +628,40 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
 
     lua.globals().raw_set("_zwei_gfx", g)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hit_testing_respects_transforms_clips_and_frame_boundaries() {
+        let canvas = Canvas::default();
+        canvas.mouse.set((11., 11.));
+        canvas
+            .record(20., 20., || {
+                canvas.concat([1., 0., 0., 1., 10., 10.]);
+                assert!(canvas.over(0., 0., 10., 10., 0.));
+                assert!(!canvas.over(0., 0., 10., 10., 5.));
+                assert!(!canvas.over(0., 0., 1., 1., 0.));
+                canvas.stack.borrow_mut().push((IDENTITY, false));
+                assert!(!canvas.over(0., 0., 20., 20., 0.));
+                canvas.stack.borrow_mut().pop();
+                assert!(canvas.over(0., 0., 10., 10., 0.));
+                Ok(false)
+            })
+            .unwrap();
+        assert!(!canvas.over(0., 0., 10., 10., 0.));
+    }
+
+    #[test]
+    fn rgba_is_finite_and_in_range() {
+        let list = RefCell::new(Vec::new());
+        Buf(list.borrow_mut()).color(&Color::Rgba([f32::NAN, -2., 2., f32::INFINITY]));
+        let bytes = list.borrow();
+        assert_eq!(bytes.len(), 17);
+        for &chunk in bytes[1..].as_chunks::<4>().0 {
+            assert!((0.0..=1.0).contains(&f32::from_le_bytes(chunk)));
+        }
+    }
 }

@@ -35,9 +35,9 @@ function zwei.gfx.dash(on, off) end
 function zwei.gfx.cap(cap) end
 ---@param join "miter"|"round"|"bevel"
 function zwei.gfx.join(join) end
----@param size number|"title"|"headline"|"caption"|"mono"
+---@param size number|"title"|"headline"|"caption"|"mono"|"digits"|"label"
 ---@param weight "light"|"regular"|"medium"|"semibold"|"bold"|"heavy"?
----@param design "rounded"|"mono"|"serif"?
+---@param design string? "rounded", "mono", "serif" or a font name
 function zwei.gfx.font(size, weight, design) end
 ---@param blur number? omit to turn shadows off
 function zwei.gfx.shadow(blur, dx, dy, color) end
@@ -95,6 +95,8 @@ function zwei.gfx.fit(w, h, bw, bh) end
 function zwei.gfx.ring(x, y, r, frac, opts) end
 function zwei.gfx.redraw() end
 
+---Use key to preserve control identity when reordering siblings. Controls with bind infer a key.
+---Nodes accept w, h, grow, hidden, opacity, tip, label, enabled and disabled (boolean or reason).
 ---@class zwei.ui
 zwei.ui = {}
 ---@return table
@@ -109,24 +111,29 @@ function zwei.ui.scroll(spec) end
 ---@return table
 function zwei.ui.pad(spec) end
 function zwei.ui.section(spec) end
----@param spec string|{[1]: string, style: "title"|"headline"|"body"|"caption"|"label"|"mono"|"digits"?, size: number?, weight: string?, color: zwei.Color?, lines: integer?, align: string?}
+---@param spec string|{[1]: string, style: "title"|"headline"|"body"|"caption"|"label"|"mono"|"digits"?, size: number?, weight: string?, design: string?, color: zwei.Color?, selectable: boolean?, lines: integer?, align: string?}
 ---@return table
 function zwei.ui.text(spec) end
 function zwei.ui.icon(spec) end
 function zwei.ui.spacer(spec) end
-function zwei.ui.divider() end
----@param spec {[1]: string, icon: zwei.Icon?, style: "push"|"glass"|"primary"|"plain"?, on: fun(self)?, menu: zwei.Action[]?}
+---@param spec table?
+function zwei.ui.divider(spec) end
+---@param spec {[1]: string, icon: zwei.Icon?, style: "push"|"glass"|"primary"|"plain"?, on: fun(self)?, menu: zwei.Action[]?, key: string?, label: string?, enabled: boolean?, disabled: boolean|string?}
 function zwei.ui.button(spec) end
 ---@param spec {[1]: string?, value: boolean?, bind: string|table?, on: fun(v: boolean)?}
 function zwei.ui.toggle(spec) end
+---@param spec {[1]: string?, value: number?, bind: string|table?, min: number?, max: number?, step: number?, format: fun(v:number):string?, on: fun(v: number)?, enabled: boolean?}
 function zwei.ui.slider(spec) end
----@param spec {[1]: string?, value: number?, bind: string|table?, min: number?, max: number?, step: number?, unit: string?, on: fun(v: number)?}
+---@param spec {[1]: string?, value: number?, bind: string|table?, min: number?, max: number?, step: number?, unit: string?, integer: boolean?, on: fun(v: number)?}
 function zwei.ui.stepper(spec) end
----@param spec {[1]: string?, value: number?, bind: string|table?, on: fun(secs: number)?}
+---@param spec {[1]: string?, value: number?, bind: string|table?, min: number?, max: number?, step: number?, on: fun(secs: number)?}
 function zwei.ui.duration(spec) end
 function zwei.ui.picker(spec) end
 function zwei.ui.segmented(spec) end
+---By default on runs when editing ends. Set submit_on_return to submit only on Return.
+---@param spec string|{key: string?, label: string?, focus: boolean?, placeholder: string?, value: string?, bind: string|table?, mono: boolean?, enabled: boolean?, submit_on_return: boolean?, change: fun(value:string)?, on: fun(value:string)?}
 function zwei.ui.field(spec) end
+---@param spec {key: string?, label: string?, focus: boolean?, value: string?, bind: string|table?, editable: boolean?, enabled: boolean?, on: fun(value:string)?}
 function zwei.ui.editor(spec) end
 function zwei.ui.progress(spec) end
 function zwei.ui.hotkey(spec) end
@@ -135,7 +142,7 @@ function zwei.ui.color(spec) end
 ---@param extra table? fields merged into the control spec
 ---@return table
 function zwei.ui.option(key, extra) end
----@param spec {draw: fun(w: number, h: number), w: number?, h: number?, animate: boolean?, mousepressed: fun(x, y, button, e)?}
+---@param spec {draw: fun(w: number, h: number), w: number?, h: number?, animate: boolean?, focus: boolean?, menu: zwei.Action[]?, mousepressed: fun(x, y, button, e)?, dragmoved: fun(x, y, button, e):boolean?, dropped: fun(payload, x, y):boolean?}
 function zwei.ui.canvas(spec) end
 ---@param spec {[1]: number, size: number?, label: string?, color: zwei.Color?}
 function zwei.ui.ring(spec) end
@@ -148,6 +155,8 @@ function zwei.ui.ring(spec) end
 ---@field levels table<string, {depth: integer, noise: number?, budget: number?}>?
 ---@field looks table<string, table<string, zwei.Color>>?
 ---@field fall boolean? pieces drop in with a bounce
+---@field resume boolean? resume unfinished games within this session when enabled in Settings
+---@field actions fun(s: table, moves: string[]): zwei.Action[]? extra game menu actions
 ---@field start fun(): table
 ---@field moves fun(s: table): any[]
 ---@field play fun(s: table, move: any): table
@@ -183,4 +192,5 @@ function zwei.game.board(spec) end
 ---@async
 function zwei.game.search(opts, cb) end
 ---@param g zwei.Game
-function zwei.game.play(g) end
+---@param opts {opponent: "computer"|"friend"}? choose an opponent for this game without changing the default
+function zwei.game.play(g, opts) end

@@ -2,155 +2,190 @@ local time <const> = zwei.time
 local TIMER <const> = "symbol:timer"
 local WATCH <const> = "symbol:stopwatch"
 local MAX <const> = 3e9
-local HINT <const> = "Seconds, 7m30s, or 7:30"
-local INVALID <const> = "Enter a duration greater than zero"
+local HINT <const> = "7m30s, 7:30 or 5m called Tea"
 local INACTIVE <const> = "Timer is no longer active"
-local MINUTES <const> = { 1, 3, 5, 10, 15, 25, 30, 45, 60 }
 
-local S = {}
-local alarm
-local views = {}
 local saved = zwei.store("countdown")
+local timers, watch, done, alarm = {}, nil, nil, nil
+local views, tick = {}, nil
 
 local function validate(v, max)
   local secs, err = time.parse(v, { max = max })
   if not secs then return nil, err end
-  if secs <= 0 then return nil, INVALID end
+  if secs <= 0 then return nil, "Enter a duration greater than zero" end
   return secs
 end
 
-local function running() return S.cd and S.cd:running() or S.running == true end
-
-local function persist()
-  saved.state = S.mode == "watch" and { mode = "watch", acc = S.acc, laps = S.laps, running = S.running, t0 = S.t0 } or nil
+local function duration(text)
+  if type(text) == "string" then
+    local value, name = text:match("^(.-)%s+called%s+(.+)$")
+    if value then
+      local secs, err = validate(value, MAX)
+      return secs, err, name
+    end
+  end
+  return validate(text, MAX)
 end
 
-local function update()
-  persist()
-  zwei.refresh("countdown")
+local function nearest()
+  local best
+  for _, t in ipairs(timers) do
+    if t.cd.ends and (not best or t.cd.ends < best.cd.ends) then best = t end
+  end
+  return best
+end
+
+local function refresh()
   for _, source in pairs(views) do zwei.refresh(source) end
 end
 
-local function left() return S.cd and math.max(0, S.cd:left()) or 0 end
-local function elapsed() return S.acc + (S.running and math.max(0, zwei.timer.wall() - S.t0) or 0) end
-local function timer_label() return time.fmt(math.ceil(left()), "clock") end
-local function watch_label() return time.fmt(math.floor(elapsed()), "clock") end
-
-local function replace(state)
-  if S.cd then S.cd:stop() end
-  if alarm then alarm:stop() end
-  S, alarm = state, nil
-  update()
+local function ticking()
+  if next(views) and (nearest() or watch and watch.running) then
+    tick = tick or zwei.timer.every(1, refresh)
+  elseif tick then
+    tick:stop()
+    tick = nil
+  end
 end
 
-local function finish(total)
-  replace { mode = "done" }
-  alarm = zwei.timer.after(30, function() replace {} end)
-  zwei.notify { title = "Timer done", body = time.fmt(total, "clock") .. " timer finished" }
+local function update()
+  local list = {}
+  for i, t in ipairs(timers) do list[i] = { name = t.name, state = t.cd:_state() } end
+  saved.timers, saved.state = #list > 0 and list or nil, watch
+  zwei.refresh("countdown")
+  ticking()
+  refresh()
+end
+
+local function elapsed()
+  return watch.acc + (watch.running and math.max(0, zwei.timer.wall() - watch.t0) or 0)
+end
+
+local function timer_label(t) return time.fmt(math.ceil(math.max(0, t.cd:left())), "clock") end
+local function watch_label() return time.fmt(math.floor(elapsed()), "clock") end
+local function name(t) return t.name ~= "" and t.name or time.fmt(t.cd.total, "short") .. " Timer" end
+local function status(t)
+  if t == watch then return watch_label() .. (watch.running and "" or " · Paused") end
+  return timer_label(t) .. (t.cd:running() and " left" or " · Paused")
+end
+
+local function remove(t)
+  for i, cur in ipairs(timers) do
+    if t == cur then
+      table.remove(timers, i)
+      t.cd:stop()
+      t.cd = nil
+      update()
+      return true
+    end
+  end
+end
+
+local function finish(t, total)
+  if not remove(t) then return end
+  done = t.name ~= "" and t.name or "Timer"
+  if alarm then alarm:stop() end
+  alarm = zwei.timer.after(30, function() done, alarm = nil, nil zwei.refresh("countdown") end)
+  zwei.refresh("countdown")
+  zwei.notify { title = done .. " done", body = time.fmt(total, "clock") .. " timer finished", sound = "" }
   if zwei.opt.countdown.sound ~= "" then zwei.audio.play(zwei.opt.countdown.sound) end
 end
 
-local function restore()
-  local cd = time.countdown { on_done = finish, persist = "countdown" }
-  local s = saved.state
-  if cd then
-    S = { mode = "timer", cd = cd }
-    saved.state = nil
-  elseif type(s) == "table" and s.mode == "watch" and type(s.acc) == "number"
-      and (not s.running or type(s.t0) == "number") then
-    S = { mode = "watch", acc = s.acc, running = s.running == true, t0 = s.t0, laps = type(s.laps) == "table" and s.laps or {} }
-  else
-    saved.state = nil
-    return
-  end
-  update()
+local function add(secs, label, state)
+  local t = { name = label and zwei.str.oneline(label, 80) or "", id = zwei.str.uuid() }
+  t.cd = time.countdown { secs = secs, _state = state, on_done = function(total) finish(t, total) end }
+  if t.cd then timers[#timers + 1] = t end
 end
 
-local function timer(secs)
-  -- Stop the old countdown before the new one saves itself: both persist in the same store.
-  if S.cd then S.cd:stop() end
-  S.cd = nil
-  replace { mode = "timer", cd = time.countdown { secs = secs, on_done = finish, persist = "countdown" } }
+local function restore()
+  local s = saved.state
+  if type(s) == "table" and s.mode == "watch" and type(s.acc) == "number"
+      and (not s.running or type(s.t0) == "number") then
+    watch = { mode = "watch", acc = s.acc, running = s.running == true, t0 = s.t0, laps = type(s.laps) == "table" and s.laps or {} }
+  end
+  if type(saved.timers) == "table" then
+    for _, t in ipairs(saved.timers) do
+      if type(t) == "table" and type(t.state) == "table" then add(nil, t.name, t.state) end
+    end
+  elseif saved.countdown then
+    add(nil, nil, saved.countdown)
+    saved.countdown = nil
+  end
+  if #timers > 0 or watch then update() end
+end
+
+local function timer(secs, label)
+  add(secs, label)
+  update()
 end
 
 local function stopwatch()
-  replace { mode = "watch", t0 = zwei.timer.wall(), acc = 0, running = true, laps = {} }
-end
-
-local function reset() replace {} end
-
-local function pause()
-  if S.mode == "timer" then
-    if S.cd:running() then
-      if left() <= 0 then return end
-      S.cd:pause()
-    else
-      S.cd:resume()
-    end
+  if watch then
+    if watch.running then return end
+    watch.t0, watch.running = zwei.timer.wall(), true
   else
-    if S.running then S.acc = elapsed() else S.t0 = zwei.timer.wall() end
-    S.running = not S.running
+    watch = { mode = "watch", t0 = zwei.timer.wall(), acc = 0, running = true, laps = {} }
   end
   update()
-end
-
-local function extend(secs)
-  S.cd:extend(secs)
-  update()
-end
-
-local function list(title, icon, items, placeholder)
-  zwei.push { title = title, icon = icon, items = items, placeholder = placeholder, limit = 20 }
 end
 
 local function group(title, icon, items, placeholder)
   local function open()
-    list(title, icon, items(), placeholder)
+    zwei.push { title = title, icon = icon, items = items(), placeholder = placeholder, limit = 20 }
   end
-  return { title = title, icon = icon, items = items, run = open, drill = function(item) open() end }
+  return { title = title, icon = icon, items = items, run = open, drill = open }
 end
 
 local function live(view)
   local query = view.query
   view.query = function(text, ctx)
     views[view] = ctx.source
+    ticking()
     return query(text)
   end
-  view.close = function() views[view] = nil end
+  view.close = function() views[view] = nil ticking() end
   zwei.push(view)
+  if not zwei.visible() then zwei.show() end
 end
 
-local function input(title, icon, apply, limit)
+local function input(target)
+  local title = target and "Add Time" or "Start Timer"
   live {
-    title = title, icon = icon, placeholder = HINT,
+    title = title, icon = TIMER, placeholder = target and "Seconds, 7m30s or 7:30" or HINT,
     query = function(text)
       if zwei.str.trim(text) == "" then return {} end
-      local max = limit()
-      if not max then return { { title = INACTIVE, disabled = INACTIVE } } end
-      local secs, err = validate(text, max)
-      if not secs then return { { title = err, subtitle = HINT, disabled = err } } end
-      local label = secs % 1 == 0 and time.fmt(secs, "clock") or string.format("%.9g sec", secs)
-      return { { title = title, subtitle = label, icon = icon, run = function()
-        local remaining = limit()
-        if not remaining or secs > remaining then return false end
-        return apply(secs)
+      local secs, err, label
+      if target then
+        if not target.cd then return { { title = INACTIVE, disabled = INACTIVE } } end
+        secs, err = validate(text, MAX - target.cd.total)
+      else
+        secs, err, label = duration(text)
+      end
+      if not secs then return { { title = err, disabled = err } } end
+      local value = secs % 1 == 0 and time.fmt(secs, "clock") or string.format("%.9g sec", secs)
+      return { { title = label or title, subtitle = value, icon = TIMER, run = function()
+        if not target then return timer(secs, label) end
+        if not target.cd or target.cd:left() <= 0 then zwei.fail(INACTIVE) end
+        if target.cd.total + secs > MAX then zwei.fail("Duration is too long") end
+        target.cd:extend(secs)
+        zwei.pop()
+        update()
+        return false
       end } }
     end,
   }
-  if not zwei.visible() then zwei.show() end
 end
 
 local function presets()
   local out = {}
-  for _, m in ipairs(MINUTES) do
-    out[#out + 1] = {
-      title = time.fmt(m * 60, "long"), icon = TIMER,
-      run = function() timer(m * 60) end,
-    }
+  for _, preset in ipairs(zwei.opt.countdown.presets) do
+    local secs, _, label = duration(preset)
+    if secs then
+      out[#out + 1] = { title = label or time.fmt(secs, "long"), detail = label and time.fmt(secs, "short"),
+                        icon = TIMER, run = function() timer(secs, label) end }
+    end
   end
-  out[#out + 1] = { title = "Custom…", subtitle = HINT, icon = "symbol:pencil", run = function()
-    input("Start Timer", TIMER, timer, function() return MAX end)
-  end }
+  out[#out + 1] = { title = "Custom…", subtitle = HINT, icon = "symbol:pencil", run = function() input() end }
   return out
 end
 
@@ -163,51 +198,43 @@ local function laps(state)
   return out
 end
 
-local function status(mode)
-  if S.mode ~= mode then return end
-  local label = mode == "timer" and timer_label() or watch_label()
-  if not running() then return label .. " · Paused" end
-  return mode == "timer" and label .. " left" or label
-end
-
-local function controls(mode)
+local function controls(t)
   local out = {}
-  if S.mode ~= mode then return out end
-  local state, active = S, running()
   local function control(title, icon, run, subtitle)
     out[#out + 1] = { title = title, icon = icon, subtitle = subtitle, run = function()
-      if S == state then run() end
+      if t == watch or t.cd then run() end
       return false
     end }
   end
+  local active = (t.cd and t.cd:running()) or t.running == true
   control(active and "Pause" or "Resume", active and "symbol:pause.fill" or "symbol:play.fill", function()
-    if running() == active then pause() end
-  end, status(mode))
-  if mode == "timer" then
-    local function limit()
-      if S == state and left() > 0 then return MAX - S.cd.total end
+    if t.cd then
+      if t.cd:left() <= 0 or t.cd:running() ~= active then return end
+      if active then t.cd:pause() else t.cd:resume() end
+    elseif watch.running == active then
+      if active then watch.acc = elapsed() else watch.t0 = zwei.timer.wall() end
+      watch.running = not active
     end
+    update()
+  end, status(t))
+  if t.cd then
     control("Add 1 Minute", "symbol:plus", function()
-      local max = limit()
-      if max and max >= 60 then extend(60) end
-    end)
-    out[#out].disabled = S.cd.total > MAX - 60 and "Duration is too long" or nil
-    control("Add Time…", "symbol:plus.circle", function()
-      input("Add Time", "symbol:plus.circle", function(secs)
-        extend(secs)
-        zwei.pop()
-      end, limit)
-    end)
-    control("Cancel", "symbol:xmark", reset)
-  else
-    control("Lap", "symbol:flag", function()
-      table.insert(S.laps, 1, watch_label())
+      if t.cd:left() <= 0 or t.cd.total > MAX - 60 then return end
+      t.cd:extend(60)
       update()
     end)
-    control("Reset", "symbol:arrow.counterclockwise", reset)
-    if #S.laps > 0 then
-      local entry = group("Laps", "symbol:flag", function() return laps(state) end, "Find a lap")
-      entry.badge = tostring(#S.laps)
+    out[#out].disabled = t.cd.total > MAX - 60 and "Duration is too long" or nil
+    control("Add Time…", "symbol:plus.circle", function() input(t) end)
+    control("Cancel", "symbol:xmark", function() remove(t) end)
+  else
+    control("Lap", "symbol:flag", function()
+      table.insert(watch.laps, 1, watch_label())
+      update()
+    end)
+    control("Reset", "symbol:arrow.counterclockwise", function() watch = nil update() end)
+    if #watch.laps > 0 then
+      local entry = group("Laps", "symbol:flag", function() return laps(t) end, "Find a lap")
+      entry.badge = tostring(#watch.laps)
       out[#out + 1] = entry
     end
   end
@@ -222,17 +249,32 @@ local function watch_choice()
   return { title = "Start Stopwatch", icon = WATCH, run = stopwatch }
 end
 
+local function timer_rows(cancel)
+  local out = {}
+  for _, t in ipairs(timers) do
+    local c = controls(t)
+    local actions = {}
+    for _, item in ipairs(c) do actions[#actions + 1] = { item.title, icon = item.icon, disabled = item.disabled, run = item.run } end
+    local primary = cancel and c[#c] or c[1]
+    out[#out + 1] = { id = t.id, title = name(t), subtitle = status(t), icon = TIMER, action = primary.title,
+                      run = primary.run, actions = actions }
+  end
+  return out
+end
+
 local function panel(mode)
   live {
-    title = mode == "timer" and "Timer" or "Stopwatch",
-    icon = mode == "timer" and TIMER or WATCH,
-    placeholder = mode == "timer" and "Find a preset or control" or "Find a control",
+    title = mode == "watch" and "Stopwatch" or mode == "cancel" and "Cancel Timer" or "Timers",
+    icon = mode == "watch" and WATCH or TIMER, placeholder = "Find a timer or control",
     query = function(text)
-      local out = controls(mode)
-      if mode == "timer" then
-        if #out == 0 then out = presets() else out[#out + 1] = timer_choices() end
-      elseif #out == 0 then
-        out[1] = watch_choice()
+      local out
+      if mode == "watch" then
+        out = watch and controls(watch) or { watch_choice() }
+      else
+        out = timer_rows(mode == "cancel")
+        if mode ~= "cancel" then
+          if #out == 0 then out = presets() else out[#out + 1] = timer_choices() end
+        end
       end
       return text == "" and out or zwei.str.rank(text, out)
     end,
@@ -240,15 +282,38 @@ local function panel(mode)
 end
 
 local function menu()
-  local out = controls(S.mode == "timer" and "timer" or "watch")
-  if #out > 0 then
-    table.insert(out, 1, { header = (S.mode == "timer" and "Timer · " or "Stopwatch · ") .. status(S.mode) })
-    out[2].subtitle = nil
+  local out = {}
+  local function section(title, t)
+    out[#out + 1] = { header = title .. " · " .. status(t) }
+    local c = controls(t)
+    c[1].subtitle = nil
+    for _, item in ipairs(c) do
+      if t.id then item.id = t.id .. "." .. item.title end
+      out[#out + 1] = item
+    end
     out[#out + 1] = "-"
   end
+  for _, t in ipairs(timers) do section(name(t), t) end
+  if watch then section("Stopwatch", watch) end
   out[#out + 1] = timer_choices()
-  out[#out + 1] = watch_choice()
+  if not watch then out[#out + 1] = watch_choice() end
   return out
+end
+
+local function bar_state()
+  local t = nearest() or (not (watch and watch.running) and timers[1])
+  if t then
+    local label = timer_label(t)
+    if zwei.opt.countdown.names and t.name ~= "" then label = zwei.str.oneline(t.name, 14) .. " · " .. label end
+    if #timers > 1 then label = label .. " +" .. (#timers - 1) end
+    return { active = true, icon = t.cd:running() and TIMER or "symbol:pause.circle", title = label,
+             every = t.cd:running() and 1 or nil, tooltip = name(t) .. " · " .. status(t) }
+  elseif watch then
+    return { active = true, icon = WATCH, title = watch_label(), every = watch.running and 1 or nil, tooltip = "Stopwatch" }
+  elseif done then
+    return { active = true, icon = "symbol:bell.fill", title = "Done", tooltip = done .. " finished" }
+  end
+  return { icon = TIMER, tooltip = "Timer & Stopwatch" }
 end
 
 return {
@@ -256,48 +321,43 @@ return {
   needs = { "host" },
   options = {
     { "show", "always", choices = { "always", "active" }, title = "Show in Menu Bar" },
+    { "names", true, title = "Show Timer Name" },
+    { "presets", { "1m", "3m", "5m", "10m", "15m", "25m", "30m", "45m", "1h" }, type = "list", title = "Timer Presets" },
     { "sound", "Glass", type = "sound", title = "Sound" },
   },
-  bar = {
-    id = "countdown", order = 70, default = false, show = "countdown.show", menu = menu,
-    state = function()
-      local m = S.mode
-      if m == "timer" then
-        return { active = true, icon = running() and TIMER or "symbol:pause.circle", title = timer_label(),
-                 every = running() and 1 or nil, tooltip = "Timer" }
-      elseif m == "watch" then
-        return { active = true, icon = WATCH, title = watch_label(), every = running() and 1 or nil,
-                 tooltip = "Stopwatch" }
-      elseif m == "done" then
-        return { active = true, icon = "symbol:bell.fill", title = "Done", tooltip = "Timer finished" }
-      end
-      return { icon = TIMER, tooltip = "Timer & Stopwatch" }
-    end,
-  },
+  bar = { id = "countdown", order = 70, default = false, show = "countdown.show", menu = menu, state = bar_state },
   commands = {
     { "Start Timer", icon = TIMER, keywords = { "countdown", "alarm" },
-      state = function() return status("timer") end,
-      drill_title = "Timer Controls", drill = function(item) panel("timer") end,
+      state = function()
+        local t = nearest() or timers[1]
+        if t then return #timers > 1 and #timers .. " timers" or status(t) end
+      end,
+      drill_title = "Timer Controls", drill = function() panel("timer") end,
       run = function(_, args)
-        local value
-        if args then
-          value = args.text
-          if value == nil then value = args[1] end
-        end
+        local value = args and (args.text or args[1])
         if value ~= nil then
-          local secs, err = validate(value, MAX)
+          local secs, err, label = duration(value)
           if not secs then zwei.fail(err) end
-          timer(secs)
-          return
+          return timer(secs, args.name or args.label or label)
         end
         timer_choices().run()
         if not zwei.visible() then zwei.show() end
       end },
-    { "Start Stopwatch", icon = WATCH, run = stopwatch,
-      state = function() return status("watch") end,
-      drill_title = "Stopwatch Controls", drill = function(item) panel("watch") end },
-    { "Cancel Timer", icon = "symbol:xmark", when = function() return S.mode ~= nil end, run = reset },
+    { "Timers", icon = TIMER, keywords = { "pause", "resume", "add time", "countdown" }, run = function() panel("timer") end },
+    { "Start Stopwatch", icon = WATCH, run = function()
+        if watch and watch.running then return panel("watch") end
+        stopwatch()
+      end,
+      state = function() if watch then return status(watch) end end,
+      drill_title = "Stopwatch Controls", drill = function() panel("watch") end },
+    { "Cancel Timer", icon = "symbol:xmark", when = function() return #timers > 0 end,
+      run = function() if #timers == 1 then remove(timers[1]) else panel("cancel") end end },
   },
   setup = restore,
-  teardown = function() if alarm then alarm:stop() end end,
+  teardown = function()
+    if tick then tick:stop() end
+    if alarm then alarm:stop() end
+    for _, t in ipairs(timers) do t.cd:stop() end
+    timers, watch, done, alarm, tick = {}, nil, nil, nil, nil
+  end,
 }

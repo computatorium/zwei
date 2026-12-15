@@ -133,7 +133,10 @@ local function lookup(k, input, ctx, cfg)
   local sub = k:match("^input%.(.+)$")
   if sub then return zwei.tbl.get(type(input) == "table" and input or {}, sub), true end
   if k == "count" then return type(input) == "table" and #input or (input ~= nil and 1 or 0), true end
-  if k == "clip" then return zwei.clip.get() or "", true end
+  if k == "clip" then
+    if ctx.clip == nil then ctx.clip = zwei.clip.safe_text() or "" end
+    return ctx.clip, true
+  end
   if k == "date" then return os.date("%Y-%m-%d"), true end
   if k == "time" then return os.date("%H:%M"), true end
   if k == "now" then return os.time(), true end
@@ -174,14 +177,14 @@ end
 
 -- expressions: `input > 3`, `#input`, `num * 2`, `vars.x`, any variable by name, math functions
 
-local exprs <const> = {}
+local exprs <const> = setmetatable({}, { __mode = "v" })
 
 local function compile(src)
   local c = exprs[src]
   if c == nil then
     local fn, err = load("local _ENV = ...\nreturn " .. src, "=expression", "t")
     c = fn or err
-    exprs[src] = c
+    if fn then exprs[src] = fn end
   end
   if type(c) == "string" then error("can't read expression " .. src .. ": " .. c:gsub("^[^:]*:%d+: ", ""), 0) end
   return c
@@ -211,9 +214,17 @@ local function tester(t, ctx)
   return function(x) return x == t end
 end
 
+local failure <const> = {}
 local function message(err)
-  if type(err) == "table" then return err.msg end
-  return (tostring(err):match("^[^\n]*"):gsub("^[^:\n]*:%d+: ", ""))
+  if type(err) == "table" then
+    err = rawget(err, "msg") or rawget(err, "message") or rawget(err, "reason") or "Workflow step failed"
+  end
+  local ok, s = pcall(tostring, err)
+  if ok then
+    s = s:match("^[^\n]*"):gsub("^[^:\n]*:%d+: ", "")
+    if s:find("%S") then return s end
+  end
+  return "Workflow step failed"
 end
 
 -- running
@@ -233,18 +244,28 @@ local function preview(v, depth)
   return out
 end
 
-local function trace(f, node, state, v, run)
+local tracing
+local function trace(f, node, state, v, run, port)
   local job = run and run.job
   local events = job and job.events
   if events and rawget(f, "path") ~= job.path then events = nil end
   if events and #events >= 4096 then job.truncated, events = true, nil end
-  if not M.tracing and not events then return end
+  local live = M.tracing
+  if live and tracing and tracing.path then
+    if tracing.flow ~= f then
+      tracing.flow = f
+      tracing.matches = tracing.path == rawget(f, "path") and tracing.source == rawget(f, "source")
+    end
+    live = tracing.matches
+  end
+  if not live and not events then return end
   if run and run.private then v = nil end
   local shown = preview(v, 2)
   if type(v) == "table" then shown = zwei.inspect(shown, 2) elseif v ~= nil then shown = tostring(shown) end
   local e = { flow = rawget(f, "path"), node = rawget(node, "index"), state = state,
+              kind = rawget(node, "kind"), count = #f.nodes, run = run and run.id, port = port,
               value = shown and zwei.str.truncate(shown, 200) or nil }
-  if M.tracing then N.host("flow.trace", e) end
+  if live then N.host("flow.trace", e) end
   if events then events[#events + 1] = e end
 end
 
@@ -317,18 +338,19 @@ local function step(f, node, input, vars)
   local fn = k.run
   if zwei.headless and interactive[kind] then fn = function() error("Open Zwei to use " .. k.title, 0) end end
   local ok, out, p = xpcall(fn, function(e)
-    if type(e) == "table" then return e end
-    return { msg = message(e), trace = debug.traceback(tostring(e), 2), node = rawget(node, "index") }
+    if getmetatable(e) == failure then return e end
+    local msg = message(e)
+    return setmetatable({ msg = msg, trace = debug.traceback(msg, 2), node = rawget(node, "index") }, failure)
   end, input, cfg, ctx)
   if not ok then
-    trace(f, node, "error", out.msg, run)
+    trace(f, node, "error", out.msg, run, "err")
     if #targets(node, "err") > 0 then
       vars.error = out.msg
       return out.msg, "err"
     end
     error(out, 0)
   end
-  trace(f, node, "done", out, run)
+  trace(f, node, "done", out, run, p or (p == nil and out ~= nil and "out" or nil))
   return out, p
 end
 
@@ -345,7 +367,7 @@ walk = function(f, node, input, vars)
 end
 
 local function report(f, err)
-  local msg = type(err) == "table" and ((err.trace or err.msg) .. (err.node and ("\nblock " .. err.node) or "")) or err
+  local msg = getmetatable(err) == failure and ((err.trace or err.msg) .. (err.node and ("\nblock " .. err.node) or "")) or message(err)
   N.report("flow " .. (f.meta.name or "?"), tostring(msg))
 end
 
@@ -354,12 +376,15 @@ local function launch(f, job, fn)
   M.busy = M.busy + 1
   local runs = f.runs
   local t <const> = task.go(fn)
+  if job then job.tasks[t] = true end
   local function done()
     M.busy = M.busy - 1
     runs[t] = nil
     if job then
       job.pending = job.pending - 1
-      if t.cancelled then job.error = "Workflow cancelled" end
+      job.tasks[t] = nil
+      if t.cancelled then job.error = "Workflow cancelled"
+      elseif t.err and not job.error then job.error = "Workflow could not finish" end
     end
   end
   if t:done() then done() else runs[t], t.on_done = true, done end
@@ -369,6 +394,8 @@ function Flow:_emit(node, v, p, job)
   launch(self, job, function()
     local vars, run = {}, { job = job }
     privacy[vars] = run
+    if M.tracing or (job and job.events) then run.id = job and job.id or zwei.str.uuid() end
+    trace(self, node, "done", v, run, p or "out")
     local ok, r = pcall(fan, self, targets(node, p or "out"), v, vars)
     if run.private then r = not ok and "A private workflow step failed" or nil end
     local path = rawget(self, "path") or ""
@@ -392,7 +419,6 @@ function Flow:_start(strict, defer_emits)
       local live = true
       local function fire(v, p)
         if not live or rawget(self, "activation") ~= activation then return end
-        trace(self, node, "done", v)
         self:_emit(node, v, p)
       end
       local ok, stop = pcall(k.start, rawget(node, "cfg"), function(v, p)
@@ -421,11 +447,15 @@ function Flow:_release_emits(replay)
   end
 end
 
-function Flow:_stop()
+function Flow:_unregister()
   self:_release_emits(false)
   self.activation = nil
   for _, s in ipairs(self.stops) do pcall(s) end
   self.stops = {}
+end
+
+function Flow:_stop()
+  self:_unregister()
   for t in pairs(self.runs) do t:cancel() end
   for _, node in ipairs(self.nodes) do
     local k = M.kinds[rawget(node, "kind")]
@@ -500,11 +530,19 @@ local function one(v)
   return v
 end
 
-local function toggle(mode, get, set)
-  if mode == "on" then return set(true) end
-  if mode == "off" then return set(false) end
-  if mode == "toggle" then return set(not get()) end
-  return get()
+local function toggle(mode, fn)
+  local function request(on)
+    local v, err = fn(on)
+    if v == nil then error(err or "Could not read the system setting", 0) end
+    return v
+  end
+  if mode == "on" or mode == "off" then return request(mode == "on") end
+  if mode == "status" then return request() end
+  if mode ~= "toggle" then error("Choose on, off, toggle or status", 0) end
+  local current = request()
+  if type(current) == "table" then current = current.on end
+  if type(current) ~= "boolean" then error("Could not read the system setting", 0) end
+  return request(not current)
 end
 
 local ONOFF <const> = { "toggle", "on", "off", "status" }
@@ -514,40 +552,45 @@ local ONOFF <const> = { "toggle", "on", "off", "status" }
 K("start", { title = "Run Manually", icon = "play", group = "Triggers", trigger = true, keywords = "manual button test",
   summary = "Starts when you press Run", fields = {} })
 K("hotkey", { title = "Hotkey", icon = "keyboard", group = "Triggers", trigger = true, keywords = "shortcut key chord",
-  summary = "Starts on a global keyboard shortcut",
-  fields = { { "chord", "", type = "hotkey" } },
-  start = function(cfg, emit)
-    if (cfg[1] or "") == "" then return end
-    local h = zwei.key.bind(cfg[1], function() emit(nil) end)
-    return function() h:off() end
-  end })
+  summary = "Starts on a keyboard shortcut, globally or in one app",
+  fields = { { "chord", "", type = "hotkey" },
+             { "app", "", key = "app", type = "app", hint = "any app", suggest = "apps" },
+             { "except", false, key = "except", title = "Except this app" },
+             { "input", "none", key = "input", choices = { "none", "app name", "bundle id" } } },
+  start = function(...) return require("zwei.flow.hotkey")(...) end })
 K("command", { title = "Command", icon = "command", group = "Triggers", trigger = true,
   keywords = "launcher search keyword", summary = "Run by name or alias. Type text after it, or press Right Arrow to enter input.",
   fields = { { "title", "", type = "string" }, { "icon", "", key = "icon", type = "symbol" },
              { "alias", "", key = "alias", type = "string" } },
   start = require("zwei.flow.commands").start })
+local function interval(cfg)
+  local n = zwei.time.parse(cfg.every or cfg[1] or "1h")
+  assert(n and n > 0 and n < math.huge, "Use a positive interval such as 5m")
+  return n
+end
+
 K("schedule", { title = "Every", icon = "clock", group = "Triggers", trigger = true,
   keywords = "schedule interval repeat timer cron", summary = "Starts again and again on an interval",
   fields = { { "every", "1h", key = "every", type = "duration" } },
   start = function(cfg, emit)
-    local t = zwei.timer.every(zwei.time.parse(cfg.every or cfg[1]) or 3600, function() emit(os.time()) end)
+    local t = zwei.timer.every(interval(cfg), function() emit(os.time()) end)
     return function() t:stop() end
   end })
 
 local DAYS <const> = { every = { 1, 2, 3, 4, 5, 6, 7 }, weekdays = { 2, 3, 4, 5, 6 }, weekends = { 1, 7 } }
 
-local function next_at(hm, days)
-  local h, m = tostring(hm):match("^(%d%d?):(%d%d)$")
-  h, m = tonumber(h) or 9, tonumber(m) or 0
-  local ok = {}
-  for _, d in ipairs(DAYS[days or "every"] or DAYS.every) do ok[d] = true end
+local function next_at(cfg)
+  local h, m = tostring(cfg[1] or "09:00"):match("^(%d%d?):(%d%d)$")
+  h, m = tonumber(h), tonumber(m)
+  assert(h and h < 24 and m < 60, "Use a time from 00:00 to 23:59")
+  local days = assert(DAYS[cfg.days or "every"], "Choose every day, weekdays or weekends")
   local now = os.time()
+  local t = os.date("*t", now)
   for add = 0, 7 do
-    local t = os.date("*t", now + add * 86400)
-    local at = os.time { year = t.year, month = t.month, day = t.day, hour = h, min = m, sec = 0 }
-    if at > now and ok[t.wday] then return at - now end
+    local at = os.time { year = t.year, month = t.month, day = t.day + add, hour = h, min = m, sec = 0 }
+    if at > now and zwei.tbl.index(days, os.date("*t", at).wday) then return at end
   end
-  return 86400
+  error("No matching date", 0)
 end
 
 K("at", { title = "Time of Day", icon = "alarm", group = "Triggers", trigger = true,
@@ -556,9 +599,9 @@ K("at", { title = "Time of Day", icon = "alarm", group = "Triggers", trigger = t
   start = function(cfg, emit)
     local t
     local function arm()
-      t = zwei.timer.after(next_at(cfg[1], cfg.days), function()
-        emit(os.time())
+      t = zwei.timer.at(next_at(cfg), function()
         arm()
+        emit(os.time())
       end)
     end
     arm()
@@ -605,13 +648,29 @@ K("link", { title = "Link", icon = "link", group = "Triggers", trigger = true, k
 
 K("selection", { title = "Selection", icon = "selection.pin.in.out", group = "Input", keywords = "selected text finder files",
   summary = "The selected text, files or URL in the front app",
-  run = function() local p = zwei.selection() return p and (p.files or p.text or p.url) end })
+  ports = { "out", "no" }, labels = { out = "selection", no = "empty" },
+  run = function(_, _, ctx)
+    local p = zwei.selection()
+    if p then
+      if p.files and #p.files > 0 then return p.files end
+      if p.text and p.text ~= "" then return p.text end
+      if p.url and p.url ~= "" then return p.url end
+    end
+    if ctx:has("no") then return nil, "no" end
+  end })
 K("clipboard", { title = "Clipboard", icon = "doc.on.clipboard", group = "Input", keywords = "paste pasteboard image files",
   summary = "What's on the clipboard: text, HTML, URL, files or an image path",
   fields = { { "as", "text", key = "as", choices = { "text", "html", "url", "files", "image" } } },
   presets = { { title = "Clipboard Image", icon = "photo.on.rectangle", args = { { key = "as", value = "image" } }, keywords = "picture png" },
               { title = "Clipboard Files", icon = "doc.on.doc", args = { { key = "as", value = "files" } }, keywords = "finder" } },
-  run = function(_, cfg) return zwei.clip.get(cfg.as or "text") end })
+  run = function(_, cfg, ctx)
+    local kind = cfg.as or "text"
+    local v = zwei.clip.get(kind)
+    if v and (zwei.clip.protected() or (kind ~= "image" and kind ~= "files" and not zwei.clip.safe_text())) then
+      privacy[ctx.vars].private = true
+    end
+    return v
+  end })
 K("cliphistory", { title = "Clipboard History", icon = "clock.arrow.circlepath", group = "Input",
   keywords = "recent copies pasteboard", summary = "Recently copied texts, newest first",
   fields = { { "limit", 10, type = "number" } },
@@ -675,9 +734,8 @@ K("form", { title = "Form", icon = "list.bullet.rectangle", group = "Input", key
 K("designer_form", { title = "Designed Form", icon = "list.bullet.rectangle", group = "Input", ports = { "out", "no" },
   labels = { out = "submit", no = "cancel" }, keywords = "form designer stage panel layout inputs",
   summary = "Opens the workflow’s designed form and returns its bound values",
-  run = function(input, _, ctx)
-    local path = assert(rawget(ctx.flow, "path"), "Save the workflow before opening its form")
-    local values = zwei.designer._run(path)
+  run = function(input, cfg, ctx)
+    local values = zwei.designer._run(cfg.design, rawget(ctx.flow, "source"))
     if values then return values end
     return input, "no"
   end })
@@ -811,10 +869,10 @@ K("all", { title = "Run in Parallel", icon = "arrow.triangle.branch", group = "L
     for i, n in ipairs(targets(ctx.node, "out")) do
       ts[i] = task.child(function() return pcall(walk, ctx.flow, n, input, ctx.vars) end)
     end
-    for i, t in ipairs(ts) do
+    for _, t in ipairs(ts) do
       local ok, r = t:join()
       if not ok then error(r, 0) end
-      out[i] = r
+      if r ~= nil then out[#out + 1] = r end
     end
     return out, "done"
   end })
@@ -927,7 +985,7 @@ K("stop", { title = "Return", icon = "return", group = "Logic", keywords = "stop
 K("lua", { title = "Lua", icon = "chevron.left.forwardslash.chevron.right", group = "Logic", keywords = "code script function custom",
   summary = "Runs a Lua function with the input",
   fields = { { "run", "function(input, ctx)\n  return input\nend", type = "code" } },
-  run = function(input, cfg, ctx) return cfg[1](input, ctx) end })
+  run = function(input, cfg, ctx) return (cfg[1](input, ctx)) end })
 K("note", { title = "Note", icon = "note.text", group = "Logic", passive = true, keywords = "comment annotation docs sticky",
   summary = "A note on the canvas; does nothing", fields = { { "text", "Note", type = "text" } } })
 K("frame", { title = "Group", icon = "rectangle.dashed", group = "Logic", passive = true, keywords = "frame box section region",
@@ -1138,8 +1196,11 @@ K("match", { title = "Match Pattern", icon = "text.viewfinder", group = "Text", 
     local s, pat = show(input), ctx.text(cfg[1] or "(%d+)")
     if cfg.all then
       local out = {}
-      for a, b, c in s:gmatch(pat) do
-        out[#out + 1] = b ~= nil and { a, b, c } or a
+      local capture = s:gmatch(pat)
+      while true do
+        local values = { capture() }
+        if #values == 0 then break end
+        out[#out + 1] = #values == 1 and values[1] or values
       end
       if #out == 0 then return input, "no" end
       return out
@@ -1255,7 +1316,7 @@ K("csv", { title = "CSV", icon = "tablecells", group = "Data", keywords = "sprea
 K("math", { title = "Calculate", icon = "function", group = "Data", keywords = "math expression arithmetic formula number",
   summary = "A Lua expression: num * 2, floor(num / 3), #input, vars.total + 1",
   fields = { { "expr", "num * 2", type = "expr" } },
-  run = function(_, cfg, ctx) return ctx:eval(cfg[1] or "num * 2") end })
+  run = function(_, cfg, ctx) return (ctx:eval(cfg[1] or "num * 2")) end })
 
 local function grouped(s)
   local sign, int, frac = s:match("^(-?)(%d+)(.*)$")
@@ -1316,7 +1377,9 @@ K("dateadd", { title = "Add to Date", icon = "calendar.badge.plus", group = "Dat
     local s = tostring(cfg[1] or "0")
     local sign = s:sub(1, 1) == "-" and -1 or 1
     local d = zwei.time.parse((s:gsub("^[+-]", ""))) or error("can't read duration " .. s, 0)
-    return (zwei.time.date(input) or os.time()) + sign * d
+    local date = (input == nil or input == "") and os.time() or zwei.time.date(input)
+    if not date then error("can't read date " .. show(input), 0) end
+    return date + sign * d
   end })
 K("datediff", { title = "Date Difference", icon = "calendar.day.timeline.left", group = "Data", keywords = "between until since days",
   summary = "How long from another date to the input, in a unit",
@@ -1357,6 +1420,7 @@ K("store", { title = "Stored Value", icon = "externaldrive", group = "Data", key
     local mode = cfg.mode or "get"
     if mode == "get" then return s[k] end
     if mode == "set" then
+      if v == nil then error("Provide a value to store, or choose delete", 0) end
       s[k] = plain(v)
       return input, "out"
     end
@@ -1370,6 +1434,7 @@ K("store", { title = "Stored Value", icon = "externaldrive", group = "Data", key
       s[k] = t
       return t
     end
+    if mode ~= "delete" then error("Choose a stored value action", 0) end
     s[k] = nil
     return input, "out"
   end })
@@ -1418,14 +1483,18 @@ K("ls", { title = "List Folder", icon = "folder", group = "Files", keywords = "d
     if err then error(err, 0) end
     local mode = cfg.sort or "name"
     if mode ~= "name" then
-      for _, e in ipairs(entries) do e.stat = zwei.fs.stat(e.path) or { mtime = 0, size = 0 } end
+      for i, e in ipairs(entries) do
+        yield_round(i)
+        e.stat = zwei.fs.stat(e.path) or { mtime = 0, size = 0 }
+      end
       table.sort(entries, function(a, b)
         if mode == "newest" then return a.stat.mtime > b.stat.mtime end
         if mode == "oldest" then return a.stat.mtime < b.stat.mtime end
         return a.stat.size > b.stat.size
       end)
     else
-      table.sort(entries, function(a, b) return a.name:lower() < b.name:lower() end)
+      for _, e in ipairs(entries) do e.key = e.name:lower() end
+      table.sort(entries, function(a, b) return a.key < b.key end)
     end
     return zwei.tbl.map(entries, function(e) return e.path end)
   end })
@@ -1499,7 +1568,10 @@ K("stat", { title = "File Info", icon = "info.circle", group = "Files", keywords
     end
     if type(input) == "table" then
       local out = {}
-      for _, p in ipairs(paths(input)) do out[#out + 1] = info(p) end
+      for i, p in ipairs(paths(input)) do
+        yield_round(i)
+        out[#out + 1] = info(p)
+      end
       return out
     end
     return info(zwei.path.expand(show(input)))
@@ -1614,7 +1686,9 @@ K("window", { title = "Move Window", icon = "macwindow", group = "Apps", keyword
       zwei.wait(0.1)
     end
     if not w then error(name ~= "" and ("No window for " .. name .. ". Open the app first.") or "No window to move", 0) end
-    w:move(cfg[1] or "left", { gap = zwei.option.get("windows.gap", 0) })
+    if not w:move(cfg[1] or "left", { gap = zwei.option.get("windows.gap", 0) }) then
+      error("Couldn’t move this window. Check Accessibility access and try again.", 0)
+    end
   end) })
 K("windows", { title = "Window List", icon = "rectangle.stack", group = "Apps", keywords = "titles open windows",
   summary = "Titles of open windows (of one app when set)", fields = { { "app", "", type = "app", suggest = "apps" } },
@@ -1757,56 +1831,64 @@ K("volume", { title = "Volume", icon = "speaker.wave.2", group = "System", keywo
   presets = { { title = "Get Volume", icon = "speaker.wave.1", args = {} } },
   run = function(_, cfg, ctx)
     local v = cfg[1] ~= nil and tonumber(ctx.value(cfg[1])) or nil
-    local now = zwei.audio.volume(v and v / 100 or nil)
-    return now and math.floor(now * 100 + 0.5)
+    if cfg[1] ~= nil and not (v and v >= 0 and v <= 100) then error("Enter a volume from 0 to 100", 0) end
+    local now, err = zwei.audio.volume(v and v / 100 or nil)
+    if now == nil then error(err or "Could not read the volume", 0) end
+    return math.floor(now * 100 + 0.5)
   end })
 K("mute", { title = "Mute", icon = "speaker.slash", group = "System", keywords = "silence sound audio",
   summary = "Mutes, unmutes or toggles; outputs whether muted", fields = { { "mode", "toggle", choices = ONOFF } },
-  run = function(_, cfg) return toggle(cfg[1] or "toggle", zwei.audio.mute, zwei.audio.mute) end })
+  run = function(_, cfg, ctx) return toggle(ctx.value(cfg[1] or "toggle"), zwei.audio.mute) end })
 K("dark", { title = "Dark Mode", icon = "circle.lefthalf.filled", group = "System", keywords = "appearance light theme night",
   summary = "Turns Dark Mode on, off or toggles it; outputs whether it's on", fields = { { "mode", "toggle", choices = ONOFF } },
-  run = function(_, cfg) return toggle(cfg[1] or "toggle", zwei.sys.dark, zwei.sys.dark) end })
+  run = function(_, cfg, ctx) return toggle(ctx.value(cfg[1] or "toggle"), zwei.sys.dark) end })
 K("dnd", { title = "Focus", icon = "moon", group = "System", keywords = "do not disturb dnd focus mode quiet",
   summary = "Turns a Focus on or off through a Shortcut that takes on/off", needs = "shortcut:Set Focus",
-  fields = { { "on", true }, { "shortcut", "Set Focus", key = "shortcut", suggest = "shortcuts" } },
-  run = pass(function(_, cfg)
+  fields = { { "on", true }, { "shortcut", "Set Focus", key = "shortcut", suggest = "shortcuts" },
+             { "managed", false, key = "managed", hint = "Only turn off a Focus this workflow enabled" } },
+  run = pass(function(_, cfg, ctx)
+    if cfg.managed then return require("zwei.flow.focus")(ctx.flow, cfg[1] ~= false, cfg.shortcut) end
     local _, err = zwei.sys.focus(cfg[1] ~= false, cfg.shortcut)
     if err then error(err, 0) end
   end) })
 K("brightness", { title = "Brightness", icon = "sun.max", group = "System", keywords = "display screen dim bright",
   summary = "Steps brightness up or down, or sets 0–100", fields = { { "to", "up", hint = "up, down or 0–100" } },
-  run = pass(function(_, cfg)
-    local to = tostring(cfg[1] or "up")
-    if to == "up" or to == "down" then zwei.sys.brightness(to) else zwei.sys.brightness((tonumber(to) or 50) / 100) end
+  run = pass(function(_, cfg, ctx)
+    local to = ctx.value(cfg[1] or "up")
+    if to ~= "up" and to ~= "down" then
+      local n = tonumber(to)
+      if not (n and n >= 0 and n <= 100) then error("Choose up, down or a brightness from 0 to 100", 0) end
+      to = n / 100
+    end
+    local _, err = zwei.sys.brightness(to)
+    if err then error(err, 0) end
   end) })
 K("power", { title = "Sleep & Lock", icon = "lock.display", group = "System", keywords = "sleep lock screen saver display off",
   summary = "Locks the screen, sleeps the Mac or the display, or starts the screen saver",
   fields = { { "action", "lock", choices = { "lock", "sleep", "display", "screensaver" } } },
-  run = pass(function(_, cfg)
-    local a = cfg[1] or "lock"
-    if a == "lock" then zwei.sys.lock()
-    elseif a == "sleep" then zwei.sys.sleep()
-    elseif a == "display" then zwei.sys.displaysleep()
-    else zwei.sys.screensaver() end
+  run = pass(function(_, cfg, ctx)
+    local a = ctx.value(cfg[1] or "lock")
+    local fn = ({ lock = zwei.sys.lock, sleep = zwei.sys.sleep, display = zwei.sys.displaysleep, screensaver = zwei.sys.screensaver })[a]
+    if not fn then error("Choose a power action", 0) end
+    local result, err = fn()
+    if type(result) == "table" and result.ok == false then err = result.stderr or "Power action failed" end
+    if err then error(err, 0) end
   end) })
 K("awake", { title = "Keep Awake", icon = "cup.and.saucer", group = "System", keywords = "caffeine prevent sleep amphetamine",
   summary = "Keeps the Mac awake for a while", fields = { { "for", "1h", type = "duration" } },
-  run = pass(function(_, cfg)
-    local h = zwei.power.hold("system", "Workflow")
-    if h then zwei.timer.after(zwei.time.parse(cfg[1]) or 3600, function() h:release() end) end
+  run = pass(function(_, cfg, ctx)
+    local duration = zwei.time.parse(ctx.value(cfg[1] or "1h"))
+    if not duration or duration <= 0 then error("Enter a positive duration", 0) end
+    local h, err = zwei.power.hold("system", "Workflow")
+    if not h then error(err or "Could not keep the system awake", 0) end
+    zwei.timer.after(duration, function() h:release() end)
   end) })
 K("wifi", { title = "Wi-Fi", icon = "wifi", group = "System", keywords = "network wireless airport internet",
   summary = "Turns Wi-Fi on, off or toggles; outputs {on, ssid}", fields = { { "mode", "status", choices = ONOFF } },
-  run = function(_, cfg)
-    local mode = cfg[1] or "status"
-    if mode == "status" then return zwei.sys.wifi() end
-    local now = zwei.sys.wifi()
-    if not now then error("no Wi-Fi hardware", 0) end
-    return zwei.sys.wifi(mode == "on" or (mode == "toggle" and not now.on))
-  end })
+  run = function(_, cfg, ctx) return toggle(ctx.value(cfg[1] or "status"), zwei.sys.wifi) end })
 K("bluetooth", { title = "Bluetooth", icon = "dot.radiowaves.left.and.right", group = "System", keywords = "wireless bt",
   summary = "Turns Bluetooth on, off or toggles", needs = "cli:blueutil", fields = { { "mode", "status", choices = ONOFF } },
-  run = function(_, cfg) return toggle(cfg[1] or "status", zwei.sys.bluetooth, zwei.sys.bluetooth) end })
+  run = function(_, cfg, ctx) return toggle(ctx.value(cfg[1] or "status"), zwei.sys.bluetooth) end })
 K("battery", { title = "Battery", icon = "battery.75percent", group = "System", keywords = "power charge level percent",
   summary = "{percent, charging, plugged, minutes}", needs = "hw:battery",
   run = function() return zwei.sys.battery() end })
@@ -1823,9 +1905,20 @@ K("media", { title = "Media Control", icon = "playpause", group = "System", keyw
   summary = "Play, pause, toggle, next or previous in the playing app",
   fields = { { "action", "toggle", choices = { "toggle", "play", "pause", "next", "prev" } } },
   presets = { { title = "Next Track", icon = "forward", args = { "next" } } },
-  run = pass(function(_, cfg) zwei.media[cfg[1] or "toggle"]() end) })
+  run = pass(function(_, cfg, ctx)
+    local action = ctx.value(cfg[1] or "toggle")
+    if not ({ toggle = true, play = true, pause = true, next = true, prev = true })[action] then
+      error("Choose play, pause, toggle, next or previous", 0)
+    end
+    local ok, err = zwei.media[action]()
+    if not ok then error(err or "Could not control playback", 0) end
+  end) })
 K("nowplaying", { title = "Now Playing", icon = "music.note", group = "System", keywords = "song track artist music spotify",
-  summary = "{title, artist, album, playing, pos, len, app}", run = function() return zwei.media.now() end })
+  summary = "{title, artist, album, playing, pos, len, app}", run = function()
+    local track, err = zwei.media.now()
+    if err then error(err, 0) end
+    return track
+  end })
 K("screenshot", { title = "Screenshot", icon = "camera.viewfinder", group = "System", keywords = "capture screen grab region window",
   summary = "Captures the screen, a window or a region to a file or the clipboard",
   fields = { { "mode", "region", choices = { "region", "window", "screen" } }, { "clip", false, key = "clip" },
@@ -1887,8 +1980,7 @@ K("download", { title = "Download", icon = "arrow.down.circle", group = "Web", k
     local st = zwei.fs.stat(dest)
     if not st and not cfg[1] then error("Choose an existing download folder", 0) end
     if st and st.dir then
-      local leaf = parsed.path:match("^[^#]*") or ""
-      local name = zwei.url.unescape(leaf:match("([^/]+)$") or "download")
+      local name = parsed.path:match("([^/]+)$") or "download"
       if name == "." or name == ".." or name:find("[/\\%c]") then error("Choose a URL with a single filename", 0) end
       dest = zwei.path.join(dest, name)
     end
@@ -1905,7 +1997,7 @@ K("tab", { title = "Browser Tab", icon = "safari", group = "Web", keywords = "ur
     return t
   end })
 K("urlparse", { title = "Parse URL", icon = "link.circle", group = "Web", keywords = "query host path scheme params",
-  summary = "{scheme, host, path, query}", run = function(input) return zwei.url.parse(show(input)) end })
+  summary = "{scheme, host, path, query, fragment?}", run = function(input) return (zwei.url.parse(show(input))) end })
 
 -- Output
 
@@ -1993,7 +2085,7 @@ K("menubar", { title = "Menu Bar Title", icon = "menubar.rectangle", group = "Ou
   end),
   cleanup = function(n)
     local m = rawget(n, "_menu")
-    if m then m:remove() end
+    if m then rawset(n, "_menu", nil) m:remove() end
   end })
 K("quicklook", { title = "Quick Look", icon = "eye", group = "Output", keywords = "preview file",
   summary = "Previews the input file", run = pass(function(input) zwei.quicklook(show(one(input))) end) })
@@ -2027,19 +2119,6 @@ local function load_flow(path, source)
   return f
 end
 
-function M.load(path)
-  local old = M.flows[path]
-  if old then old:_stop() end
-  M.flows[path] = nil
-  local f, err = load_flow(path)
-  if not f then
-    N.report("workflow " .. zwei.path.base(path), err)
-    return nil, err
-  end
-  M.flows[path] = f.meta.disabled and f or f:_start()
-  return f
-end
-
 function M.dir() return N.paths.config .. "/flows" end
 
 function M.boot(entries)
@@ -2064,6 +2143,7 @@ end
 ---Problems in a flow: unknown blocks, bad arguments, wires from missing outputs.
 function M.check(f)
   local out = {}
+  local form
   local function bad(node, msg)
     out[#out + 1] = string.format("block %d (%s): %s", rawget(node, "index"), rawget(node, "kind"), msg)
   end
@@ -2074,6 +2154,26 @@ function M.check(f)
     elseif type(cfg) ~= "table" then
       bad(node, "settings must be a table")
     else
+      local function check(fn, v)
+        local ok, err = pcall(fn, v)
+        if not ok then bad(node, message(err)) end
+      end
+      if (k.kind == "event" or k.kind == "watch" or k.kind == "link")
+         and (type(cfg[1]) ~= "string" or not cfg[1]:find("%S")) then
+        bad(node, "missing " .. k.fields[1][1])
+      end
+      if k.kind == "schedule" then check(interval, cfg)
+      elseif k.kind == "at" then check(next_at, cfg)
+      elseif k.kind == "hotkey" then
+        if cfg[1] ~= nil and type(cfg[1]) ~= "string" then bad(node, "Record a keyboard shortcut") end
+        if cfg.app ~= nil and type(cfg.app) ~= "string" then bad(node, "Choose an app")
+        elseif cfg.except and not (cfg.app or ""):find("%S") then bad(node, "Choose an app to exclude") end
+      elseif k.kind == "designer_form" then
+        if form then bad(node, "Use one Designed Form per workflow") end
+        form = true
+        local tree, err = zwei.designer._check(cfg.design, rawget(f, "source"))
+        if not tree then bad(node, err) end
+      end
       local pos = 0
       for _, fd in ipairs(k.fields or {}) do
         local v
@@ -2081,7 +2181,7 @@ function M.check(f)
           pos = pos + 1
           v = cfg[pos]
         end
-        local templ = type(v) == "string" and v:find("{", 1, true)
+        local templ = not k.trigger and fd.type ~= "expr" and not fd.choices and type(v) == "string" and v:find("{", 1, true)
         if v ~= nil and type(v) ~= "function" and not templ then
           if fd.choices and not zwei.tbl.index(fd.choices, tostring(v)) then
             bad(node, fd[1] .. " must be one of " .. table.concat(fd.choices, ", "))
@@ -2093,11 +2193,12 @@ function M.check(f)
             bad(node, fd[1] .. " must be a table")
           elseif fd.type == "cases" then
             for _, c in ipairs(v) do
-              if type(c) ~= "table" or type(c[1]) ~= "string" then bad(node, "each case needs { name, test }") end
+              if type(c) ~= "table" or type(c[1]) ~= "string" or c[1] == "" or c[2] == nil then
+                bad(node, "each case needs { name, test }")
+              elseif type(c[2]) == "string" and c[2] ~= "" then check(compile, c[2]) end
             end
           elseif fd.type == "expr" and type(v) == "string" and v ~= "" then
-            local ok, err = pcall(compile, v)
-            if not ok then bad(node, err) end
+            check(compile, v)
           end
         end
       end
@@ -2123,12 +2224,33 @@ local function checked_flow(path, source)
   return f
 end
 
+function M.load(path)
+  local old = M.flows[path]
+  if old then old:_stop() end
+  M.flows[path] = nil
+  local f, err = checked_flow(path)
+  if f and not f.meta.disabled then
+    local started, problem = f:_start(true, true)
+    if not started then
+      f:_stop()
+      f, err = nil, problem
+    end
+  end
+  if not f then
+    N.report("workflow " .. zwei.path.base(path), err)
+    return nil, err
+  end
+  M.flows[path] = f
+  f:_release_emits(true)
+  return f
+end
+
 function M._save(path, source, draft, publish)
   local f, err = checked_flow(path, source)
   if not f and not draft then return nil, err end
 
   local old = M.flows[path]
-  if old then old:_stop() end
+  if old then old:_unregister() end
   local function restore()
     if old and not old.meta.disabled then
       old:_start(false, true)
@@ -2145,12 +2267,14 @@ function M._save(path, source, draft, publish)
     end
   end
 
-  local revision, failure = publish()
+  local ok, revision, failure = pcall(publish)
+  if not ok then revision, failure = nil, message(revision) end
   if not revision then
     if f then f:_stop() end
     restore()
     return nil, failure
   end
+  if old then old:_stop() end
   M.flows[path] = f
   if f then f:_release_emits(true) end
   return revision, err
@@ -2354,6 +2478,8 @@ function M.types()
         shape[#shape + 1] = "[" .. pos .. "]: " .. t
       end
     end
+    if k.kind == "designer_form" then shape[#shape + 1] = "design: zwei.DesignerNode?" end
+    if k.kind == "command" then shape[#shape + 1] = "id: string?" end
     if k.dynamic == "action" then shape[#shape + 1] = "[string]: any" end
     local ports = {}
     for _, p in ipairs(k.ports or { "out" }) do
@@ -2437,7 +2563,9 @@ local jobs <const> = {}
 
 local function status(job, release)
   local running = job.pending > 0
-  if running and not release then return { id = job.id, running = true } end
+  if running then
+    return { id = job.id, running = true, events = release and job.events or nil, truncated = job.truncated }
+  end
   jobs[job.id] = nil
   if job.timer then N.timer_cancel(job.timer) end
   local events, result = job.events, job.result
@@ -2448,7 +2576,7 @@ end
 
 zwei._rpc["flow.execute"] = function(a)
   local id = zwei.str.uuid()
-  local job = { id = id, path = a.path, pending = 0, events = a.trace and {} or nil }
+  local job = { id = id, path = a.path, pending = 0, tasks = {}, events = a.trace and {} or nil }
   if type(a.source) ~= "string" then error("Supply the workflow source", 0) end
   M._run_saved(a.path, a.source, a.input, job)
   if job.pending > 0 then
@@ -2459,10 +2587,17 @@ zwei._rpc["flow.execute"] = function(a)
 end
 
 zwei._rpc["flow.poll"] = function(a)
-  return status(assert(jobs[a.id], "Workflow run expired or Zwei reloaded"), a.release)
+  local job = assert(jobs[a.id], "Workflow run expired or Zwei reloaded")
+  if a.cancel then
+    for t in pairs(job.tasks) do t:cancel() end
+  end
+  return status(job, a.release)
 end
 
-zwei._rpc["flow.trace"] = function(a) M.tracing = a.on and true or false end
+zwei._rpc["flow.trace"] = function(a)
+  M.tracing = a.on and true or false
+  tracing = M.tracing and { path = a.path, source = a.source } or nil
+end
 ---Workflow files in the workflows folder: `{path, name, icon, disabled, broken}`.
 function M.list()
   local out = {}

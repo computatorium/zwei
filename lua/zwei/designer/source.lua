@@ -35,7 +35,7 @@ function M.locate(s)
         if hit then return nil, "Multiple managed form blocks" end
         local eol, start = line(s, at)
         local tail, nextline = line(s, (last or #s) + 1)
-        local anchor_end = line(s, nextline + 1)
+        local anchor_end, finish = line(s, nextline + 1)
         local previous = s:sub(1, at - 1):match("[^\n]*$")
         if not stop or previous:find("[^ \t]") or s:sub(at, eol - 1) ~= header
             or s:sub(last + 1, tail - 1):find("[^ \t]")
@@ -43,7 +43,7 @@ function M.locate(s)
             or s:sub(stop - 1, stop - 1) ~= "\n" then
           return nil, "Broken managed form block"
         end
-        hit = { first = start + 1, last = stop - 1, eol = s:sub(eol, start) }
+        hit = { start = at, finish = finish, first = start + 1, last = stop - 1, eol = s:sub(eol, start) }
       end
       i = (last or #s) + 1
     elseif comment then

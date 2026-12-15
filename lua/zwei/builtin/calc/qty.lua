@@ -3,7 +3,6 @@ local U <const> = require "zwei.builtin.calc.units"
 
 local M = { rate_reads = 0 }
 
-local RATES <const> = { rates = true }
 local function fail() error(false, 0) end
 
 -- Quantities: n in the units u (a list of { d = unit, p = power }), pct for percentages.
@@ -20,7 +19,7 @@ end
 
 local function scale(d)
   if d.cur then M.rate_reads = M.rate_reads + 1 end
-  if not d.f then error(RATES, 0) end
+  if not d.f then error({ rates = true, code = d.cur }, 0) end
   return d.f
 end
 
@@ -69,15 +68,41 @@ local function reciprocal(a, b)
   return true
 end
 
+local function single(u) return u and #u == 1 and u[1].p == 1 and u[1].d end
+
+local function interval(u)
+  local d = single(u)
+  if not d or d.kind.name ~= "temperature" then return u end
+  local delta = U.interval(d)
+  if delta == d then fail() end
+  return { { d = delta, p = 1 } }
+end
+
 ---Value of q in the units u.
 local function to(q, u, verb)
   if q.u and u and #q.u == 1 and #u == 1 and q.u[1].d == u[1].d and q.u[1].p == u[1].p then return q.n end
   local a, b = dim(q.u), dim(u)
-  if a == b then return from_si(si(q), u) end
-  if a == U.ZERO and b == U.ANGLE then return from_si(q.n, u) end
-  if a ~= U.ZERO and reciprocal(a, b) then return from_si(1 / si(q), u) end
+  local x, y = single(q.u), single(u)
+  local fuel = x and x.kind.name == "fuel consumption" or y and y.kind.name == "fuel consumption"
+  if a == b then
+    if fuel and not (x and y and x.kind == y.kind) then mismatch(verb or "convert", q.u, u) end
+    if x and y and x.delta ~= y.delta then
+      if x.delta and not verb then return q.n * x.f / y.f end
+      mismatch(verb or "convert", q.u, u)
+    end
+    return from_si(si(q), u)
+  end
+  if not verb and not q.u and b == U.ANGLE then return from_si(q.n, u) end
+  if not verb and a ~= U.ZERO and reciprocal(a, b) then
+    if not fuel and (U.kind(a) and U.kind(a).name == "area" or U.kind(b) and U.kind(b).name == "area") then
+      mismatch("convert", q.u, u)
+    end
+    return from_si(1 / si(q), u)
+  end
   mismatch(verb or "convert", q.u, u)
 end
+
+M.interval = interval
 
 local function merge(a, b, s)
   local out, k = {}, 1
@@ -130,10 +155,16 @@ local function add(a, b, s)
   if not a.u and not b.u then return Q(a.n + s * b.n, nil, a.pct and b.pct) end
   if not a.u or not b.u then fail() end
   local n
-  if affine(a.u) and affine(b.u) then
-    n = b.n * b.u[1].d.f / a.u[1].d.f
+  local x, y = single(a.u), single(b.u)
+  if x and y and x.kind.name == "temperature" and y.kind == x.kind then
+    if s > 0 then error({ dim = true, title = "Add a temperature difference such as 5 Δ°C" }, 0) end
+    return Q(x == y and a.n - b.n or (si(a) - si(b)) / x.f, interval(a.u))
+  elseif x and y and x.kind.name == "temperature" and y.delta then
+    n = b.n * y.f / x.f
+  elseif x and y and x.delta and y.kind.name == "temperature" and s > 0 then
+    return add(b, a, 1)
   elseif dim(a.u) == dim(b.u) then
-    n = to(b, a.u)
+    n = to(b, a.u, s > 0 and "add" or "subtract")
   else
     mismatch(s > 0 and "add" or "subtract", a.u, b.u)
   end
@@ -285,7 +316,7 @@ local FUNCS <const> = {
   gcd = function(a, b) return Q(gcd(int(a, "gcd"), int(b, "gcd"))) end,
   lcm = function(a, b)
     local x, y = int(a, "lcm"), int(b, "lcm")
-    return Q(x == 0 and 0 or math.abs(x // gcd(x, y) * y))
+    return Q(x == 0 and 0 or math.abs((x // gcd(x, y)) * (y + 0.0)))
   end,
   fact = fact,
   ncr = function(a, b) return perm(a, b, true) end,
@@ -323,6 +354,25 @@ FUNCS.perm, FUNCS.comb, FUNCS.rand = FUNCS.npr, FUNCS.ncr, FUNCS.random
 M.PAREN = { median = true, mode = true, stdev = true, stdevp = true, var = true, varp = true, range = true, count = true,
             product = true, clamp = true, random = true, rand = true, randint = true, npr = true, ncr = true, perm = true,
             comb = true }
+
+local ARITY <const> = {
+  root = 2, gcd = 2, lcm = 2, npr = 2, ncr = 2, comb = 2, perm = 2, choose = 2, atan2 = 2, clamp = 3,
+  log = { 1, 2 }, round = { 1, 2 }, atan = { 1, 2 }, arctan = { 1, 2 }, randint = { 1, 2 },
+  random = { 0, 2 }, rand = { 0, 2 },
+}
+for name in ("min max sum avg mean average hypot median mode stdevp varp range count product"):gmatch("%S+") do
+  ARITY[name] = { 1 }
+end
+ARITY.stdev, ARITY.var = { 2 }, { 2 }
+
+function M.check(name, n)
+  local a = ARITY[name] or 1
+  local lo, hi
+  if type(a) == "number" then lo, hi = a, a else lo, hi = a[1], a[2] end
+  if n >= lo and (not hi or n <= hi) then return end
+  local need = not hi and "at least " .. lo or lo == hi and lo or lo .. "–" .. hi
+  error({ dim = true, title = name .. " needs " .. need .. (hi == 1 and " value" or " values") }, 0)
+end
 
 M.Q, M.dim, M.si, M.to, M.fail, M.FUNCS = Q, dim, si, to, fail, FUNCS
 M.merge, M.mul, M.add, M.pow, M.fact, M.int, M.mismatch = merge, mul, add, pow, fact, int, mismatch

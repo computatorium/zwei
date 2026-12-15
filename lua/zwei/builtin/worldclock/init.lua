@@ -9,9 +9,7 @@ local function opt() return zwei.opt.worldclock end
 
 local function offset(z)
   if z.offset == 0 then return "Same time" end
-  local h = math.abs(z.offset) / 3600
-  local m = math.floor(h % 1 * 60 + 0.5)
-  local s = (z.offset > 0 and "+" or "−") .. (m == 0 and math.floor(h) .. "h" or string.format("%dh %02dm", math.floor(h), m))
+  local s = (z.offset > 0 and "+" or "−") .. Z._diff(z.offset)
   if z.day ~= 0 then s = s .. (z.day > 0 and " · Tomorrow" or " · Yesterday") end
   return s
 end
@@ -76,8 +74,11 @@ end
 local function query(text)
   local ids, mine = zones(), {}
   for _, id in ipairs(ids) do mine[id] = true end
-  local out = {}
-  for i, z in ipairs(now(ids)) do out[#out + 1] = saved(z, i) end
+  local out, pinned = {}, {}
+  for i, z in ipairs(now(ids)) do
+    local it = saved(z, i)
+    out[#out + 1], pinned[z.id] = it, it
+  end
   if text == "" then return out end
   out = zwei.str.rank(text, out)
   if not countries then
@@ -90,8 +91,14 @@ local function query(text)
     for _, it in ipairs(zwei.str.rank(text, Z.all(), "city", 12)) do hits[#hits + 1] = it.id end
   end
   for _, id in ipairs(hits) do
+    local it = pinned[id]
+    if it and not zwei.tbl.index(out, it) then out[#out + 1] = it end
     local z = not mine[id] and Z.at(id)
-    if z then out[#out + 1] = found(z, country[id] or "") end
+    if z then
+      local label = Z._label(text, id)
+      local suffix = label == z.city and "" or label .. " · "
+      out[#out + 1] = found(z, suffix .. (country[id] or z.abbr))
+    end
     if #out >= 20 then break end
   end
   return out
@@ -100,6 +107,27 @@ end
 local function open()
   zwei.show()
   zwei.pkg.open(VIEW)
+end
+
+local function view()
+  local timer, source
+  local function refresh()
+    timer = nil
+    if source then zwei.refresh(source) end
+  end
+  return {
+    title = "World Clock", icon = ICON, placeholder = "Search clocks or add a city",
+    empty = { icon = "globe", title = "No Clocks", subtitle = "Type a city or country to add a clock." },
+    query = function(text, ctx)
+      source = ctx.source
+      timer = timer or zwei.timer.at((os.time() // 60 + 1) * 60, refresh)
+      return query(text)
+    end,
+    close = function()
+      source = nil
+      if timer then timer:stop() end
+    end,
+  }
 end
 
 local M = {
@@ -111,8 +139,7 @@ local M = {
   },
   commands = {
     { "World Clock", icon = ICON, keywords = { "time zone", "timezone", "clock", "city", "time in" },
-      view = { title = "World Clock", icon = ICON, placeholder = "Search clocks or add a city", query = query,
-               empty = { icon = "globe", title = "No Clocks", subtitle = "Type a city or country to add a clock." } } },
+      view = view },
   },
   bar = {
     id = "worldclock", order = 40, default = false, every = 60,

@@ -2,10 +2,23 @@ local u = require("zwei.kit").util
 
 local ID <const> = "com.microsoft.OneDrive"
 
+local function folders()
+  local out = {}
+  for _, p in ipairs(zwei.fs.glob(zwei.path.expand("~/Library/CloudStorage/OneDrive*"))) do
+    local info = zwei.fs.stat(p)
+    if info and info.dir then out[#out + 1] = { path = p, title = zwei.path.base(p) } end
+  end
+  table.sort(out, function(a, b) return a.path < b.path end)
+  return out
+end
+
 local function folder()
-  local dirs = zwei.fs.glob(zwei.path.expand("~/Library/CloudStorage/OneDrive*"))
-  table.sort(dirs)
-  return dirs[1]
+  local first = folders()[1]
+  return first and first.path
+end
+
+local function reveal(path)
+  u.need(zwei.open(path), "Could not open this OneDrive folder")
 end
 
 return {
@@ -15,17 +28,16 @@ return {
     { "open", "Open OneDrive", run = function() u.open(ID) end },
     { "folder", "Folder Path", returns = "path of the OneDrive folder or nil", run = folder },
     { "reveal", "Show Folder", run = function()
-      local f = folder()
-      if not f then error("no OneDrive folder in ~/Library/CloudStorage", 0) end
-      zwei.open(f)
+      local all = folders()
+      if not all[1] then error("No OneDrive folder in ~/Library/CloudStorage", 0) end
+      if all[2] and not zwei.headless then
+        local selected = zwei.pick(all, { title = "Show OneDrive Folder" })
+        if selected then reveal(selected.path) end
+      else reveal(all[1].path) end
     end },
   },
   sources = {
-    { "folders", "Synced Folders", returns = "{path}", ttl = 300,
-      run = function()
-        return zwei.tbl.map(zwei.fs.glob(zwei.path.expand("~/Library/CloudStorage/OneDrive*")),
-                            function(p) return { path = p, title = zwei.path.base(p) } end)
-      end,
-      item = function(f) return { title = f.title, file = f.path, icon = "symbol:cloud", run = function() zwei.open(f.path) end } end },
+    { "folders", "Synced Folders", returns = "{title, path}", ttl = 300, run = folders,
+      item = function(f) return { title = f.title, file = f.path, icon = "symbol:cloud", run = function() reveal(f.path) end } end },
   },
 }

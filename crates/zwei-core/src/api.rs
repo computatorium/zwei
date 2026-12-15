@@ -2,28 +2,24 @@
 //! assembled in Lua on top of these (lua/zwei).
 use crate::conv::{bool_field, from_json, num_field, str_field, to_json};
 use crate::options::{OptionDef, Page};
-use crate::state::{ChildPid, Proc, State, Timer};
+use crate::state::{State, Timer};
+use crate::text::transform as text_transform;
 use crate::{apps, engine, packages, power, runtime, worker};
 use mlua::{Function, Lua, MultiValue, Table, Value as LV};
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Matcher, Utf32String};
 use serde_json::{json, Value as JV};
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::cmp::{Ordering as CmpOrdering, Reverse};
-use std::collections::{BinaryHeap, VecDeque};
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::collections::BinaryHeap;
+use std::io::{self, Write};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
-use unicode_segmentation::UnicodeSegmentation;
+use std::sync::Arc;
+use std::time::Instant;
 
-/// Longest line passed on from a child's output.
-const MAX_LINE: usize = 1 << 20;
-const MAX_OUTPUT: usize = 16 << 20;
+mod process;
+mod store;
 
 fn rt<E: std::fmt::Display>(e: E) -> mlua::Error {
     mlua::Error::runtime(e.to_string())
@@ -33,261 +29,11 @@ fn fail(lua: &Lua, e: impl std::fmt::Display) -> mlua::Result<(LV, LV)> {
     Ok((LV::Nil, LV::String(lua.create_string(e.to_string())?)))
 }
 
-fn command(cmd: &LV, opts: Option<&Table>) -> mlua::Result<(Command, Option<Vec<u8>>, f64)> {
-    let mut c = match cmd {
-        LV::String(s) => {
-            let mut c = Command::new("/bin/sh");
-            c.arg("-c").arg(s.to_string_lossy());
-            c
-        }
-        LV::Table(t) => {
-            let argv: Vec<String> = t
-                .sequence_values::<LV>()
-                .flatten()
-                .map(|v| match v {
-                    LV::String(s) => s.to_string_lossy(),
-                    other => other.to_string().unwrap_or_default(),
-                })
-                .collect();
-            let Some((prog, rest)) = argv.split_first() else {
-                return Err(rt("empty command"));
-            };
-            let mut c = Command::new(prog);
-            c.args(rest);
-            c
-        }
-        _ => return Err(rt("a command is a string or a list of arguments")),
-    };
-    c.env("PATH", crate::shellpath::get());
-    let (mut stdin, mut timeout) = (None, 0.0);
-    if let Some(o) = opts {
-        let cwd = str_field(o, "cwd");
-        if !cwd.is_empty() {
-            c.current_dir(crate::paths::expand(&cwd));
-        }
-        if let Ok(LV::Table(env)) = o.raw_get::<LV>("env") {
-            for (k, v) in env.pairs::<String, String>().flatten() {
-                c.env(k, v);
-            }
-        }
-        if let Ok(LV::String(s)) = o.raw_get::<LV>("stdin") {
-            stdin = Some(s.as_bytes().to_vec());
-        }
-        timeout = num_field(o, "timeout").unwrap_or(0.0);
+fn done(lua: &Lua, r: io::Result<()>) -> mlua::Result<(LV, LV)> {
+    match r {
+        Ok(()) => Ok((LV::Boolean(true), LV::Nil)),
+        Err(e) => fail(lua, e),
     }
-    // A timeout must stop everything the command started, so it needs its own group.
-    if !terminal() || timeout > 0.0 {
-        c.process_group(0);
-    }
-    Ok((c, stdin, timeout))
-}
-
-/// Whether this process has a terminal. There children stay in its foreground group, so their
-/// password prompts work and Ctrl-C reaches them; elsewhere each leads a group that stops as one.
-fn terminal() -> bool {
-    static TTY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TTY.get_or_init(|| std::fs::File::open("/dev/tty").is_ok())
-}
-
-/// A descendant can inherit the pipe. Stop on idle after the child exits.
-fn read_pipe(
-    mut pipe: impl Read + AsRawFd,
-    pid: &ChildPid,
-    mut consume: impl FnMut(&[u8]) -> bool,
-) -> io::Result<()> {
-    let mut fd = libc::pollfd {
-        fd: pipe.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let mut chunk = [0; 16 << 10];
-    let mut remaining = Duration::from_secs(2);
-    loop {
-        let exited = pid.exited().then(Instant::now);
-        // SAFETY: pipe owns fd throughout the poll.
-        match unsafe { libc::poll(&mut fd, 1, 200) } {
-            -1 => {
-                let e = io::Error::last_os_error();
-                if e.kind() != io::ErrorKind::Interrupted {
-                    return Err(e);
-                }
-                continue;
-            }
-            0 if exited.is_some() => break,
-            0 => continue,
-            _ => {}
-        }
-        match pipe.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Some(start) = exited {
-                    remaining = remaining.saturating_sub(start.elapsed());
-                }
-                if !consume(&chunk[..n]) || remaining.is_zero() {
-                    break;
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
-fn drain(
-    pipe: Option<impl Read + AsRawFd + Send + 'static>,
-    pid: ChildPid,
-    mut records: Option<usize>,
-) -> std::thread::JoinHandle<io::Result<(Vec<u8>, bool)>> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let Some(pipe) = pipe else {
-            return Ok((buf, false));
-        };
-        let mut valid = 0;
-        let mut overflow = false;
-        read_pipe(pipe, &pid, |chunk| {
-            let n = chunk.len().min(MAX_OUTPUT - buf.len());
-            buf.extend_from_slice(&chunk[..n]);
-            if let Some(left) = &mut records {
-                for (i, &b) in chunk[..n].iter().enumerate() {
-                    if b == 0 {
-                        valid = buf.len() - n + i + 1;
-                        *left -= 1;
-                        if *left == 0 {
-                            pid.signal(libc::SIGKILL);
-                            return false;
-                        }
-                    }
-                }
-            }
-            overflow = n < chunk.len();
-            if overflow {
-                pid.signal(libc::SIGKILL);
-            }
-            !overflow
-        })?;
-        if overflow {
-            return Err(io::Error::other("Command output exceeded 16 MiB"));
-        }
-        if records.is_some() {
-            buf.truncate(valid);
-        }
-        Ok((buf, records == Some(0)))
-    })
-}
-
-fn stream(
-    pipe: impl Read + AsRawFd + Send + 'static,
-    pid: ChildPid,
-    sp: crate::state::Spawner,
-    id: u64,
-    epoch: u64,
-    kind: &'static str,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut pending = VecDeque::<mpsc::Receiver<()>>::new();
-        let mut batch = Vec::new();
-        let mut line = Vec::new();
-        let mut post = |lines: Vec<String>| {
-            if pending.len() == 8 && pending.pop_front().unwrap().recv().is_err() {
-                return false;
-            }
-            let (tx, rx) = mpsc::channel();
-            pending.push_back(rx);
-            sp.post(Box::new(move |core| {
-                for line in lines {
-                    core.finish(id, epoch, vec![JV::from(kind), JV::String(line)], false);
-                }
-                let _ = tx.send(());
-            }));
-            true
-        };
-        let _ = read_pipe(pipe, &pid, |mut chunk| {
-            while !chunk.is_empty() {
-                let part = &chunk[..chunk.len().min(MAX_LINE - line.len())];
-                let n = part
-                    .iter()
-                    .position(|b| *b == b'\n')
-                    .map_or(part.len(), |i| i + 1);
-                line.extend_from_slice(&part[..n]);
-                chunk = &chunk[n..];
-                if line.len() == MAX_LINE || line.ends_with(b"\n") {
-                    batch.push(
-                        String::from_utf8_lossy(&line)
-                            .trim_end_matches(['\n', '\r'])
-                            .to_string(),
-                    );
-                    line.clear();
-                    if batch.len() == 32 && !post(std::mem::take(&mut batch)) {
-                        return false;
-                    }
-                }
-            }
-            batch.is_empty() || post(std::mem::take(&mut batch))
-        });
-        if !line.is_empty() {
-            post(vec![String::from_utf8_lossy(&line)
-                .trim_end_matches('\r')
-                .to_string()]);
-        }
-    })
-}
-
-/// Drain both pipes while the child is running, then retire its PID and reap it.
-fn collect(
-    mut child: Child,
-    pid: ChildPid,
-    stdin: Option<Vec<u8>>,
-    timeout: f64,
-    records: Option<usize>,
-) -> JV {
-    if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        std::thread::spawn(move || {
-            let _ = pipe.write_all(&data);
-        });
-    }
-    let (done, rx) = mpsc::channel::<()>();
-    let deadline = (timeout > 0.0).then(|| {
-        let pid = pid.clone();
-        std::thread::spawn(move || {
-            rx.recv_timeout(crate::state::secs(timeout)) == Err(mpsc::RecvTimeoutError::Timeout)
-                && pid.signal(libc::SIGKILL)
-        })
-    });
-    let stderr = drain(child.stderr.take(), pid.clone(), None);
-    let stdout = drain(child.stdout.take(), pid.clone(), records);
-    let status = pid.wait(&mut child);
-    drop(done);
-    let timed_out = deadline.is_some_and(|t| t.join().unwrap_or(false));
-    let stdout = stdout.join().unwrap();
-    let stderr = stderr.join().unwrap();
-    match (status, stdout, stderr) {
-        (Ok(status), Ok((stdout, capped)), Ok((stderr, _))) => {
-            let stderr = if timed_out {
-                format!("timed out after {timeout}s")
-            } else {
-                String::from_utf8_lossy(&stderr).into_owned()
-            };
-            json!({
-                "ok": !timed_out && (capped || status.success()), "code": status.code().unwrap_or(-1),
-                "stdout": String::from_utf8_lossy(&stdout), "stderr": stderr,
-            })
-        }
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-            json!({ "ok": false, "code": -1, "stdout": "", "stderr": e.to_string() })
-        }
-    }
-}
-
-fn piped(c: &mut Command, stdin: bool) {
-    c.stdin(if stdin { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-}
-
-fn spawn_failed(e: std::io::Error) -> JV {
-    json!({ "ok": false, "code": 127, "stdout": "", "stderr": e.to_string() })
 }
 
 fn option_def(st: &State, t: &Table) -> mlua::Result<OptionDef> {
@@ -383,6 +129,17 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         lua, st, spec
     )
     .map(|_| ()));
+    native!("source_eligible", |_lua,
+                                st,
+                                (name, query): (
+        String,
+        Option<String>
+    )| {
+        Ok(engine::source_eligible(st, &name, query.as_deref()))
+    });
+    native!("query_prefix", |_lua, st, raw: String| Ok(
+        engine::query_prefix(st, &raw)
+    ));
     native!("source_remove", |lua, st, name: String| {
         let uid = st
             .sources
@@ -394,6 +151,14 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             engine::remove_source(lua, st, uid);
         }
         Ok(())
+    });
+    native!("frecency_forget", |_lua, st, id: String| {
+        let changed = st.frecency.borrow_mut().forget(&id);
+        if changed {
+            st.schedule_flush();
+            st.ui_dirty.set(true);
+        }
+        Ok(changed)
     });
     native!("frecency_reset", |_lua, st, _a: ()| {
         st.frecency.borrow_mut().reset().map_err(rt)?;
@@ -428,6 +193,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     native!("opt_define", |_l, st, t: Table| {
         let def = option_def(st, &t)?;
         st.options.borrow_mut().define(def);
+        st.search_policy.take();
         Ok(())
     });
     native!("opt_get", |lua, st, key: String| {
@@ -461,6 +227,16 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         engine::option_changed(st, &key);
         Ok(())
     });
+    native!("opt_set_many", |_l, st, changes: Table| {
+        let JV::Object(values) = crate::conv::checked(&LV::Table(changes))? else {
+            return Err(rt("Expected a map of option keys and values"));
+        };
+        st.options.borrow_mut().set_many(&values).map_err(rt)?;
+        for key in values.keys() {
+            engine::option_changed(st, key);
+        }
+        Ok(())
+    });
     native!("opt_unset", |_l, st, key: String| {
         st.options.borrow_mut().reset_option(&key).map_err(rt)?;
         engine::option_changed(st, &key);
@@ -487,6 +263,24 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     native!("opt_schema", |lua, st, _a: ()| {
         let schema = st.options.borrow().schema();
         from_json(lua, &schema)
+    });
+    native!("opt_types", |lua, st, _a: ()| {
+        let opts = st.options.borrow();
+        let list = lua.create_table_with_capacity(opts.defs.len(), 0)?;
+        for d in opts.defs.iter().filter(|d| !d.hidden) {
+            let row = lua.create_table_with_capacity(0, 5)?;
+            row.raw_set("key", d.key.as_str())?;
+            row.raw_set("type", d.kind.as_str())?;
+            row.raw_set("title", d.label().as_ref())?;
+            if matches!(d.kind.as_str(), "enum" | "multiselect") {
+                row.raw_set("choices", lua.create_sequence_from(opts.choices(d))?)?;
+            }
+            if matches!(d.default, JV::Bool(_) | JV::Number(_) | JV::String(_)) {
+                row.raw_set("default", from_json(lua, &d.default)?)?;
+            }
+            list.raw_push(row)?;
+        }
+        Ok(list)
     });
     native!(
         "opt_settings",
@@ -518,6 +312,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             .cloned()
             .unwrap_or_default();
         st.options.borrow_mut().define_theme(&name, map);
+        st.search_policy.take();
         Ok(())
     });
 
@@ -528,6 +323,10 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     native!(
         "host_async",
         |lua, st, (op, args, cb): (String, LV, Function)| {
+            if st.headless() {
+                cb.call::<()>((LV::Nil, "Only available in the Zwei app"))?;
+                return Ok(0);
+            }
             let id = st.next_id();
             st.callbacks
                 .borrow_mut()
@@ -549,82 +348,10 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         LV,
         Option<Table>,
         Function
-    )| {
-        let (mut c, stdin, timeout) = command(&cmd, opts.as_ref())?;
-        piped(&mut c, stdin.is_some());
-        let records = opts
-            .as_ref()
-            .and_then(|o| num_field(o, "max_nul_records"))
-            .map(|n| (n as usize).clamp(1, 500));
-        if records.is_some() {
-            c.stderr(Stdio::null());
-        }
-        let id = st.next_id();
-        st.callbacks
-            .borrow_mut()
-            .insert(id, lua.create_registry_value(cb)?);
-        let (sp, epoch) = (st.spawner.clone(), st.epoch.get());
-        match c.spawn() {
-            Ok(child) => {
-                let pid = ChildPid::new(&child);
-                st.procs.borrow_mut().insert(
-                    id,
-                    Proc {
-                        pid: pid.clone(),
-                        stdin: None,
-                    },
-                );
-                std::thread::spawn(move || {
-                    let res = collect(child, pid, stdin, timeout, records);
-                    sp.post(Box::new(move |core| {
-                        core.st.procs.borrow_mut().remove(&id);
-                        core.finish(id, epoch, vec![res], true);
-                    }));
-                });
-            }
-            Err(e) => {
-                let res = spawn_failed(e);
-                sp.post(Box::new(move |core| {
-                    core.finish(id, epoch, vec![res], true)
-                }));
-            }
-        }
-        Ok(id)
-    });
+    )| process::run(lua, st, cmd, opts, cb));
     native!(
         "proc_run_sync",
-        |lua, st, (cmd, opts): (LV, Option<Table>)| {
-            let (mut c, stdin, timeout) = command(&cmd, opts.as_ref())?;
-            piped(&mut c, stdin.is_some());
-            let (t0, prog) = (
-                Instant::now(),
-                c.get_program().to_string_lossy().into_owned(),
-            );
-            let res = match c.spawn() {
-                Ok(child) => {
-                    let pid = ChildPid::new(&child);
-                    collect(
-                        child,
-                        pid,
-                        stdin,
-                        if timeout > 0.0 { timeout } else { 10.0 },
-                        None,
-                    )
-                }
-                Err(e) => spawn_failed(e),
-            };
-            let took = t0.elapsed();
-            if !st.headless() && took > Duration::from_millis(250) {
-                st.log(
-                    "warn",
-                    &format!(
-                        "{prog} blocked the app for {} ms; run it with zwei.proc.run",
-                        took.as_millis()
-                    ),
-                );
-            }
-            from_json(lua, &res)
-        }
+        |lua, st, (cmd, opts): (LV, Option<Table>)| process::sync(lua, st, cmd, opts)
     );
     native!("proc_spawn", |lua,
                            st,
@@ -632,105 +359,17 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         LV,
         Option<Table>,
         Function
-    )| {
-        let (mut c, _, _) = command(&cmd, opts.as_ref())?;
-        let detach = opts
-            .as_ref()
-            .and_then(|o| o.raw_get::<Option<bool>>("detach").ok().flatten())
-            .unwrap_or(false);
-        if detach {
-            c.process_group(0)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-        } else {
-            let output = |key| {
-                if opts
-                    .as_ref()
-                    .is_some_and(|o| matches!(o.raw_get::<LV>(key), Ok(LV::Function(_))))
-                {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                }
-            };
-            c.stdin(Stdio::piped())
-                .stdout(output("on_out"))
-                .stderr(output("on_err"));
-        }
-        let callback = lua.create_registry_value(cb)?;
-        let mut child = c.spawn().map_err(rt)?;
-        let (id, raw_pid) = (st.next_id(), child.id());
-        let pid = ChildPid::new(&child);
-        st.callbacks.borrow_mut().insert(id, callback);
-        if !detach {
-            // Writes go through a thread so a child that stops reading can't block the caller.
-            let stdin = child.stdin.take().map(|mut pipe| {
-                let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
-                std::thread::spawn(move || {
-                    for bytes in rx {
-                        if pipe.write_all(&bytes).is_err() {
-                            break;
-                        }
-                    }
-                });
-                tx
-            });
-            st.procs.borrow_mut().insert(
-                id,
-                Proc {
-                    pid: pid.clone(),
-                    stdin,
-                },
-            );
-        }
-        let (sp, epoch) = (st.spawner.clone(), st.epoch.get());
-        let out = child
-            .stdout
-            .take()
-            .map(|r| stream(r, pid.clone(), sp.clone(), id, epoch, "out"));
-        let err = child
-            .stderr
-            .take()
-            .map(|r| stream(r, pid.clone(), sp.clone(), id, epoch, "err"));
-        std::thread::spawn(move || {
-            let code = pid
-                .wait(&mut child)
-                .ok()
-                .and_then(|s| s.code())
-                .unwrap_or(-1);
-            for reader in [out, err].into_iter().flatten() {
-                let _ = reader.join();
-            }
-            sp.post(Box::new(move |core| {
-                core.st.procs.borrow_mut().remove(&id);
-                core.finish(id, epoch, vec![json!("exit"), json!(code)], true);
-            }));
-        });
-        Ok((id, raw_pid))
-    });
+    )| process::spawn(lua, st, cmd, opts, cb));
     native!(
         "proc_write",
-        |_l, st, (id, data): (u64, mlua::LuaString)| {
-            let mut procs = st.procs.borrow_mut();
-            let Some(p) = procs.get_mut(&id) else {
-                return Ok(false);
-            };
-            let bytes = data.as_bytes();
-            if bytes.is_empty() {
-                return Ok(p.stdin.take().is_some());
-            }
-            Ok(bytes.len() <= MAX_LINE
-                && p.stdin
-                    .as_ref()
-                    .is_some_and(|tx| tx.try_send(bytes.to_vec()).is_ok()))
-        }
+        |_l, st, (id, data): (u64, mlua::LuaString)| Ok(process::write(st, id, data))
     );
     native!("proc_kill", |_l, st, (id, sig): (u64, Option<i32>)| {
-        match st.procs.borrow().get(&id) {
-            Some(p) => Ok(p.pid.signal(sig.unwrap_or(libc::SIGTERM))),
-            None => Ok(false),
-        }
+        Ok(st
+            .procs
+            .borrow()
+            .get(&id)
+            .is_some_and(|p| p.pid.signal(sig.unwrap_or(libc::SIGTERM))))
     });
     native!("path", |_l, _st, _a: ()| Ok(crate::shellpath::get()));
     native!("which", |_l, _st, name: String| {
@@ -745,30 +384,28 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
                 st.spawner.clone(),
                 st.epoch.get(),
                 st.paths.clone(),
-                to_json(&args),
+                crate::conv::checked(&args)?,
                 cancel.clone(),
             );
-            std::thread::Builder::new()
-                .name("zwei-worker".into())
-                .stack_size(8 << 20)
-                .spawn(move || {
-                    let res = worker::run(&paths, &module, &args, flag);
-                    sp.post(Box::new(move |core| {
-                        core.st.workers.borrow_mut().remove(&id);
-                        core.finish(id, epoch, vec![res], true);
-                    }));
-                })
-                .map_err(rt)?;
+            worker::submit(paths, module, args, flag, move |res| {
+                sp.post(Box::new(move |core| {
+                    core.st.workers.borrow_mut().remove(&id);
+                    core.finish_with(id, epoch, vec![res], true, crate::conv::plain);
+                }));
+            })
+            .map_err(rt)?;
             st.callbacks.borrow_mut().insert(id, key);
             st.workers.borrow_mut().insert(id, cancel);
             Ok(id)
         }
     );
-    native!("worker_cancel", |_l, st, id: u64| {
-        if let Some(flag) = st.workers.borrow().get(&id) {
-            flag.store(true, Ordering::Relaxed);
+    native!("worker_cancel", |lua, st, id: u64| {
+        if let Some(flag) = st.workers.borrow_mut().remove(&id) {
+            worker::cancel(flag);
         }
-        st.callbacks.borrow_mut().remove(&id);
+        if let Some(key) = st.callbacks.borrow_mut().remove(&id) {
+            lua.remove_registry_value(key)?;
+        }
         Ok(())
     });
 
@@ -802,34 +439,9 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         }
         Ok(())
     });
-    native!("now", |_l, st, _a: ()| Ok(st
-        .started
-        .elapsed()
-        .as_secs_f64()));
-
     install_pure(lua, &n, Some(st))?;
     crate::sqlite::install_async(lua, &n, st)?;
 
-    native!("fuzzy", |lua, st, (pattern, text): (String, String)| {
-        let p = Pattern::new(
-            &pattern,
-            CaseMatching::Ignore,
-            Normalization::Smart,
-            AtomKind::Fuzzy,
-        );
-        let hay = Utf32String::from(text);
-        let mut idx = Vec::new();
-        let hit = p.indices(hay.slice(..), &mut st.matcher.borrow_mut(), &mut idx);
-        match hit {
-            Some(score) => {
-                idx.sort_unstable();
-                idx.dedup();
-                let t = lua.create_sequence_from(idx.into_iter().map(|i| i + 1))?;
-                Ok((LV::Integer(score as i64), LV::Table(t)))
-            }
-            None => Ok((LV::Nil, LV::Nil)),
-        }
-    });
     native!("log", |_l, st, (level, msg): (String, String)| {
         st.log(&level, &msg);
         Ok(())
@@ -841,11 +453,23 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             Ok(())
         }
     );
+    native!("flow_create", |_lua, _st, (path, src): (String, String)| {
+        use crate::flow_file::{self, Expected, Save};
+        let result = flow_file::path(&path)
+            .and_then(|p| Save::stage(&p, &src, Expected::Revision(None)))
+            .and_then(Save::publish);
+        Ok(match result {
+            Ok(rev) => (Some(rev), None),
+            Err(err) => (None, Some(err)),
+        })
+    });
     native!(
         "flow_design",
         |lua, _st, src: String| match crate::flow::design(&src) {
-            Some(v) => from_json(lua, &v),
-            None => Ok(LV::Nil),
+            Ok(Some(v)) if v.is_null() => Ok((LV::Nil, None, true)),
+            Ok(Some(v)) => Ok((from_json(lua, &v)?, None, true)),
+            Ok(None) => Ok((LV::Nil, None, false)),
+            Err(err) => Ok((LV::Nil, Some(err), false)),
         }
     );
     native!(
@@ -890,6 +514,14 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         };
         Ok((ids, arg.map(|s| s.to_owned())))
     });
+    native!("console_preview", |lua, _st, text: String| {
+        if text.len() <= 4096 {
+            if let Ok(v) = crate::console::preview(&text) {
+                return Ok((true, crate::conv::from_json(lua, &v)?));
+            }
+        }
+        Ok((false, LV::Nil))
+    });
     native!("alias_conflicts", |lua, st, load: Option<bool>| {
         crate::conv::from_json(
             lua,
@@ -913,23 +545,22 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     });
 
     native!("index_config", |_l, st, o: Table| {
-        let list = |k: &str| -> Vec<String> {
-            match o.raw_get::<LV>(k) {
-                Ok(LV::Table(t)) => t.sequence_values::<String>().flatten().collect(),
-                _ => Vec::new(),
-            }
-        };
-        let mut roots: Vec<std::path::PathBuf> = list("roots")
-            .iter()
-            .map(|r| crate::paths::expand(r))
-            .collect();
-        if roots.is_empty() {
-            roots = crate::index::default_roots();
-        }
-        let mut skip = list("skip");
-        if skip.is_empty() {
-            skip = crate::index::SKIP.iter().map(|s| s.to_string()).collect();
-        }
+        let roots = o.raw_get::<Option<Vec<String>>>("roots")?.map_or_else(
+            crate::index::default_roots,
+            |roots| {
+                roots
+                    .iter()
+                    .map(|r| crate::paths::expand(r))
+                    .filter(|r| {
+                        r.is_absolute()
+                            && !r.components().any(|c| c == std::path::Component::ParentDir)
+                    })
+                    .collect()
+            },
+        );
+        let skip = o
+            .raw_get::<Option<Vec<String>>>("skip")?
+            .unwrap_or_else(|| crate::index::SKIP.iter().map(|s| s.to_string()).collect());
         st.index.configure(crate::index::Options {
             roots,
             skip,
@@ -938,7 +569,9 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
                 .ok()
                 .flatten()
                 .unwrap_or(false),
-            limit: num_field(&o, "limit").unwrap_or(1_500_000.0) as usize,
+            limit: num_field(&o, "limit")
+                .unwrap_or(1_500_000.0)
+                .clamp(1.0, 5_000_000.0) as usize,
             depth: num_field(&o, "depth").unwrap_or(24.0).clamp(1.0, 64.0) as u8,
         });
         Ok(())
@@ -948,16 +581,16 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         Ok(())
     });
     native!("index_touch", |_l, st, paths: Vec<String>| {
-        let changed = st.index.touch(&paths);
-        if changed {
-            st.refresh_file_sources();
-        }
-        Ok(changed)
+        Ok(st.index.enqueue(paths))
     });
     native!("index_status", |lua, st, _a: ()| {
         let (entries, scanning, built) = st.index.status();
+        let (truncated, unreadable, unavailable) = st.index.coverage();
         let t = lua.create_table()?;
         t.raw_set("entries", entries)?;
+        t.raw_set("truncated", truncated)?;
+        t.raw_set("unreadable", unreadable)?;
+        t.raw_set("unavailable", lua.create_sequence_from(unavailable)?)?;
         t.raw_set("scanning", scanning)?;
         let at = built
             .and_then(|b| b.duration_since(std::time::UNIX_EPOCH).ok())
@@ -989,11 +622,18 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
                     hits.into_iter().map(|h| json!({ "path": h.path, "name": h.name, "dir": h.dir, "score": h.score })).collect();
                 sp.post(Box::new(move |core| core.finish(id, epoch, vec![JV::Array(list)], true)));
             })
-            .map_err(rt)?;
+            .map_err(|err| {
+                st.callbacks.borrow_mut().remove(&id);
+                rt(err)
+            })?;
         Ok(())
     });
-    native!("apps_list", |lua, _st, known: Option<u64>| {
-        let (list, gen) = apps::list();
+    native!("apps_list", |lua, st, known: Option<u64>| {
+        let (list, gen) = if st.host.is_none() {
+            apps::list_wait()
+        } else {
+            apps::list()
+        };
         if known == Some(gen) {
             return Ok((LV::Nil, gen));
         }
@@ -1002,16 +642,20 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
             let e = lua.create_table_with_capacity(0, 2)?;
             e.raw_set("name", a.name.as_str())?;
             e.raw_set("path", a.path.as_str())?;
+            e.raw_set("_real", a.real.as_deref())?;
             t.raw_seti(i + 1, e)?;
         }
         Ok((LV::Table(t), gen))
     });
     native!("apps_gen", |_l, _st, _a: ()| Ok(apps::gen()));
     native!("apps_rescan", |_l, st, _a: ()| {
-        let (sp, was) = (st.spawner.clone(), apps::gen());
+        let (sp, was, epoch) = (st.spawner.clone(), apps::gen(), st.epoch.get());
         apps::rescan(Box::new(move |gen| {
             if gen != was {
-                sp.post(Box::new(|core| {
+                sp.post(Box::new(move |core| {
+                    if core.st.epoch.get() != epoch {
+                        return;
+                    }
                     if let Err(err) = core.lua_rpc("apps.changed", JV::Null) {
                         core.st.report("apps", &err);
                     }
@@ -1025,25 +669,28 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         crate::writer::sync();
         Ok(())
     });
-    native!("store_write", |_l,
-                            st,
-                            (path, text, origin): (
-        String,
-        String,
-        String
+    native!("store_load", |lua, _st, path: String| store::load(
+        lua, &path
+    ));
+    native!("store_snapshot", |lua,
+                               st,
+                               (data, ns, saved): (
+        LV,
+        Option<String>,
+        Option<i64>
     )| {
-        let sp = st.spawner.clone();
-        crate::writer::submit(Box::new(move || {
-            if let Err(err) =
-                crate::writer::atomic_mode(&crate::paths::expand(&path), text.as_bytes(), 0o600)
-            {
-                sp.post(Box::new(move |core| {
-                    core.st.report(&origin, &err.to_string())
-                }));
-            }
-        }));
-        Ok(())
+        store::snapshot(lua, st, &data, ns, saved)
     });
+    native!("store_remove", |lua, _st, path: String| {
+        done(
+            lua,
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            },
+        )
+    });
+    native!("has_battery", |_l, _st, _a: ()| Ok(power::has_battery()));
     native!("power_hold", |_l, st, (kind, reason): (String, String)| {
         let raw = power::assert(&kind, &reason).map_err(rt)?;
         let id = st.next_id();
@@ -1061,7 +708,7 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
     native!("reply", |_l, st, (id, value): (u64, LV)| {
         let tx = st.replies.borrow_mut().remove(&id);
         if let Some(tx) = tx {
-            let _ = tx.send(json!({ "ok": true, "result": to_json(&value) }));
+            let _ = tx.send(crate::response(Ok(to_json(&value))));
         }
         Ok(())
     });
@@ -1095,6 +742,15 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         lua,
         &packages::list(&st.paths)
     ));
+    native!(
+        "pkg_new",
+        |lua, st, (name, source): (String, Option<String>)| {
+            match packages::create(&st.paths, &name, source) {
+                Ok(info) => Ok((from_json(lua, &info)?, LV::Nil)),
+                Err(e) => fail(lua, e),
+            }
+        }
+    );
     native!("pkg_disabled_info", |lua, st, name: String| from_json(
         lua,
         &packages::disabled_info(&st.paths, &name).unwrap_or(JV::Null)
@@ -1103,25 +759,26 @@ pub fn install(lua: &Lua, st: &Rc<State>) -> mlua::Result<()> {
         "pkg_op",
         |lua, st, (op, arg, cb): (String, String, Function)| {
             let id = st.next_id();
-            st.callbacks
-                .borrow_mut()
-                .insert(id, lua.create_registry_value(cb)?);
+            let callback = lua.create_registry_value(cb)?;
             let (sp, epoch, paths) = (st.spawner.clone(), st.epoch.get(), st.paths.clone());
-            std::thread::spawn(move || {
-                let res = match op.as_str() {
-                    "install" => packages::install(&paths, &arg),
-                    "update" => packages::update(&paths, (!arg.is_empty()).then_some(arg.as_str())),
-                    "remove" => packages::remove(&paths, &arg),
-                    _ => Err(format!("unknown operation `{op}`")),
-                };
-                let res = match res {
-                    Ok(v) => json!({ "ok": true, "result": v }),
-                    Err(e) => json!({ "ok": false, "error": e }),
-                };
-                sp.post(Box::new(move |core| {
-                    core.finish(id, epoch, vec![res], true)
-                }));
-            });
+            std::thread::Builder::new()
+                .name("zwei-package".into())
+                .spawn(move || {
+                    let res = match op.as_str() {
+                        "install" => packages::install(&paths, &arg),
+                        "update" => {
+                            packages::update(&paths, (!arg.is_empty()).then_some(arg.as_str()))
+                        }
+                        "remove" => packages::remove(&paths, &arg),
+                        _ => Err(format!("unknown operation `{op}`")),
+                    };
+                    let res = crate::response(res);
+                    sp.post(Box::new(move |core| {
+                        core.finish(id, epoch, vec![res], true)
+                    }));
+                })
+                .map_err(rt)?;
+            st.callbacks.borrow_mut().insert(id, callback);
             Ok(())
         }
     );
@@ -1214,104 +871,6 @@ fn glob(pattern: &str) -> Vec<String> {
         .collect();
     out.sort();
     out
-}
-
-fn format_json_text(s: &str) -> Result<String, &'static str> {
-    serde_json::from_str::<serde::de::IgnoredAny>(s).map_err(|_| "Enter valid JSON")?;
-    const MAX_DEPTH: usize = 64;
-    let mut out = String::with_capacity(s.len());
-    let (mut depth, mut previous) = (0, '\0');
-    let (mut quoted, mut escaped) = (false, false);
-    for ch in s.chars() {
-        if quoted {
-            out.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                quoted = false;
-            }
-            continue;
-        }
-        if matches!(ch, ' ' | '\t' | '\r' | '\n') {
-            continue;
-        }
-        let opening = matches!(previous, '[' | '{');
-        let closing = matches!(ch, ']' | '}');
-        if closing {
-            depth -= 1;
-        }
-        if opening != closing || previous == ',' {
-            out.push('\n');
-            for _ in 0..depth {
-                out.push_str("  ");
-            }
-        }
-        match ch {
-            '[' | '{' => {
-                depth += 1;
-                if depth > MAX_DEPTH {
-                    return Err("JSON is nested more than 64 levels deep");
-                }
-            }
-            '"' => quoted = true,
-            _ => {}
-        }
-        out.push(ch);
-        if ch == ':' {
-            out.push(' ');
-        }
-        previous = ch;
-    }
-    Ok(out)
-}
-
-fn text_transform(op: &str, s: &str) -> Result<String, &'static str> {
-    Ok(match op {
-        "upper" => s.to_uppercase(),
-        "lower" => s.to_lowercase(),
-        "title" => {
-            let mut out = String::with_capacity(s.len());
-            let mut separator = false;
-            for (n, part) in s.split(['_', '-']).enumerate() {
-                if n != 0 && !separator {
-                    out.push(' ');
-                    separator = true;
-                }
-                if part.is_empty() {
-                    continue;
-                }
-                separator = false;
-                for word in part.split_word_bounds() {
-                    if let Some((i, ch)) = word.char_indices().find(|(_, ch)| ch.is_alphabetic()) {
-                        out.push_str(&word[..i]);
-                        out.extend(ch.to_uppercase());
-                        out.push_str(&word[i + ch.len_utf8()..]);
-                    } else {
-                        out.push_str(word);
-                    }
-                }
-            }
-            out
-        }
-        "reverse" => s.graphemes(true).rev().collect(),
-        "chars" => s.graphemes(true).count().to_string(),
-        "count" => {
-            let chars = s.graphemes(true).count();
-            let words = s.split_whitespace().count();
-            let lines = s.bytes().filter(|&b| b == b'\n').count() + 1;
-            let plural = |n| if n == 1 { "" } else { "s" };
-            format!(
-                "{chars} character{} · {words} word{} · {lines} line{}",
-                plural(chars),
-                plural(words),
-                plural(lines)
-            )
-        }
-        "json" => format_json_text(s)?,
-        _ => return Err("Unknown text operation"),
-    })
 }
 
 struct Ranked {
@@ -1414,8 +973,31 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
             )?;
         };
     }
-    let state = st.cloned();
-    let worker_matcher = OnceCell::new();
+    let started = st.map_or_else(Instant::now, |st| st.started);
+    pure!("now", |_l, _a: ()| Ok(started.elapsed().as_secs_f64()));
+
+    let matcher = st.map_or_else(crate::state::shared_matcher, |st| st.matcher.clone());
+    let fuzzy = matcher.clone();
+    pure!("fuzzy", |lua, (pattern, text): (String, String)| {
+        let p = Pattern::new(
+            &pattern,
+            CaseMatching::Ignore,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+        );
+        let hay = Utf32String::from(text);
+        let mut idx = Vec::new();
+        let hit = p.indices(hay.slice(..), &mut fuzzy.borrow_mut(), &mut idx);
+        match hit {
+            Some(score) => {
+                idx.sort_unstable();
+                idx.dedup();
+                let t = lua.create_sequence_from(idx.into_iter().map(|i| i + 1))?;
+                Ok((LV::Integer(score as i64), LV::Table(t)))
+            }
+            None => Ok((LV::Nil, LV::Nil)),
+        }
+    });
     pure!("rank", |lua,
                    (pattern, list, key, limit): (
         String,
@@ -1426,23 +1008,15 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
         if limit == Some(0) {
             return lua.create_table();
         }
-        let matcher = match &state {
-            Some(st) => &st.matcher,
-            None => worker_matcher.get_or_init(|| RefCell::new(crate::state::new_matcher())),
-        };
         rank(
             lua,
-            matcher,
+            &matcher,
             &pattern,
             &list,
             key.as_deref().unwrap_or("title"),
             limit,
         )
     });
-    let done = |lua: &Lua, r: std::io::Result<()>| match r {
-        Ok(()) => Ok((LV::Boolean(true), LV::Nil)),
-        Err(e) => fail(lua, e),
-    };
     crate::sqlite::install(lua, n)?;
     pure!("expand", |_l, p: String| Ok(crate::paths::expand(&p)
         .to_string_lossy()
@@ -1551,24 +1125,15 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
         })
     });
     pure!("fs_dir_stamp", |_lua, p: String| {
-        use std::os::unix::fs::MetadataExt;
-        match std::fs::metadata(crate::paths::expand(&p)) {
-            Ok(m) if m.is_dir() => Ok((
-                Some(format!(
-                    "{}:{}:{}:{}:{}:{}",
-                    m.dev(),
-                    m.ino(),
-                    m.mtime(),
-                    m.mtime_nsec(),
-                    m.ctime(),
-                    m.ctime_nsec()
-                )),
-                None,
-            )),
-            Ok(_) => Ok((None, Some("This path is not a folder".to_string()))),
+        match crate::index::folder::stamp(&crate::paths::expand(&p)) {
+            Ok(stamp) => Ok((Some(stamp), None)),
             Err(err) => Ok((None, Some(err.to_string()))),
         }
     });
+    pure!("fs_real", |_lua, p: String| Ok(crate::paths::expand(&p)
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())));
     pure!("fs_stat", |lua, p: String| {
         let path = crate::paths::expand(&p);
         let Ok(m) = std::fs::metadata(&path) else {
@@ -1590,44 +1155,113 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
         t.raw_set("mtime", mtime.unwrap_or(0))?;
         Ok(LV::Table(t))
     });
-    pure!("fs_list", |lua, p: String| {
+    pure!("fs_list", |lua, (p, request): (String, Option<Table>)| {
+        use crate::index::folder;
         let dir = crate::paths::expand(&p);
-        let t = lua.create_table()?;
-        let rd = match std::fs::read_dir(&dir) {
-            Ok(rd) => rd,
-            Err(err) => return Ok((t, Some(err.to_string()))),
+        let cancel = lua.app_data_ref::<Arc<AtomicBool>>();
+        let stop = || cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
+        let order = if let Some(o) = &request {
+            folder::Order {
+                hidden: o.raw_get("hidden")?,
+                folders_first: o.raw_get("folders_first")?,
+                sort: o.raw_get("sort")?,
+                token: o.raw_get("token")?,
+            }
+        } else {
+            folder::Order {
+                hidden: true,
+                folders_first: false,
+                sort: "name".into(),
+                token: 0,
+            }
         };
-        let mut names: Vec<(String, bool)> = rd
-            .flatten()
-            .map(|e| {
-                let is_dir = match e.file_type() {
-                    Ok(ft) if ft.is_symlink() => e.path().is_dir(),
-                    Ok(ft) => ft.is_dir(),
-                    Err(_) => false,
-                };
-                (e.file_name().to_string_lossy().into_owned(), is_dir)
-            })
-            .collect();
-        names.sort_by_key(|a| a.0.to_lowercase());
-        for (i, (name, is_dir)) in names.into_iter().enumerate() {
-            let e = lua.create_table_with_capacity(0, 3)?;
-            e.raw_set("path", dir.join(&name).to_string_lossy().into_owned())?;
-            e.raw_set("name", name)?;
-            e.raw_set("dir", is_dir)?;
+        let metadata = request.is_some() && order.sort == "name";
+        let result = if request.is_some() {
+            folder::snapshot(&dir, order, &stop)
+        } else {
+            folder::list(&dir, &order, &stop).map(Arc::new)
+        };
+        let items = match result {
+            Ok(items) => items,
+            Err(err) => return Ok((lua.create_table()?, Some(err.to_string()), None, false)),
+        };
+        let (mut offset, mut more) = (None, false);
+        let page = if let Some(o) = &request {
+            let text = str_field(o, "text");
+            let mut limit = o.raw_get::<usize>("limit")?.clamp(1, 1000);
+            if text.is_empty() {
+                if let Some(start) = o.raw_get::<Option<usize>>("offset")? {
+                    let full = o.raw_get::<usize>("full")?.min(1000);
+                    if items.len() <= full {
+                        limit = full.max(1);
+                    }
+                    offset = Some(start.min(items.len().saturating_sub(1) / limit * limit));
+                }
+                let first = offset.unwrap_or(0);
+                more = first + limit < items.len();
+                (first..items.len().min(first + limit)).collect()
+            } else {
+                folder::rank(&items, &text, limit, &stop)
+            }
+        } else {
+            (0..items.len()).collect()
+        };
+        let t = lua.create_table_with_capacity(page.len(), 0)?;
+        for (i, index) in page.into_iter().enumerate() {
+            if stop() {
+                return Err(rt("cancelled"));
+            }
+            let item = &items[index];
+            let e = lua.create_table_with_capacity(0, if request.is_some() { 5 } else { 3 })?;
+            e.raw_set("path", dir.join(&item.name).to_string_lossy().into_owned())?;
+            e.raw_set("name", item.name.as_str())?;
+            e.raw_set("dir", item.dir)?;
+            if request.is_some() {
+                let mut item = item.clone();
+                if metadata {
+                    item.metadata(&dir);
+                }
+                e.raw_set("mtime", item.mtime)?;
+                e.raw_set("size", item.size)?;
+            }
             t.raw_seti(i + 1, e)?;
         }
-        Ok((t, None))
+        Ok((t, None, offset, more))
     });
     pure!("fs_glob", |lua, p: String| lua
         .create_sequence_from(glob(&p)));
+    pure!("base64", |lua, (text, decode): (mlua::LuaString, bool)| {
+        let bytes = text.as_bytes();
+        if decode {
+            lua.create_string(crate::text::decode(&bytes))
+        } else {
+            lua.create_string(crate::text::encode(&bytes))
+        }
+    });
+    #[cfg(target_vendor = "apple")]
+    pure!("sha256", |lua, text: mlua::LuaString| {
+        let hash =
+            crate::text::sha256(&text.as_bytes()).ok_or_else(|| rt("Text too long to hash"))?;
+        lua.create_string(hash)
+    });
     pure!("text_transform", |lua, (op, s): (String, String)| {
         match text_transform(&op, &s) {
             Ok(out) => Ok((LV::String(lua.create_string(out)?), LV::Nil)),
             Err(e) => fail(lua, e),
         }
     });
+    pure!("text_find", |_l,
+                        (text, lower): (
+        mlua::LuaString,
+        mlua::LuaString
+    )| {
+        let (Ok(text), Ok(lower)) = (text.to_str(), lower.to_str()) else {
+            return Ok(None);
+        };
+        Ok(crate::text::find_folded(&text, &lower))
+    });
     pure!("json_encode", |_l, (v, pretty): (LV, Option<bool>)| {
-        let j = to_json(&v);
+        let j = crate::conv::checked(&v)?;
         let out = if pretty.unwrap_or(false) {
             serde_json::to_string_pretty(&j)
         } else {
@@ -1671,34 +1305,289 @@ mod tests {
             assert(json.decode('null') == json.null)
             assert(json.encode({}) == '{}')
             assert(_zwei_native.json_decode('null') == nil)
+            local mixed = json.decode('[]')
+            mixed.x = true
+            local cycle = {}
+            cycle.self = cycle
+            for _, bad in ipairs({mixed, {1, x=2}, {[2]=3}, cycle, {function() end}, math.huge}) do
+              assert(not pcall(json.encode, bad))
+            end
+            local shared = {1, 2}
+            assert(json.encode({shared, shared}) == '[[1,2],[1,2]]')
         "#,
         )
         .exec()?;
         assert!(from_json(&lua, &JV::Null)?.is_nil());
+        let value = json!({"payload":[false, null, [], {"key":null}, null]});
+        let wire = crate::conv::plain(&lua, &value)?;
+        assert_eq!(crate::conv::checked(&wire)?, value);
         Ok(())
     }
 
-    fn run(script: &str, records: Option<usize>) -> JV {
-        let mut c = Command::new("/bin/sh");
-        c.args(["-c", script]).process_group(0);
-        piped(&mut c, false);
-        let child = c.spawn().unwrap();
-        let pid = ChildPid::new(&child);
-        collect(child, pid, None, 5.0, records)
+    fn probe(script: &str) -> mlua::Result<()> {
+        let root = crate::writer::temp_dir(&std::env::temp_dir()).unwrap();
+        let paths = crate::paths::Paths::in_dirs(root.join("config"), root.join("data"));
+        paths.ensure();
+        let (tx, _) = std::sync::mpsc::channel();
+        let st = State::new(paths, None, crate::state::Spawner { tx, host: None });
+        // SAFETY: the bundled task library needs debug.traceback. No user scripts are loaded.
+        let lua = unsafe { Lua::unsafe_new() };
+        crate::runtime::install(&lua, &st.paths)?;
+        install(&lua, &st)?;
+        lua.load("require 'zwei'").exec()?;
+        let result = lua.load(script).exec();
+        crate::writer::sync();
+        let _ = std::fs::remove_dir_all(root);
+        result
     }
 
     #[test]
-    fn bounded_output() {
-        for (script, records) in [
-            ("exec /usr/bin/yes", Some(1)),
-            ("exec /usr/bin/yes >&2", None),
-        ] {
-            let result = run(script, records);
-            assert_eq!(result["ok"], false);
-            assert_eq!(result["stderr"], "Command output exceeded 16 MiB");
-        }
-        let result = run(r"printf 'a\000b\000c'", Some(2));
-        assert_eq!(result["ok"], true);
-        assert_eq!(result["stdout"], "a\0b\0");
+    fn first_package_can_require_a_kit() -> mlua::Result<()> {
+        probe(
+            r#"
+            zwei.headless = false
+            _zwei_native.packages = function() return {"agenda"} end
+            _zwei_native.host = function(op, a)
+              if op == "app.path" and a.id == "com.apple.iCal" then return "/System/Applications/Calendar.app" end
+            end
+            zwei._boot()
+            assert(collectgarbage("isrunning"))
+            local agenda = assert(zwei.pkg.get("agenda"))
+            assert(zwei.pkg.enabled("agenda"), agenda.reason)
+            assert(not zwei.pkg.commands()["agenda.new_event"].item.disabled)
+        "#,
+        )
+    }
+
+    #[test]
+    fn clipboard_expires_before_first_display_and_checks_actions_after_clear() -> mlua::Result<()> {
+        probe(
+            r#"
+            local function noop() end
+            local otp = "otpauth://totp/Example?secret=TEST"
+            local now, sent = os.time()
+            local h = zwei.store("clipboard")
+            h.items = {{text="expired",at=now-120}, {text="recent",at=now}}
+            h.pinned = {{text=otp,at=now-120}}
+            zwei.opt = { clipboard = { limit=20, keep=60, max_size=2, paste=false }, clipmenu = { count=10 } }
+            zwei.option = { watch=noop }
+            zwei.timer = { after=function() return {stop=noop} end }
+            zwei.clip = { copy=function(v, o) sent = {v,o}; return true end }
+            zwei.pkg = { enabled=function() return false end }
+            zwei.refresh, zwei.toast, zwei.confirm = noop, noop, function() return true end
+            local function find(list, title)
+              for _, row in ipairs(list) do
+                if type(row) == "table" and row[1] == title then return row end
+              end
+              error("Missing " .. title)
+            end
+            local spec = require "zwei.builtin.clipboard"
+            spec.setup()
+            assert(#h.items == 2)
+            local menu = require("zwei.builtin.clipboard.menu").bar.menu()
+            assert(#h.items == 1 and menu[2][1] == "Concealed item")
+            local query = spec.sources[1].query
+            assert(#query("secret") == 0 and not query("is:pinned")[1].preview)
+            local recent = query("recent")[1]
+            find(recent.actions(), "Paste as Plain Text").run()
+            assert(sent[1].text == "recent" and sent[1].plain and sent[2].paste)
+            find(spec.commands, "Clear Recent Clipboard History").run()
+            assert(not pcall(recent.run) and #query("") == 1)
+            find(spec.commands, "Clear Clipboard History").run()
+            assert(#query("") == 0)
+        "#,
+        )
+    }
+
+    #[test]
+    fn automatic_updates_accept_json_null_but_respect_blockers() -> mlua::Result<()> {
+        probe(
+            r#"
+            local function noop() end
+            local info = zwei.json.decode([[{"available":true,"latest":"0.3.1","brew":false,"unavailable":null,"source_url":null}]])
+            assert(info.unavailable == zwei.json.null)
+            local run, command, seen
+            package.loaded["zwei.builtin.zwei.search"] = { setup = noop }
+            zwei.headless, zwei.toast, zwei.notify = false, noop, noop
+            zwei.opt = { updates = { check = true, feed = "" }, notify = { enabled = false } }
+            zwei.store = function() return seen end
+            zwei.sys = { cli = function() return "mock" end }
+            zwei.timer = { every = noop, after = function(_, f) run = f end }
+            zwei.proc = {
+              json = function() return info end,
+              spawn = function(argv, opts) assert(opts.detach); command = table.concat(argv, " ") end,
+            }
+            local function check(auto)
+              run, command, seen, zwei.opt.updates.auto = nil, nil, {}, auto
+              package.loaded["zwei.builtin.zwei"] = nil
+              require("zwei.builtin.zwei").setup()
+              run()
+              assert(seen.latest == info.latest)
+              return command
+            end
+            assert(check(true) == "mock update --report --expect 0.3.1")
+            assert(check(false) == nil)
+            info.brew = true
+            assert(check(true) == nil)
+            info.brew, info.unavailable = false, "No archive"
+            assert(check(true) == nil)
+        "#,
+        )
+    }
+
+    #[test]
+    fn task_cancellation_releases_waiters_and_closes_scopes() -> mlua::Result<()> {
+        probe(
+            r#"
+            local m, aborts, calls, closed = zwei._task, 0, 0, 0
+            local function abort() aborts = aborts + 1 end
+            local scope = { __close = function() closed = closed + 1 end }
+            local stale
+            local op = m.call(function(done) stale = done return abort end, function() calls = calls + 1 end)
+            op.cancel() op.cancel() stale()
+            assert(aborts == 1 and calls == 0)
+            local failed = m.go(function()
+              local _ <close> = setmetatable({}, scope)
+              error(false)
+            end)
+            assert(select(2, failed:join()) and closed == 1)
+            local t = m.go(function()
+              local _ <close> = setmetatable({}, scope)
+              m.await(function() return abort end)
+            end)
+            m.go(function() t:join() end):cancel()
+            assert(#t.waiters == 0)
+            local c = m.go(function() m.await(function() m.current():cancel() return abort end) end)
+            assert(c:done() and select(2, c:join()) == 'cancelled' and aborts == 2)
+            m.go(function()
+              local _ <close> = setmetatable({}, scope)
+              m.await(function() return abort end)
+            end)
+            collectgarbage()
+            m.cancel_all()
+            assert(t:done() and aborts == 4 and closed == 3)
+        "#,
+        )
+    }
+
+    #[test]
+    fn stale_cache_notifies_once_and_never_repopulates_after_clear() -> mlua::Result<()> {
+        probe(
+            r#"
+            local cache, notify, calls = zwei.store.cache, nil, 0
+            local opts = {mem = true, stale = true, on_refresh = function(value, err)
+              assert(value == false and not err)
+              calls = calls + 1
+            end}
+            local function load()
+              return zwei.await(function(done) notify = done end)
+            end
+            assert(cache("key", 0, function() return "old" end, opts) == "old")
+            assert(cache("key", 0, load, opts) == "old")
+            assert(cache("key", 0, error, opts) == "old")
+            notify(false)
+            assert(calls == 1 and zwei.store.peek("key", opts) == false)
+            assert(cache("key", 0, load, opts) == false)
+            zwei.store.clear("cache")
+            notify(false)
+            assert(calls == 1 and zwei.store.peek("key", opts) == nil)
+        "#,
+        )
+    }
+
+    #[test]
+    fn store_retries_failed_writes_and_preserves_previous_valid_data() -> mlua::Result<()> {
+        probe(
+            r#"
+            local N, store = _zwei_native, zwei.store
+            local t = store('retry')
+            local file = N.paths.store .. '/retry.json'
+            assert(N.fs_mkdir(file))
+            t.count = 7
+            store.flush()
+            N.store_sync()
+            assert(os.remove(file))
+            store.flush(true)
+            assert(zwei.json.decode(N.fs_read(file)).count == 7)
+            t[1], t.count = true, 8
+            store.flush(true)
+            assert(zwei.json.decode(N.fs_read(file)).count == 7)
+            assert(not pcall(store, '../outside'))
+            assert(not store._erase('retry', {[1]=true, x=1}))
+            assert(t.count == 8 and zwei.json.decode(N.fs_read(file)).count == 7)
+            local keep = {pins=zwei.json.decode('[null,{},[],false]')}
+            assert(store._erase('retry', keep))
+            assert(t.count == nil and t.pins[1] == zwei.json.null)
+            local loaded, stamp = N.store_load(file)
+            assert(zwei.json.encode(loaded.pins) == '[null,{},[],false]')
+            assert(stamp == N.store_snapshot(keep))
+            assert(select(2, N.store_snapshot(keep, 'retry', stamp)) == nil)
+            assert(store._erase('retry'))
+            store.flush(true)
+            assert(not N.fs_exists(file) and t.count == nil)
+        "#,
+        )
+    }
+
+    #[test]
+    fn folder_search_accepts_filters_on_either_side_of_the_path() -> mlua::Result<()> {
+        probe(
+            r#"
+            local n = _zwei_native
+            local root = n.paths.store
+            local dir = root .. "/invoices"
+            local file, outside = dir .. "/order.pdf", root .. "/order.pdf"
+            assert(n.fs_write(file, ""))
+            assert(n.fs_write(outside, ""))
+            zwei.opt = { files = { roots={root}, skip={}, depth=8, limit=5, search_sort="relevance" } }
+            zwei.worker = function(module, request) return require(module).work(request) end
+            local query = require("zwei.builtin.files").sources[1].query
+            zwei.proc.run = function(argv)
+              assert(argv[3] == "-onlyin" and argv[4] == dir)
+              return { ok=true, stdout=outside .. "\0" .. file .. "\0" }
+            end
+            for _, text in ipairs({dir .. "/ext:pdf order", "ext:pdf " .. dir .. "/order"}) do
+              local hits = query(text, {})
+              assert(#hits == 1 and hits[1].file == file)
+            end
+            zwei.proc.run = function(argv)
+              assert(argv[#argv] == 'kMDItemContentTypeTree == "public.folder"')
+              return { ok=true, stdout=dir .. "\0" .. file .. "\0" }
+            end
+            local hits = query("kind:folder", {})
+            assert(#hits == 1 and hits[1].file == dir)
+        "#,
+        )
+    }
+
+    #[test]
+    fn app_actions_target_only_the_displayed_installation() -> mlua::Result<()> {
+        probe(
+            r#"
+            local installed, live = "/Applications/Two.app", "/Other/Two.app"
+            local quit
+            zwei.opt = { apps = { exclude={}, show_running=true } }
+            require("zwei.pkg")._shortcuts = function() return {} end
+            zwei.app.list = function() return {{name="Two", path=installed}} end
+            zwei.app.running = function()
+              return {{name="Two", path=live, quit=function(self) quit=self.path return true end}}
+            end
+            zwei.refresh = function() end
+            local rows = require("zwei.builtin.apps").sources[1].items()
+            assert(#rows == 2 and not rows[1].mark and rows[2].mark)
+            for _, row in ipairs(rows) do
+              for _, action in ipairs(row.actions()) do
+                if action[1] == "Quit" then
+                  if row.file == installed then
+                    assert(action.disabled and not pcall(action.run) and not quit)
+                  else
+                    action.run()
+                  end
+                end
+              end
+            end
+            assert(quit == live)
+        "#,
+        )
     }
 }

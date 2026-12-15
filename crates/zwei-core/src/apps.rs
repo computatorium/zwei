@@ -1,16 +1,17 @@
 //! Installed application discovery: a bounded walk of the usual roots that
 //! descends into nested folders but never into bundles. Scans run on a
 //! background thread; the latest list is cached for the process.
-use serde_json::{json, Value as JV};
-use std::collections::HashSet;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct App {
     pub name: String,
     pub path: String,
+    pub real: Option<String>,
 }
 
 const ROOTS: &[(&str, u8)] = &[
@@ -43,7 +44,29 @@ const SKIP: &[&str] = &[
     "src",
 ];
 
-fn walk(dir: &Path, depth: u8, nested: bool, seen: &mut HashSet<String>, out: &mut Vec<App>) {
+type Catalog = HashMap<PathBuf, App>;
+
+fn add(path: &Path, apps: &mut Catalog) {
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return;
+    };
+    let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let app = App {
+        name: name.to_owned(),
+        path: path.to_string_lossy().into_owned(),
+        real: (real != path).then(|| real.to_string_lossy().into_owned()),
+    };
+    // A direct path wins over any alias regardless of directory enumeration order.
+    if apps.get(&real).is_none_or(|old| {
+        (path.is_symlink(), &app.path) < (Path::new(&old.path).is_symlink(), &old.path)
+    }) {
+        apps.insert(real, app);
+    }
+}
+
+fn walk(dir: &Path, depth: u8, nested: bool, apps: &mut Catalog) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -66,13 +89,7 @@ fn walk(dir: &Path, depth: u8, nested: bool, seen: &mut HashSet<String>, out: &m
             if !path.join("Contents/Info.plist").is_file() {
                 continue;
             }
-            let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if seen.insert(real.to_string_lossy().into_owned()) {
-                out.push(App {
-                    name: name[..name.len() - ".app".len()].to_string(),
-                    path: path.to_string_lossy().into_owned(),
-                });
-            }
+            add(&path, apps);
         } else if depth > 0
             && ft.is_dir()
             && !crate::index::bundle(&name)
@@ -86,66 +103,75 @@ fn walk(dir: &Path, depth: u8, nested: bool, seen: &mut HashSet<String>, out: &m
         return;
     }
     for d in dirs {
-        walk(&d, depth - 1, true, seen, out);
+        walk(&d, depth - 1, true, apps);
     }
 }
 
 pub fn scan() -> Vec<App> {
-    let mut out = Vec::with_capacity(320);
-    let mut seen = HashSet::new();
+    let mut apps = Catalog::with_capacity(320);
     for (root, depth) in ROOTS {
-        walk(
-            &crate::paths::expand(root),
-            *depth,
-            false,
-            &mut seen,
-            &mut out,
-        );
+        walk(&crate::paths::expand(root), *depth, false, &mut apps);
     }
     for name in CORE_SERVICES {
-        let path = format!("/System/Library/CoreServices/{name}.app");
-        let real = std::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned());
-        if Path::new(&path).exists() && seen.insert(real.unwrap_or_else(|_| path.clone())) {
-            out.push(App {
-                name: name.to_string(),
-                path,
-            });
-        }
+        add(
+            Path::new(&format!("/System/Library/CoreServices/{name}.app")),
+            &mut apps,
+        );
     }
+    let mut out: Vec<_> = apps.into_values().collect();
     out.sort_by_cached_key(|a| (a.name.to_lowercase(), a.path.clone()));
     out
 }
 
 static CACHE_FILE: OnceLock<PathBuf> = OnceLock::new();
-const CACHE_VERSION: u64 = 1;
+const CACHE_VERSION: u64 = 2;
+
+#[derive(Serialize, Deserialize)]
+struct Disk<T> {
+    version: u64,
+    apps: T,
+}
 
 fn save(list: &[App]) {
-    let Some(path) = CACHE_FILE.get() else { return };
-    let apps: Vec<_> = list.iter().map(|a| json!([a.name, a.path])).collect();
-    let doc = json!({ "version": CACHE_VERSION, "apps": apps });
-    let _ = crate::writer::atomic(path, doc.to_string().as_bytes());
+    if let Some(path) = CACHE_FILE.get() {
+        let _ = crate::writer::json(
+            path,
+            &Disk {
+                version: CACHE_VERSION,
+                apps: list,
+            },
+        );
+    }
+}
+
+fn decode(bytes: &[u8]) -> Option<Vec<App>> {
+    let mut cache = serde_json::from_slice::<Disk<Vec<App>>>(bytes).ok()?;
+    if cache.version != CACHE_VERSION {
+        return None;
+    }
+    cache.apps.retain(|a| {
+        let path = Path::new(&a.path);
+        path.is_absolute()
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+            && path.file_stem().and_then(|s| s.to_str()) == Some(a.name.as_str())
+    });
+    (!cache.apps.is_empty()).then_some(cache.apps)
 }
 
 pub fn load(path: PathBuf) {
-    let cached = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<JV>(&b).ok())
-        .filter(|v| v["version"] == CACHE_VERSION);
-    if CACHE_FILE.set(path).is_err() {
+    if CACHE_FILE.set(path.clone()).is_err() {
         return;
     }
-    let Some(v) = cached else { return };
-    let list: Vec<App> = v["apps"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| {
-            Some(App {
-                name: a[0].as_str()?.into(),
-                path: a[1].as_str()?.into(),
-            })
-        })
-        .collect();
+    let Some(list) = std::fs::metadata(&path)
+        .ok()
+        .filter(|m| m.is_file() && m.len() < 8 * 1024 * 1024)
+        .and_then(|_| std::fs::read(&path).ok())
+        .and_then(|b| decode(&b))
+    else {
+        return;
+    };
     let mut c = CACHE.lock().unwrap();
     if c.list.is_none() {
         c.list = Some(Arc::new(list));
@@ -164,6 +190,7 @@ struct Cache {
     hooks: Vec<Hook>,
 }
 
+static AVAILABLE: std::sync::Condvar = std::sync::Condvar::new();
 static CACHE: Mutex<Cache> = Mutex::new(Cache {
     list: None,
     gen: 0,
@@ -186,6 +213,7 @@ fn start(c: &mut Cache) {
             if let Some(list) = &updated {
                 c.list = Some(list.clone());
                 c.gen += 1;
+                AVAILABLE.notify_all();
             }
             drop(c);
             if let Some(list) = updated {
@@ -245,11 +273,57 @@ pub fn list() -> (Arc<Vec<App>>, u64) {
         return (l.clone(), c.gen);
     }
     start(&mut c);
-    if !c.scanning {
-        let list = Arc::new(scan());
-        c.list = Some(list.clone());
-        c.gen += 1;
-        return (list, c.gen);
-    }
     (Arc::default(), c.gen)
+}
+
+/// A cold CLI invocation may exit before the normal refresh callback runs.
+pub fn list_wait() -> (Arc<Vec<App>>, u64) {
+    let (list, gen) = list();
+    if gen != 0 {
+        return (list, gen);
+    }
+    let (c, _) = AVAILABLE
+        .wait_timeout_while(
+            CACHE.lock().unwrap(),
+            std::time::Duration::from_millis(250),
+            |c| c.scanning && c.list.is_none(),
+        )
+        .unwrap();
+    (c.list.clone().unwrap_or_default(), c.gen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinct_copies_survive_but_aliases_and_nested_helpers_do_not() {
+        let root = crate::paths::staging(&std::env::temp_dir()).unwrap();
+        let app = root.join("Example.app");
+        for p in [
+            &app,
+            &root.join("Other/Example.APP"),
+            &app.join("Contents/Helper.app"),
+        ] {
+            std::fs::create_dir_all(p.join("Contents")).unwrap();
+            std::fs::write(p.join("Contents/Info.plist"), b"").unwrap();
+        }
+        std::os::unix::fs::symlink(&app, root.join("Alias.app")).unwrap();
+        let mut apps = Catalog::new();
+        add(&root.join("Alias.app"), &mut apps);
+        walk(&root, 4, false, &mut apps);
+        let out: Vec<_> = apps.into_values().collect();
+        assert!(!out.iter().any(|a| a.path.ends_with("Alias.app")));
+        let cache = Disk {
+            version: CACHE_VERSION,
+            apps: &out,
+        };
+        assert!(decode(&serde_json::to_vec(&cache).unwrap()) == Some(out.clone()));
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().any(|a| a.path.ends_with("Other/Example.APP")));
+        assert!(out
+            .iter()
+            .any(|a| Path::new(a.real.as_ref().unwrap_or(&a.path)) == app.canonicalize().unwrap()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

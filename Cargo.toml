@@ -3,8 +3,9 @@ resolver = "2"
 members = ["crates/zwei-core", "crates/zwei-cli"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
+rust-version = "1.88"
 license = "MIT"
 
 [profile.release]

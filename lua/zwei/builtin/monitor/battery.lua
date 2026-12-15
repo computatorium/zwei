@@ -18,6 +18,7 @@ end
 return {
   option = { "title", "time", key = "battery.title", choices = { "time", "percent", "none" }, title = "Show",
              group = "Battery" },
+  unit = { "temperature", "°C", key = "battery.temperature", choices = { "°C", "°F" }, title = "Temperature", group = "Battery" },
   bar = {
     id = "battery", order = 30, default = false, on = { "power.change" }, every = 60,
     state = function()
@@ -39,7 +40,11 @@ return {
                           badge = B.condition and B.condition ~= "" and B.condition or nil }
       end
       if B.cycles then out[#out + 1] = { "Cycle Count", icon = "symbol:arrow.triangle.2.circlepath", detail = tostring(B.cycles) } end
-      if B.temp then out[#out + 1] = { "Temperature", icon = "symbol:thermometer.medium", detail = string.format("%.1f °C", B.temp) } end
+      if B.temp then
+        local unit = zwei.opt.battery.temperature
+        local temp = unit == "°F" and B.temp * 1.8 + 32 or B.temp
+        out[#out + 1] = { "Temperature", icon = "symbol:thermometer.medium", detail = string.format("%.1f %s", temp, unit) }
+      end
       out[#out + 1] = "-"
       out[#out + 1] = { "Battery Settings…", run = function() zwei.open("x-apple.systempreferences:com.apple.Battery-Settings.extension") end }
       return out

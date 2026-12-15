@@ -4,11 +4,11 @@ local it = K.iterm
 local ICON <const> = "symbol:terminal"
 
 local function here()
-  if zwei.has("kit:finder") then
-    local ok, dir = pcall(K.finder.dir)
-    if ok and dir then return dir end
-  end
-  return "~"
+  if not zwei.has("kit:finder") then zwei.fail("Open a folder in Finder first") end
+  local dir = K.finder.dir()
+  local stat = dir and zwei.fs.stat(dir)
+  if not stat or not stat.dir then zwei.fail("Choose an available folder in Finder") end
+  return dir
 end
 
 local function profile() return zwei.opt.iterm.profile ~= "" and zwei.opt.iterm.profile or nil end
@@ -24,8 +24,9 @@ return {
     { "iTerm: New Tab Here", icon = ICON, subtitle = "At the front Finder folder", keywords = { "terminal" },
       run = function() it.open { dir = here(), profile = profile(), tab = true } end },
     { "iTerm: Run Command…", icon = ICON, keywords = { "terminal", "shell", "exec" }, run = function()
-      local cmd = zwei.ask("Command", { placeholder = "npm test", icon = ICON })
-      if cmd and cmd ~= "" then it.run { cmd = cmd, dir = here(), profile = profile() } end
+      local dir = here()
+      local cmd = zwei.ask("Run in " .. zwei.path.short(dir), { placeholder = "npm test", icon = ICON })
+      if cmd and cmd:find("%S") then it.run { cmd = cmd, dir = dir, profile = profile() } end
     end },
     { "iTerm: Profiles", icon = ICON, keywords = { "terminal" },
       view = { title = "iTerm Profiles", icon = ICON, placeholder = "Search profiles",

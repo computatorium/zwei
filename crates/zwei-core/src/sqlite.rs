@@ -2,13 +2,14 @@
 //! its own thread, so queries never block the Lua thread when run in a task.
 use crate::state::State;
 use mlua::{AnyUserData, Function, Lua, Table, UserData, Value as LV};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[allow(non_camel_case_types)]
 type sqlite3 = c_void;
@@ -97,6 +98,17 @@ struct Conn {
     _snapshot: Option<Arc<Snapshot>>,
 }
 
+impl Conn {
+    fn unopened(err: Option<String>) -> Self {
+        Self {
+            db: std::ptr::null_mut(),
+            err,
+            cache: HashMap::new(),
+            _snapshot: None,
+        }
+    }
+}
+
 impl Drop for Conn {
     fn drop(&mut self) {
         // SAFETY: statements and the handle belong to this connection only.
@@ -141,30 +153,65 @@ fn errmsg(db: *mut sqlite3) -> String {
     }
 }
 
-/// This process's folder for database copies. Folders of exited processes go,
-/// and so does the shared folder older versions used.
-fn copies() -> &'static Path {
-    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        let tmp = std::env::temp_dir();
-        let _ = std::fs::remove_dir_all(tmp.join("zwei-db"));
-        for e in std::fs::read_dir(&tmp).into_iter().flatten().flatten() {
-            let name = e.file_name();
-            let Some(pid) = name.to_str().and_then(|n| n.strip_prefix("zwei-db-")) else {
+static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+
+fn clean_snapshots(tmp: &Path) {
+    for e in std::fs::read_dir(tmp).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str().and_then(|n| n.strip_prefix("zwei-db-")) else {
+            continue;
+        };
+        let pid = match name.split_once('-') {
+            Some((pid, stamp)) if stamp.parse::<u128>().is_ok() => pid,
+            Some(_) => continue,
+            None => name,
+        };
+        if !pid.parse().is_ok_and(|p| p > 0 && crate::paths::exited(p))
+            || !e.metadata().is_ok_and(|m| {
+                m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0
+            })
+        {
+            continue;
+        }
+        let prefix = format!(".zwei-write-{pid}-");
+        for f in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+            let name = f.file_name();
+            let Some((id, suffix)) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix))
+                .and_then(|n| n.split_once(".tmp"))
+            else {
                 continue;
             };
-            if pid.parse().is_ok_and(crate::paths::exited) {
-                let _ = std::fs::remove_dir_all(e.path());
+            if matches!(suffix, "" | "-wal" | "-shm" | "-journal") && id.parse::<u64>().is_ok() {
+                let _ = std::fs::remove_file(f.path());
             }
         }
-        let dir = tmp.join(format!("zwei-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir(e.path());
+    }
+}
+
+fn copies() -> Result<&'static Path, String> {
+    DIR.get_or_init(|| {
+        let tmp = std::env::temp_dir();
+        clean_snapshots(&tmp);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let dir = tmp.join(format!(
+            "zwei-db-{}-{}",
+            std::process::id(),
+            stamp.as_nanos()
+        ));
         use std::os::unix::fs::DirBuilderExt;
-        let _ = std::fs::DirBuilder::new()
-            .recursive(true)
+        std::fs::DirBuilder::new()
             .mode(0o700)
-            .create(&dir);
-        dir
+            .create(&dir)
+            .map_err(|e| e.to_string())?;
+        Ok(dir)
     })
+    .as_deref()
+    .map_err(Clone::clone)
 }
 
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
@@ -185,6 +232,51 @@ impl Drop for Snapshot {
 
 type FileSig = (u64, u64, u64, i64, i64, i64, i64);
 type Signature = (FileSig, Option<FileSig>, Option<FileSig>);
+
+type Cached = Arc<Mutex<Option<(Signature, Arc<Snapshot>)>>>;
+struct Entry {
+    src: PathBuf,
+    last: Instant,
+    slot: Cached,
+    bytes: u64,
+}
+type Cache = VecDeque<Entry>;
+static CACHE: Mutex<Cache> = Mutex::new(VecDeque::new());
+
+pub(crate) fn clear_snapshots() {
+    CACHE.lock().unwrap().clear();
+}
+
+fn cache_slot(cache: &mut Cache, src: &Path) -> Cached {
+    cache.retain(|e| e.last.elapsed() < Duration::from_secs(300));
+    let mut entry = cache
+        .iter()
+        .position(|e| e.src == src)
+        .and_then(|i| cache.remove(i))
+        .unwrap_or_else(|| Entry {
+            src: src.into(),
+            last: Instant::now(),
+            slot: Cached::default(),
+            bytes: 0,
+        });
+    entry.last = Instant::now();
+    if cache.len() >= 8 {
+        cache.pop_front();
+    }
+    let slot = entry.slot.clone();
+    cache.push_back(entry);
+    slot
+}
+
+fn set_size(cache: &mut Cache, slot: &Cached, bytes: u64) {
+    if let Some(entry) = cache.iter_mut().find(|e| Arc::ptr_eq(&e.slot, slot)) {
+        entry.bytes = bytes;
+    }
+    let mut total = cache.iter().map(|e| e.bytes).sum::<u64>();
+    while total > 256 << 20 {
+        total -= cache.pop_front().unwrap().bytes;
+    }
+}
 
 fn signature(path: &Path) -> std::io::Result<Signature> {
     let stat = |p: &Path| {
@@ -283,24 +375,19 @@ fn copy_snapshot(src: &Path, dst: &Path) -> Result<Signature, String> {
 }
 
 fn snapshot(src: &Path) -> Result<Arc<Snapshot>, String> {
-    type Cached = Arc<Mutex<Option<(Signature, Arc<Snapshot>)>>>;
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
-    let slot = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .entry(src.to_path_buf())
-        .or_default()
-        .clone();
+    let slot = cache_slot(&mut CACHE.lock().unwrap(), src);
     let mut cached = slot.lock().unwrap();
-    let before = signature(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let before = signature(src).map_err(|e| {
+        *cached = None;
+        format!("{}: {e}", src.display())
+    })?;
     if let Some((sig, snapshot)) = &*cached {
         if *sig == before && snapshot.0.is_file() {
             return Ok(snapshot.clone());
         }
     }
     let new_snapshot = || {
-        let (path, _) = crate::writer::temp(copies(), 0o600).map_err(|e| e.to_string())?;
+        let (path, _) = crate::writer::temp(copies()?, 0o600).map_err(|e| e.to_string())?;
         Ok::<_, String>(Arc::new(Snapshot(path)))
     };
     let mut next = new_snapshot()?;
@@ -313,17 +400,18 @@ fn snapshot(src: &Path) -> Result<Arc<Snapshot>, String> {
         backup(&staging.0, &next.0, RW).map_err(|e| format!("{}: {e}", src.display()))?;
         Some(sig)
     };
+    let bytes = next.0.metadata().map_err(|e| e.to_string())?.len();
     *cached = sig.map(|sig| (sig, next.clone()));
+    set_size(
+        &mut CACHE.lock().unwrap(),
+        &slot,
+        if sig.is_some() { bytes } else { 0 },
+    );
     Ok(next)
 }
 
 fn open_file(file: &Path, flags: c_int) -> Conn {
-    let mut c = Conn {
-        db: std::ptr::null_mut(),
-        err: None,
-        cache: HashMap::new(),
-        _snapshot: None,
-    };
+    let mut c = Conn::unopened(None);
     let Ok(cname) = CString::new(file.as_os_str().as_bytes()) else {
         c.err = Some("bad path".into());
         return c;
@@ -355,12 +443,7 @@ fn open(path: &str, readonly: bool, copy: bool) -> Conn {
                 c._snapshot = Some(snapshot);
                 c
             }
-            Err(error) => Conn {
-                db: std::ptr::null_mut(),
-                err: Some(error),
-                cache: HashMap::new(),
-                _snapshot: None,
-            },
+            Err(error) => Conn::unopened(Some(error)),
         }
     } else {
         if path != ":memory:" && !readonly {
@@ -457,6 +540,9 @@ fn run(c: &mut Conn, sql: &str, p: &Params, mode: Mode) -> Result<Out, String> {
     if let Some(e) = &c.err {
         return Err(e.clone());
     }
+    if c.db.is_null() {
+        return Ok(Out::Rows(vec![], vec![]));
+    }
     let csql = CString::new(sql).map_err(|_| "SQL contains a NUL byte")?;
     let (mut cols, mut rows) = (Vec::new(), Vec::new());
     let mut rest: *const c_char = csql.as_ptr();
@@ -503,20 +589,32 @@ fn run(c: &mut Conn, sql: &str, p: &Params, mode: Mode) -> Result<Out, String> {
                 done(s);
                 return Err(e);
             }
-            let n = sqlite3_column_count(s);
-            if n > 0 && cols.is_empty() {
-                cols = (0..n)
-                    .map(|i| {
-                        CStr::from_ptr(sqlite3_column_name(s, i))
-                            .to_string_lossy()
-                            .into_owned()
-                    })
-                    .collect();
-            }
+            let mut n = 0;
             loop {
                 match sqlite3_step(s) {
                     ROW => {
                         if mode != Mode::Exec {
+                            // SQLite can recompile a cached statement during the first step.
+                            if n == 0 {
+                                n = sqlite3_column_count(s);
+                                let mut names = Vec::with_capacity(n as usize);
+                                for i in 0..n {
+                                    let name = sqlite3_column_name(s, i);
+                                    if name.is_null() {
+                                        done(s);
+                                        return Err("Could not read the column names".into());
+                                    }
+                                    names.push(CStr::from_ptr(name).to_string_lossy().into_owned());
+                                }
+                                if !cols.is_empty() && cols != names {
+                                    done(s);
+                                    return Err(
+                                        "Query result columns differ. Run each query separately."
+                                            .into(),
+                                    );
+                                }
+                                cols = names;
+                            }
                             rows.push((0..n).map(|i| column(s, i)).collect());
                             if mode == Mode::One {
                                 break;
@@ -639,6 +737,7 @@ pub fn install(lua: &Lua, n: &Table) -> mlua::Result<()> {
                     .unwrap_or(false)
             };
             let (copy, readonly) = (flag("copy"), flag("readonly"));
+            let optional = copy && flag("_optional");
             let path = if path == ":memory:" {
                 path
             } else {
@@ -648,7 +747,11 @@ pub fn install(lua: &Lua, n: &Table) -> mlua::Result<()> {
             std::thread::Builder::new()
                 .name("zwei.db".into())
                 .spawn(move || {
-                    let mut c = open(&path, readonly, copy);
+                    let mut c = if optional && matches!(Path::new(&path).try_exists(), Ok(false)) {
+                        Conn::unopened(None)
+                    } else {
+                        open(&path, readonly, copy)
+                    };
                     while let Ok(job) = rx.recv() {
                         job(&mut c);
                     }
@@ -739,7 +842,7 @@ mod tests {
     use super::*;
 
     fn scratch_db() -> Snapshot {
-        let (path, _) = crate::writer::temp(copies(), 0o600).unwrap();
+        let (path, _) = crate::writer::temp(copies().unwrap(), 0o600).unwrap();
         Snapshot(path)
     }
 
@@ -773,6 +876,74 @@ mod tests {
         assert_eq!(numbers(&mut db, "select ?1, ?, ?1", &p), [10, 20, 10]);
         assert_eq!(numbers(&mut db, "select ?3, ?", &p), [30, 40]);
         assert_eq!(numbers(&mut db, "select :name, ?, ?3", &p), [7, 20, 30]);
+    }
+
+    #[test]
+    fn recompiled_queries_use_current_columns_and_batches_cannot_mix_labels() {
+        let mut db = open(":memory:", false, false);
+        let p = no_params();
+        run(
+            &mut db,
+            "create table t(x); insert into t values (1)",
+            &p,
+            Mode::Exec,
+        )
+        .unwrap();
+        assert_eq!(numbers(&mut db, "select * from t", &p), [1]);
+        run(
+            &mut db,
+            "alter table t add column y; update t set y=2",
+            &p,
+            Mode::Exec,
+        )
+        .unwrap();
+        assert_eq!(numbers(&mut db, "select * from t", &p), [1, 2]);
+        let out = run(
+            &mut db,
+            "select 1 as x; select 2 as y, 3 as z",
+            &p,
+            Mode::All,
+        );
+        assert!(matches!(out, Err(e) if e.contains("columns differ")));
+        let out = run(&mut db, "select 1 as x; select 2 as x", &p, Mode::All);
+        assert!(matches!(out, Ok(Out::Rows(_, rows)) if rows.len() == 2));
+    }
+
+    #[test]
+    fn stale_snapshot_cleanup_ignores_symlinks_and_unrelated_names() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, DirBuilderExt};
+        let dir = crate::writer::temp_dir(&std::env::temp_dir()).unwrap();
+        let file = ".zwei-write-2147483647-33.tmp-wal";
+        let stale = dir.join("zwei-db-2147483647-100");
+        let other = dir.join("zwei-db-2147483647-other");
+        for path in [&stale, &other] {
+            fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+            fs::write(path.join(file), b"").unwrap();
+        }
+        let keep = stale.join(format!("{file}.txt"));
+        fs::write(&keep, b"").unwrap();
+        symlink(&other, dir.join("zwei-db-2147483647-200")).unwrap();
+        clean_snapshots(&dir);
+        assert!(!stale.join(file).exists());
+        assert!(keep.is_file() && other.join(file).is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_cache_reuses_hot_paths_and_limits_disk_cost() {
+        let mut cache = Cache::new();
+        let hot = cache_slot(&mut cache, Path::new("hot"));
+        for n in 1..=15 {
+            cache_slot(&mut cache, Path::new(&n.to_string()));
+            assert!(Arc::ptr_eq(&hot, &cache_slot(&mut cache, Path::new("hot"))));
+        }
+        assert_eq!(cache.len(), 8);
+        set_size(&mut cache, &hot, 200 << 20);
+        let next = cache_slot(&mut cache, Path::new("new"));
+        set_size(&mut cache, &next, 100 << 20);
+        assert_eq!(cache.len(), 1);
+        assert!(Arc::ptr_eq(&cache[0].slot, &next));
     }
 
     #[test]

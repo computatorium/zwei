@@ -3,82 +3,37 @@ local TEXT_ICON <const> = "symbol:textformat"
 local BASE64_ICON <const> = "symbol:lock.doc"
 local TRANSFORM_ICON <const> = "symbol:wand.and.stars"
 
-local function count(s)
-  local lines = select(2, s:gsub("\n", "")) + 1
-  local words = select(2, s:gsub("\194\160", " "):gsub("%S+", ""))
-  return str.join(" · ", str.plural(str.len(s), "character"), str.plural(words, "word"), str.plural(lines, "line"))
-end
+local ops <const> = require "zwei.builtin.text.operations"
+local CASE, URL, BASE64, INSPECT = ops.case, ops.url, ops.base64, ops.inspect
 
-local function decode64(s)
-  s = s:gsub("[ \t\r\n]", "")
-  if s == "" or #s % 4 ~= 0 or not s:match("^[A-Za-z0-9+/]+=?=?$") then
-    return nil, "Enter standard Base64 with correct padding"
-  end
-  local out = str.unb64(s)
-  if str.b64(out) ~= s then return nil, "Enter standard Base64 with correct padding" end
-  if not utf8.len(out) or out:find("\0", 1, true) then
-    return nil, "Decoded data is binary. The clipboard requires UTF-8 text without NUL bytes."
-  end
-  return out
+local function compose(text, name)
+  return require("zwei.builtin.text.composer").open(text, name)
 end
-
-local CASE <const> = {
-  { "Uppercase", "textformat.size.larger", function(s) return str.case(s, "upper") end },
-  { "Lowercase", "textformat.size.smaller", function(s) return str.case(s, "lower") end },
-  { "Title Case", "textformat", function(s) return str.case(s, "title") end },
-  { "Trim Whitespace", "scissors", str.trim },
-  { "Slug", "link", str.slug },
-  { "Reverse", "arrow.left.arrow.right", str.reverse },
-}
-local URL <const> = {
-  { "URL Encode", "percent", zwei.url.encode },
-  { "URL Decode", "percent", zwei.url.unescape },
-}
-local BASE64 <const> = {
-  { "Base64 Encode", "lock", str.b64 },
-  { "Base64 Decode", "lock.open", decode64 },
-}
-local INSPECT <const> = {
-  { "Format JSON", "curlybraces", zwei.json.format },
-  { "SHA-256", "number", str.hash },
-  { "Count", "number", count, show = true },
-}
 
 local function transform(op, input, paste)
-  local function fail(msg)
-    zwei.toast(msg, { kind = "error" })
+  local out, err = ops.apply(op, input)
+  if not out then zwei.toast(err, { kind = "error" }) return false end
+  if op.show then zwei.largetype(out) return true end
+  if not zwei.clip.copy(out, { paste = paste, toast = "result" }) then
+    zwei.toast(paste and "Could not paste the result" or "Could not copy the result", { kind = "error" })
     return false
-  end
-  if type(input) ~= "string" or input == "" then return fail("No text to transform") end
-  local ok, out, err = pcall(op[3], input)
-  if not ok then return fail("Could not " .. op[1]:lower() .. " the text") end
-  if not out then return fail(err or ("Could not " .. op[1]:lower() .. " the text")) end
-  if not utf8.len(out) or out:find("\0", 1, true) then return fail("Result cannot be copied as text") end
-  if op.show then
-    zwei.largetype(out)
-    return true
-  end
-  if not zwei.clip.set(out) then return fail("Could not copy the result") end
-  if paste then
-    zwei.hide()
-    zwei.clip.paste()
-  else
-    zwei.toast("Result copied")
   end
   return true
 end
 
 local actions = {
+  { "Define Word", accepts = { "text" }, icon = "symbol:book",
+    when = function(p) return p.text and #p.text <= 512 and p.text:find("%S") end,
+    run = function(p) require("zwei.builtin.text.dictionary").show(p.text) end },
+  { "Transform Text…", accepts = { "text" }, icon = TRANSFORM_ICON, run = function(p) compose(p.text) end },
   { "Copy Text", accepts = { "text" }, icon = "symbol:doc.on.doc",
     run = function(p) return zwei.clip.copy(p.text, { toast = "text" }) end },
   { "Show in Large Type", accepts = { "text" }, icon = "symbol:textformat.size",
     run = function(p) zwei.largetype(p.text) end },
 }
-for _, group in ipairs { CASE, URL, BASE64, INSPECT } do
-  for _, op in ipairs(group) do
-    actions[#actions + 1] = { op[1], accepts = { "text" }, icon = "symbol:" .. op[2],
-                              run = function(p) return transform(op, p.text) end }
-  end
+for _, op in ipairs(ops.all) do
+  actions[#actions + 1] = { op[1], accepts = { "text" }, icon = "symbol:" .. op[2],
+                            run = function(p) return transform(op, p.text) end }
 end
 
 local function edit_input(op)
@@ -106,7 +61,7 @@ local function edit_input(op)
 end
 
 local function operation(op, input)
-  local function apply(paste) return transform(op, input or zwei.clip.get(), paste) end
+  local function apply(paste) return transform(op, input or zwei.clip.safe_text(), paste) end
   local icon = "symbol:" .. op[2]
   local result = {
     title = op[1], icon = icon, action = op.show and "Show Count" or "Copy Result",
@@ -223,7 +178,9 @@ local function groups(item, input, generators)
   local encoding = operations(URL, input)
   table.insert(encoding, 1, group("Base64", BASE64_ICON, operations(BASE64, input)))
   local items = {
+    { title = "Transform Text", subtitle = "Combine and save steps", icon = TRANSFORM_ICON, run = function() compose(input) end },
     group("Case & Cleanup", TEXT_ICON, operations(CASE, input)),
+    group("Lines", "symbol:list.bullet", operations(ops.lines, input)),
     group("Encoding", "symbol:percent", encoding),
     group("Inspect & Format", "symbol:curlybraces", operations(INSPECT, input)),
   }
@@ -251,7 +208,7 @@ local function show_text(item)
 end
 
 local function clipboard_text()
-  local text = zwei.clip.get()
+  local text = zwei.clip.safe_text()
   if text and text ~= "" then return text end
   zwei.toast("The clipboard has no text", { kind = "error" })
 end
@@ -263,7 +220,24 @@ return {
     { "password_charset", CHARSET_NAMES[1], choices = CHARSET_NAMES, title = "Password Characters", group = "Generators" },
     { "password_clear", 30, type = "int", min = 0, max = 600, step = 5, unit = "s", title = "Clear Password After", group = "Generators" },
   },
+  sources = {
+    { name = "text.transforms", _targets = "transform:", title = "Text Transforms", icon = TRANSFORM_ICON, items = function()
+      for _ in pairs(zwei.store("text.transforms")) do return require("zwei.builtin.text.composer").saved() end
+      return {}
+    end },
+  },
   commands = {
+    { "Transform Text", icon = TRANSFORM_ICON, keywords = { "pipeline", "compose", "operations", "steps", "clean up" },
+      run = function() compose() end, drill_title = "Use Clipboard", drill = function()
+        local text = clipboard_text()
+        if text then compose(text) end
+      end },
+    { "Saved Text Transforms", icon = "symbol:bookmark", keywords = { "pipeline", "steps", "recipes" },
+      run = function()
+        zwei.push { title = "Saved Text Transforms", source = "text.transforms", icon = TRANSFORM_ICON,
+          empty = { title = "No Saved Transforms", icon = "wand.and.stars",
+                    action = { "New Transform…", run = function() compose() end } } }
+      end },
     { "Text", icon = TEXT_ICON, keywords = { "transform", "case", "encode", "generate" },
       run = show_text, drill = show_text, drill_title = "Show Operations" },
     { "Base64", icon = BASE64_ICON, keywords = { "encode", "decode", "convert" },
@@ -288,8 +262,7 @@ return {
         if clip then groups(item, clip) end
       end, drill_title = "Browse Text Transforms" },
     { "Define Word", icon = "symbol:book", keywords = { "dictionary", "meaning" }, run = function()
-      local w = zwei.ask("Word")
-      if w then zwei.open("dict://" .. zwei.url.encode(w)) end
+      require("zwei.builtin.text.dictionary").show()
     end },
   },
   actions = actions,

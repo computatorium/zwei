@@ -74,6 +74,13 @@ local function input_domain(kind, s)
   return {}
 end
 
+local function invalid_value(kind, spec, v)
+  if kind == "color" and not v:match("^#%x%x%x%x%x%x$") then return "Use a color such as #808080" end
+  if spec.choices and not contains(spec.choices, v) then return "Choose a listed value" end
+  if spec.min and (v < spec.min or v > spec.max) then return "Check the minimum and maximum" end
+  if spec.integer and v % 1 ~= 0 then return "Enter a whole number" end
+end
+
 local function validate(tree, shape)
   local count = 0
   local ids, bindings = {}, {}
@@ -140,16 +147,13 @@ local function validate(tree, shape)
         if v == "" or seen[v] then return nil, node.id .. ": choices must be non-empty and unique" end
         seen[v] = true
       end
-      if #spec.choices == 0 or not seen[spec.value] then return nil, node.id .. ": choose a listed initial value" end
     end
-    if spec.min and (spec.min > spec.max or spec.value < spec.min or spec.value > spec.max) then
-      return nil, node.id .. ": check the minimum, maximum, and initial value"
-    end
-    if spec.integer and (spec.value % 1 ~= 0 or spec.min % 1 ~= 0 or spec.max % 1 ~= 0 or spec.step % 1 ~= 0) then
-      return nil, node.id .. ": use whole numbers for the stepper"
-    end
-    if node.kind == "color" and not spec.value:match("^#%x%x%x%x%x%x$") then
-      return nil, node.id .. ": use a color such as #808080"
+    if meta.input then
+      local reason = invalid_value(node.kind, spec, spec.value)
+      if reason then return nil, node.id .. ": " .. reason end
+      if spec.integer and (spec.min % 1 ~= 0 or spec.max % 1 ~= 0 or spec.step % 1 ~= 0) then
+        return nil, node.id .. ": use whole numbers for the stepper"
+      end
     end
     local children = setmetatable({}, array)
     for i, child in ipairs(node.children) do
@@ -173,10 +177,15 @@ end
 
 function M.read(s)
   if type(s) ~= "string" then return nil, "Expected workflow source" end
-  local tree = N.flow_design(s)
-  if tree ~= nil then return validate(tree) end
+  local tree, problem, empty = N.flow_design(s)
+  if problem then return nil, problem end
   local hit, err = source.locate(s)
-  if not hit then return nil, err end
+  if err then return nil, err end
+  if tree ~= nil then
+    if hit then return nil, "Multiple managed form blocks" end
+    return validate(tree)
+  end
+  if not hit then return nil, nil, nil, empty end
   return read(s, hit)
 end
 
@@ -196,12 +205,14 @@ function M.write(s, tree, opts)
     local previous, problem = M.read(s)
     if problem then return nil, problem end
     if previous and equal(previous, tree) then return s end
+    local hit = source.locate(s)
+    if hit then s = s:sub(1, hit.start - 1) .. s:sub(hit.finish + 1) end
   end
   return N.flow_design_set(s, tree)
 end
 
 local function open(tree, bindings, done)
-  local values, locals = {}, {}
+  local values, locals, errors = {}, {}, {}
   for key, binding in pairs(bindings) do values[key] = binding.initial end
   local finished = false
   local hidden = not zwei.visible()
@@ -212,6 +223,10 @@ local function open(tree, bindings, done)
   end
   local function finish(event)
     if finished or event == "none" then return end
+    if event ~= "cancel" and next(errors) then
+      zwei.toast(select(2, next(errors)), { kind = "error" })
+      return
+    end
     finished = true
     dismiss()
     if event == "cancel" then done(nil) else done(values) end
@@ -221,7 +236,7 @@ local function open(tree, bindings, done)
     local kind, meta = node.kind, catalog.kinds[node.kind]
     local s = options(meta, node.props)
     local key = s.bind ~= "" and s.bind or nil
-    s.bind = nil
+    s.bind, s.key = nil, node.id
     local state = key and values or locals
     key = key or node.id
     if meta.input or meta.reads then
@@ -230,9 +245,20 @@ local function open(tree, bindings, done)
       if state[key] == nil then state[key] = initial end
     end
     local function set(v)
-      if s.enabled == false or s.editable == false or not prop_ok(meta.properties.value, v) then return end
-      if s.choices and not contains(s.choices, v) then return end
-      if s.min and (v < s.min or v > s.max or (s.integer and v % 1 ~= 0)) then return end
+      if finished or s.enabled == false or s.editable == false then return end
+      local reason
+      if not prop_ok(meta.properties.value, v) then
+        reason = type(v) == "string" and "Use at most 16,384 bytes of UTF-8 text" or "Check this value"
+      else
+        reason = invalid_value(kind, s, v)
+      end
+      if reason then
+        local label = s.label and s.label ~= "" and s.label or key
+        errors[node.id] = label .. ": " .. reason
+        if type(v) == "string" and utf8.len(v) and (kind == "field" or kind == "editor") then state[key] = v end
+        return
+      end
+      errors[node.id] = nil
       state[key] = v
       return true
     end
@@ -254,7 +280,7 @@ local function open(tree, bindings, done)
         s.change = set
         if s.on_submit ~= "none" then
           s.submit_on_return = true
-          s.on = function(v) if set(v) then finish(s.on_submit) end end
+          s.on = function(v) if s.on_submit == "cancel" or set(v) then finish(s.on_submit) end end
         end
       else
         s.on = set
@@ -268,7 +294,10 @@ local function open(tree, bindings, done)
     end
     local component = ui[kind](s)
     if (kind == "field" or kind == "editor") and s.label and s.label ~= "" then
-      return ui.col { gap = 4, align = "fill", ui.text { s.label, style = "label" }, component }
+      component = ui.col { key = node.id, hidden = s.hidden, gap = 4, align = "fill", ui.text { s.label, style = "label" }, component }
+    end
+    if errors[node.id] then
+      return ui.col { gap = 4, align = "fill", component, ui.text { errors[node.id], style = "caption", color = "red" } }
     end
     return component
   end
@@ -312,12 +341,19 @@ function M.result(app)
   return { status = preview.status, values = preview.values and zwei.tbl.copy(preview.values, true) }
 end
 
-function M._run(path)
+function M._check(design, src)
+  if design ~= nil then return validate(design) end
+  if src then
+    local tree, problem, bindings = M.read(src)
+    if tree or problem then return tree, problem, bindings end
+  end
+  return nil, "Open Design to initialize this form"
+end
+
+function M._run(design, src)
   if zwei.headless then error("Designed Form needs the Zwei app", 0) end
-  local s, err = zwei.fs.read(path)
-  if not s then error(err, 0) end
-  local tree, problem, bindings = M.read(s)
-  if not tree then error(problem or "This workflow has no managed form. Use the Designed Form template.", 0) end
+  local tree, problem, bindings = M._check(design, src)
+  if not tree then error(problem, 0) end
   return task.suspend(function(done)
     local _, _, cancel = open(tree, bindings, done)
     return cancel
@@ -326,9 +362,19 @@ end
 
 local null <const> = 0 / 0
 zwei._rpc["designer.catalog"] = M.catalog
+local function starter(a)
+  return (validate { id = "root", kind = "col", props = { title = a and a.name or "Details" }, children = {
+    { id = "value", kind = "field", props = { label = "Value", bind = "value", on_submit = "submit" }, children = {} },
+    { id = "actions", kind = "row", props = {}, children = {
+      { id = "cancel", kind = "button", props = { label = "Cancel", on_click = "cancel" }, children = {} },
+      { id = "submit", kind = "button", props = { label = "Submit", style = "primary", on_click = "submit" }, children = {} },
+    } },
+  } })
+end
 zwei._rpc["designer.read"] = function(a)
-  local tree, err = M.read(a and a.source)
-  return { tree = tree or null, error = err }
+  if a and a.starter then return { tree = starter(a) } end
+  local tree, err, _, empty = M.read(a and a.source)
+  return { tree = tree or null, error = err, empty = empty }
 end
 zwei._rpc["designer.write"] = function(a)
   a = a or {}

@@ -8,17 +8,25 @@ final class MenuTarget: NSObject {
     }
 }
 
-private final class ActionMenu: NSMenu {
+private final class ActionMenu: NSMenu, NSMenuDelegate {
     var actionTarget: MenuTarget?
+    var close: (() -> Void)?
+
+    func menuDidClose(_ menu: NSMenu) {
+        if let close { DispatchQueue.main.async(execute: close) }
+        close = nil
+    }
 }
 
 enum Menus {
-    static func build(_ items: [[String: Any]], pick: @escaping ([Int]) -> Void) -> NSMenu? {
+    static func build(_ items: [[String: Any]], close: (() -> Void)? = nil, pick: @escaping ([Int]) -> Void) -> NSMenu? {
         guard !items.isEmpty else { return nil }
-        return fill(items, path: [], target: MenuTarget(pick))
+        let menu = fill(items, path: [], target: MenuTarget(pick))
+        if let close { menu.close = close; menu.delegate = menu }
+        return menu
     }
 
-    private static func fill(_ items: [[String: Any]], path: [Int], target: MenuTarget) -> NSMenu {
+    private static func fill(_ items: [[String: Any]], path: [Int], target: MenuTarget) -> ActionMenu {
         let menu = ActionMenu()
         menu.actionTarget = target
         menu.autoenablesItems = false
@@ -45,7 +53,7 @@ enum Menus {
 
     static func key(_ item: NSMenuItem, _ chord: String) {
         let (mods, key) = Keys.split(chord)
-        item.keyEquivalent = key == "enter" ? "" : Keys.equivalent(key)
+        item.keyEquivalent = key == "enter" && mods.isEmpty ? "" : Keys.equivalent(key)
         item.keyEquivalentModifierMask = Keys.modifiers(mods)
     }
 

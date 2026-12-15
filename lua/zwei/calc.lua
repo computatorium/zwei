@@ -4,9 +4,16 @@ local M = {}
 
 local function opt(key, default) return zwei.option.get("calc." .. key, default) end
 
+local system
+
 ---Options for the engine from the calc settings.
 function M.options()
-  return { places = opt("precision", 10), group = opt("grouping", true), dec = opt("decimal", "dot") == "comma" and "," or ".",
+  local decimal = opt("decimal", "system")
+  if decimal == "system" and not system then
+    system = not zwei.headless and _zwei_native.host("bar", { op = "decimal" }) or "."
+  end
+  local comma = decimal == "comma" or decimal == "system" and system == ","
+  return { places = opt("precision", 10), group = opt("grouping", true), dec = comma and "," or ".",
            money = opt("currency", true) }
 end
 
@@ -22,8 +29,12 @@ function M.eval(expr, opts)
   if not ok then return nil, tostring(r) end
   if not r then return nil, err and (err.title or err.rates and "No exchange rates yet") or nil end
   if r.def then return { title = r.def, plain = r.def, short = r.def, kind = "function" } end
-  local rec = F.result(r, o)
-  if not rec then return nil, "Not a finite number" end
+  local shown, rec = pcall(F.result, r, o)
+  if not shown or not rec then
+    if r.name then o.env.vars[r.name] = { bad = "Fix the value of " .. r.name } end
+    return nil, "Can’t show this result in that format"
+  end
+  if o.env then o.env.vars.ans = r.q end
   return { value = rec.value, unit = rec.unit, title = rec.title, plain = rec.plain, short = rec.short,
            subtitle = rec.subtitle, kind = rec.kind }
 end

@@ -1,5 +1,12 @@
 local DIR <const> = "/usr/share/zoneinfo/"
 local ALIAS <const> = {
+  ldn = "Europe/London", lhr = "Europe/London", lgw = "Europe/London", jfk = "America/New_York",
+  ewr = "America/New_York", lax = "America/Los_Angeles", sfo = "America/Los_Angeles", sea = "America/Los_Angeles",
+  ord = "America/Chicago", dfw = "America/Chicago", atl = "America/New_York", bos = "America/New_York",
+  yyz = "America/Toronto", yvr = "America/Vancouver", cdg = "Europe/Paris", ams = "Europe/Amsterdam",
+  fra = "Europe/Berlin", mad = "Europe/Madrid", fco = "Europe/Rome", dxb = "Asia/Dubai",
+  hnd = "Asia/Tokyo", nrt = "Asia/Tokyo", hkg = "Asia/Hong_Kong", sin = "Asia/Singapore",
+  del = "Asia/Kolkata", bom = "Asia/Kolkata", syd = "Australia/Sydney", mel = "Australia/Melbourne",
   utc = "UTC", gmt = "UTC", z = "UTC", zulu = "UTC",
   pt = "America/Los_Angeles", pst = "America/Los_Angeles", pdt = "America/Los_Angeles", pacific = "America/Los_Angeles",
   mt = "America/Denver", mst = "America/Denver", mdt = "America/Denver", mountain = "America/Denver",
@@ -213,29 +220,83 @@ function M.all()
   return list
 end
 
+local AMBIGUOUS <const> = {
+  cst = { "Etc/GMT+6", "Asia/Shanghai", "America/Havana" },
+  ist = { "Europe/Dublin", "Asia/Jerusalem" },
+  bst = { "Asia/Dhaka" }, mst = { "America/Phoenix" },
+  est = { "Etc/GMT+5" }, pst = { "Etc/GMT+8" },
+}
+local LABEL <const> = {
+  sf = "San Francisco", sfo = "San Francisco", dc = "Washington DC", fra = "Frankfurt",
+  dfw = "Dallas", atl = "Atlanta", bos = "Boston", sea = "Seattle", del = "Delhi", bom = "Mumbai",
+}
+local ACCENT <const> = {
+  ["ã"] = "a", ["á"] = "a", ["â"] = "a", ["ä"] = "a", ["å"] = "a", ["à"] = "a",
+  ["é"] = "e", ["è"] = "e", ["í"] = "i", ["ó"] = "o", ["ö"] = "o", ["ü"] = "u",
+  ["ú"] = "u", ["ñ"] = "n", ["ç"] = "c", ["ø"] = "o", ["ı"] = "i", ["ş"] = "s",
+}
+local function fold(s)
+  s = zwei.str.trim(s):gsub("%s+", " "):gsub("[?.!]+$", "")
+  if s:find("[\128-\255]") then return (zwei.str.case(s):gsub(utf8.charpattern, ACCENT)) end
+  return s:lower()
+end
+
+local exact, prefixes
+local function index()
+  exact, prefixes = {}, {}
+  local function add(key, id)
+    local ids = exact[key] or {}
+    if not zwei.tbl.index(ids, id) then ids[#ids + 1] = id end
+    exact[key] = ids
+  end
+  for k, id in pairs(ALIAS) do
+    add(k, id)
+    for _, other in ipairs(AMBIGUOUS[k] or {}) do add(k, other) end
+    if #k > 3 then prefixes[#prefixes + 1] = { k, id } end
+  end
+  local ordered = {}
+  for _, z in ipairs(M.all()) do
+    local city = fold(z.city)
+    add(city, z.id)
+    add(z.id:lower(), z.id)
+    prefixes[#prefixes + 1] = { city, z.id }
+    ordered[z.n + 1] = z
+  end
+  table.sort(prefixes, function(a, b) return a[1] < b[1] end)
+  for _, z in ipairs(ordered) do
+    local country = fold(z.country)
+    add(country, z.id)
+    prefixes[#prefixes + 1] = { country, z.id }
+  end
+end
+
 ---Zones for a city, country, abbreviation or zone name. `loose` also takes city prefixes.
 function M.find(text, loose)
-  local q = zwei.str.trim(tostring(text or "")):lower():gsub("%s+", " "):gsub("[?.!]+$", "")
+  local q = fold(tostring(text or ""))
   if q == "" then return {} end
+  if not exact then index() end
+  if exact[q] then return zwei.tbl.copy(exact[q]) end
   local out, seen = {}, {}
-  local function add(id) if not seen[id] then seen[id], out[#out + 1] = true, id end end
-  if ALIAS[q] then add(ALIAS[q]) end
-  local country, prefix, later = {}, {}, {}
-  for _, z in ipairs(M.all()) do
-    local city, id = z.city:lower(), z.id:lower()
-    if city == q or id == q then add(z.id)
-    elseif z.country:lower() == q then country[#country + 1] = z
-    elseif loose and #q >= 3 and city:sub(1, #q) == q then prefix[#prefix + 1] = z.id
-    elseif loose and #q >= 3 and z.country:lower():sub(1, #q) == q then later[#later + 1] = z.id end
-  end
-  -- zone.tab lists a country's main zone first.
-  table.sort(country, function(a, b) return a.n < b.n end)
-  for _, z in ipairs(country) do add(z.id) end
-  if #out == 0 then
-    for _, id in ipairs(prefix) do add(id) end
-    for _, id in ipairs(later) do add(id) end
+  if loose and #q >= 3 then
+    for _, pair in ipairs(prefixes) do
+      local k, id = pair[1], pair[2]
+      if k:sub(1, #q) == q and not seen[id] then seen[id], out[#out + 1] = true, id end
+    end
   end
   return out
+end
+
+function M._label(place, id)
+  local key = fold(place)
+  if LABEL[key] then return LABEL[key] end
+  if key == "sao paulo" then return "São Paulo" end
+  if ALIAS[key] == id and #key > 3 and not AMBIGUOUS[key] then return zwei.str.title(key) end
+  return M.city(id)
+end
+
+function M._diff(off)
+  local m = math.abs(off) // 60
+  return string.format("%dh", m // 60) .. (m % 60 == 0 and "" or string.format(" %02dm", m % 60))
 end
 
 ---What the clock shows in zone `id` at `t`: `{id, city, time, abbr, offset (from here), day (-1, 0, 1), hour, t}`.
@@ -252,11 +313,29 @@ function M.at(id, t)
            day = theirs == mine and 0 or (theirs > mine and 1 or -1), hour = d.hour, t = t, wday = os.date("!%A", there) }
 end
 
----The unix time when the wall clock in zone `id` reads the date and time fields of local time `t`.
+-- Resolve a civil timestamp encoded as UTC. Both sides of a transition must round-trip.
+function M._resolve(id, wall)
+  local function offset(t) return id and M.offset(id, t) or not id and M.here(t) end
+  local lo, hi = wall - 86400, wall + 86400
+  local a, b = offset(lo), offset(hi)
+  local times = {}
+  if not a or not b then return times end
+  if offset(wall - a) == a then times[1] = wall - a end
+  if a ~= b and offset(wall - b) == b then times[#times + 1] = wall - b end
+  if #times == 0 and b > a then
+    while hi - lo > 1 do
+      local mid = (lo + hi) // 2
+      if offset(mid) == a then lo = mid else hi = mid end
+    end
+    return times, hi
+  end
+  return times
+end
+
+---The unique unix time when the wall clock in zone `id` reads the date and time fields of local time `t`.
 function M.wall(id, t)
-  local guess = t + M.here(t)
-  local off = M.offset(id, guess) or 0
-  return guess - (M.offset(id, guess - off) or off)
+  local times = M._resolve(id, t + M.here(t))
+  if #times == 1 then return times[1] end
 end
 
 return M

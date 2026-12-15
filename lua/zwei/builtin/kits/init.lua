@@ -1,15 +1,14 @@
 local K = require "zwei.kit"
 local C = K.command
 
-local EDITORS <const> = { "vscode", "cursor", "zed", "sublime", "textmate", "idea", "phpstorm", "webstorm", "pycharm",
-                          "goland", "rubymine", "clion", "rider", "datagrip" }
+local links <const> = require "zwei.kit.links"
 
 local function projects(errors)
   local jobs, titles = {}, {}
-  for _, name in ipairs(EDITORS) do
-    local m = K.meta(name)
-    if m.available then
-      titles[#titles + 1] = m.title
+  for _, name in ipairs(K.members("Editors")) do
+    local editor = K._source(name, "recent")
+    if editor and zwei.has("kit:" .. name) then
+      titles[#titles + 1] = editor.title
       jobs[#jobs + 1] = function() return K.items(name, "recent") end
     end
   end
@@ -30,22 +29,23 @@ local function projects(errors)
   return out
 end
 
-local function clip(pattern)
+local function info(name, action, fmt, params)
   return function()
-    local c = zwei.clip.get() or ""
-    return c:lower():find(pattern) and c or nil
+    zwei.toast(fmt(K.run(name, action, params and params())), { icon = K.meta(name).icon })
   end
 end
 
-local function info(name, action, fmt)
-  return function()
-    zwei.toast(fmt(K.run(name, action)), { icon = K.meta(name).icon })
-  end
+local function weather()
+  return { place = zwei.opt.kits.place, units = zwei.opt.kits.units }
 end
 
 return {
   name = "kits", title = "App Actions", icon = "symbol:square.stack.3d.up", order = 35,
   summary = "Automations for the apps and tools on this Mac",
+  options = {
+    { "place", "", title = "City", group = "Weather", description = "Sent to wttr.in when you run a weather command. Blank uses your IP." },
+    { "units", "metric", title = "Units", group = "Weather", choices = { "metric", "us" } },
+  },
   sources = {
     { name = "kits.projects", title = "Recent Projects", icon = "symbol:folder", ttl = 120, weight = 0.8, items = projects },
     K.source("settings", "panes", { name = "kits.settings", title = "Settings Panes", ttl = 3600, weight = 0.9 }),
@@ -60,6 +60,7 @@ return {
       end },
 
     C("shortcuts", "list", { icon = "symbol:square.2.layers.3d", title = "Run Shortcut", keywords = { "automation" } }),
+    C("shortcuts", "folders", { icon = "symbol:folder", title = "Shortcut Folders", keywords = { "automation" } }),
     C("shortcuts", "create", { icon = "symbol:square.2.layers.3d", title = "New Shortcut" }),
     C("settings", "open", { icon = "symbol:gearshape", title = "Open Settings Pane", keywords = { "preferences" } }),
     C("settings", "privacy", { icon = "symbol:gearshape", title = "Open Privacy Settings", keywords = { "permissions", "security" } }),
@@ -69,20 +70,23 @@ return {
     C("reminders", "add", { icon = "symbol:checklist", title = "New Reminder", ask = { "due" }, done = "Reminder added" }),
     C("reminders", "today", { icon = "symbol:checklist", title = "Reminders Due Today", keywords = { "todo", "tasks" } }),
     C("calendar", "events", { icon = "symbol:calendar", title = "Today's Events", keywords = { "agenda", "schedule" }, params = { days = 1 } }),
-    C("calendar", "events", { icon = "symbol:calendar", title = "This Week's Events", keywords = { "agenda" }, params = { days = 7 } }),
+    C("calendar", "events", { icon = "symbol:calendar", title = "This Week's Events", keywords = { "agenda" }, params = {
+      start = function() return zwei.nl.period("this week").from end, days = 7, hide_finished = false,
+    } }),
     C("contacts", "search", { icon = "symbol:person.crop.rectangle", title = "Search Contacts", keywords = { "people", "phone", "email" } }),
     C("mail", "inbox", { icon = "symbol:envelope", title = "Mail Inbox", keywords = { "email" } }),
     C("mail", "compose", { icon = "symbol:envelope", title = "New Email", ask = { "subject" } }),
     C("music", "playlists", { icon = "symbol:music.note", title = "Play Playlist", keywords = { "music" } }),
     C("music", "search", { icon = "symbol:music.note", title = "Search Music Library", keywords = { "song", "track" } }),
-    C("weather", "forecast", { icon = "symbol:cloud.sun", title = "Weather Forecast" }),
-    { "Current Weather", icon = "symbol:cloud.sun", needs = "kit:weather", keywords = { "temperature" },
+    C("weather", "forecast", { icon = "symbol:cloud.sun", title = "Weather Forecast",
+      params = { place = function() return zwei.opt.kits.place end, units = function() return zwei.opt.kits.units end } }),
+    { "Current Weather", icon = "symbol:cloud.sun", needs = "kit:weather", subtitle = "From wttr.in", keywords = { "temperature" },
       run = info("weather", "now", function(w)
-        return string.format("%s%d°%s, %s", w.place and (w.place .. ": ") or "", w.temp, w.unit, w.desc)
-      end) },
+        return zwei.str.join(" · ", w.place, w.temp .. "°" .. w.unit, w.desc, w.feels and ("Feels like " .. w.feels .. "°"))
+      end, weather) },
 
-    C("zoom", "join", { icon = "symbol:video", title = "Join Zoom Meeting", defaults = { meeting = clip("zoom%.us/") } }),
-    C("teams", "join", { title = "Join Teams Meeting", defaults = { url = clip("teams%.microsoft") } }),
+    C("zoom", "join", { icon = "symbol:video", title = "Join Zoom Meeting", defaults = { meeting = function() return links.default("zoom") end } }),
+    C("teams", "join", { title = "Join Teams Meeting", defaults = { url = function() return links.default("teams") end } }),
     C("things", "add", { title = "New Things To-Do", ask = { "when" } }),
     C("things", "todos", { title = "Things Today", params = { list = "today" } }),
     C("obsidian", "daily", { title = "Obsidian Daily Note" }),
@@ -99,11 +103,19 @@ return {
         return string.format("%d%%%s%s", b.percent, b.charging and " · charging" or "",
                              b.minutes and string.format(" · %d:%02d left", b.minutes // 60, b.minutes % 60) or "")
       end) },
+    { "Copy Local IP Address", icon = "symbol:network", needs = "kit:system", keywords = { "my ip", "ipv4", "lan" },
+      action = "Copy", run = function()
+        local network = K.run("system", "network")
+        if not network.ip or network.ip == "" then zwei.fail("No local IPv4 address on the default connection") end
+        zwei.clip.copy(network.ip, { toast = "Copied " .. network.ip })
+      end },
     { "Network Info", icon = "symbol:network", needs = "kit:system", keywords = { "ip", "wifi" },
       run = info("system", "network", function(n)
         return zwei.str.join(" · ", n.ssid or n.interface or "offline", n.ip, n.gateway and ("via " .. n.gateway))
       end) },
 
+    C("python", "serve", { title = "Serve Folder Locally", ask = { "port" }, keywords = { "localhost", "web", "http" } }),
+    C("python", "servers", { title = "Local Python Servers", keywords = { "localhost", "stop", "http" } }),
     C("docker", "containers", { title = "Docker Containers" }),
     C("docker", "images", { title = "Docker Images" }),
     C("gh", "prs", { title = "GitHub Pull Requests" }),

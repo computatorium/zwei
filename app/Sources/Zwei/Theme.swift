@@ -59,6 +59,7 @@ struct Theme {
     var icons = true
     var searchIcon = "zwei:"
     var subtitles = true
+    var fileBreadcrumbs = "automatic"
     var stacked = false
     var matchStyle = "bold"
     var resultCount = true
@@ -94,6 +95,11 @@ struct Theme {
         return NSColor(white: dark ? 1 : 0, alpha: contrast ? 0.3 : 0.12)
     }
     var badges = true
+    var aliases = true
+    var shortcuts = true
+    var shortcutStyle = "grouped"
+    var rowSeparators = "none"
+    var sectionIcons = true
     var highlight = true
     var preview = "auto"
     var placeholder = "Search"
@@ -125,6 +131,7 @@ struct Theme {
     var subtitleSize: CGFloat = 13
     var sectionSize: CGFloat = 11
     var maxResults = 50
+    var hasFavorites = false
     var rememberFor: Double = 600
     var selectOnShow = false
     var resetOnShow = true
@@ -150,10 +157,12 @@ struct Theme {
         "next": "ctrl+n", "previous": "ctrl+p", "actions": "cmd+k", "home": "cmd+escape", "settings": "cmd+,",
         "close": "cmd+w", "open": "enter", "reveal": "cmd+enter", "quicklook": "cmd+y", "copy": "cmd+c",
         "copy_path": "shift+cmd+c", "trash": "cmd+delete",
+        "history": "ctrl+r", "save_search": "cmd+s", "preview": "shift+cmd+i",
     ]
+    private static let orderedKeys = keyDefaults.sorted { $0.key < $1.key }
 
     func key(_ chord: String) -> String { keyAlias[chord] ?? chord }
-    func shown(_ chord: String) -> String { keyShown[chord] ?? chord }
+    func shown(_ chord: String) -> String { keyShown.isEmpty ? chord : keyShown[Keys.canon(chord)] ?? chord }
 
     static func searchIconSpec(_ value: String) -> String {
         let spec = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -162,7 +171,7 @@ struct Theme {
         return "symbol:" + spec
     }
 
-    static var current = Theme() { didSet { launcher = current.topMode.isEmpty ? current : current.joinedNotch } }
+    static var current = Theme() { didSet { setLauncher(current) } }
     /// The launcher's theme: `current`, on true black in the notch layouts. Nothing else turns black.
     private(set) static var launcher = Theme()
 
@@ -173,9 +182,40 @@ struct Theme {
     /// The launcher's panel, set when it is made; read here so views styling during the launcher's own init don't recurse into it.
     static weak var launcherWindow: NSWindow?
 
+    private static let options: [String: Any] = [
+        "prefixes": ["appearance.", "keys.", "toast.", "largetype.", "files.preview."],
+        "keys": ["advanced.problems", "launcher.max_results", "launcher.favorites", "launcher.remember_for",
+                 "launcher.select_on_show", "launcher.reset_on_show", "launcher.clear_on_hide", "launcher.hide_on_blur",
+                 "launcher.hover_select", "launcher.preview", "launcher.placeholder"],
+    ]
+
+    private static var settings: [String: Any] = [:]
+
     static func reload() {
         fonts = [:]
-        current = make(Core.dict("config.get", ["prefix": ""]))
+        settings = Core.dict("config.get", options)
+        current = make(settings)
+    }
+
+    private static func setLauncher(_ theme: Theme) {
+        launcher = theme.topMode.isEmpty ? theme : theme.joinedNotch
+    }
+
+    static func preview(_ choice: AppearanceChoice?) {
+        guard let choice else { setLauncher(current); return }
+        var values = settings
+        if choice.key == "appearance.theme", settings.str(choice.key) != choice.value.base as? String {
+            var projection = options
+            projection["theme"] = choice.value.base
+            values = Core.dict("config.get", projection)
+        }
+        guard values[choice.key] != nil else { setLauncher(current); return }
+        values[choice.key] = choice.value.base
+        var theme = make(values)
+        if choice.key == "appearance.preview_position" || choice.key == "appearance.preview_width" {
+            theme.preview = "auto"
+        }
+        setLauncher(theme)
     }
 
     static func make(_ all: [String: Any]) -> Theme {
@@ -223,6 +263,7 @@ struct Theme {
         let subtitle = UI.lineHeight(t.font(t.subtitleSize))
         t.rowHeight = max(t.rowHeight, t.stacked ? title + subtitle + 11 : max(title, subtitle) + 6)
         t.maxResults = max(1, min(500, all.int("launcher.max_results", 50)))
+        t.hasFavorites = !(all["launcher.favorites"] as? [String] ?? []).isEmpty
         t.rememberFor = all.num("launcher.remember_for", 600)
         t.selectOnShow = all.bool("launcher.select_on_show", false)
         t.resetOnShow = all.bool("launcher.reset_on_show", true)
@@ -232,9 +273,11 @@ struct Theme {
         t.problems = all.bool("advanced.problems", true)
         t.keyVim = all.bool("keys.vim", true)
         t.keyNumbers = all.bool("keys.numbers", true)
-        for (name, builtin) in keyDefaults {
-            let chord = Keys.canon(all.str("keys." + name))
-            guard !chord.isEmpty, chord != Keys.canon(builtin) else { continue }
+        for (name, builtin) in orderedKeys {
+            let raw = all.str("keys." + name)
+            guard !raw.isEmpty, raw != builtin else { continue }
+            let chord = Keys.canon(raw)
+            guard !chord.isEmpty, chord != builtin, t.keyAlias[chord] == nil else { continue }
             t.keyAlias[chord] = builtin
             t.keyShown[builtin] = chord
         }
@@ -258,10 +301,11 @@ struct Theme {
         default: break
         }
         t.subtitles = b("subtitles", true)
+        t.fileBreadcrumbs = s("file_breadcrumbs").ifEmpty("automatic")
         t.footer = b("footer", true)
         t.motion = n("motion", 1)
         t.animate = t.motion > 0
-        t.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        t.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || s("motion_style") == "fade"
         t.motionStyle = t.reduceMotion ? "subtle" : ["fluid", "snappy", "subtle"].contains(s("motion_style")) ? s("motion_style") : "fluid"
         t.animateResults = b("animate_results", true)
         t.glide = b("glide", true) && !t.reduceMotion
@@ -275,6 +319,11 @@ struct Theme {
         if let c = NSColor(hex: s("separator")) { t.line = c.contrasting(toward: t.text); t.hair = t.line }
         t.opacity = max(0, min(1, n("opacity", 0)))
         t.badges = b("badges", true)
+        t.aliases = b("aliases", true)
+        t.shortcuts = b("shortcuts", true)
+        t.shortcutStyle = ["individual", "plain"].contains(s("shortcut_style")) ? s("shortcut_style") : "grouped"
+        t.rowSeparators = ["inset", "full"].contains(s("row_separators")) ? s("row_separators") : "none"
+        t.sectionIcons = b("section_icons", true)
         t.iconStyle = s("icon_style").isEmpty ? "plain" : s("icon_style")
         t.highlight = b("highlight_matches", true)
         t.tokenStyle = ["color", "chip", "underline", "off"].contains(s("token_style")) ? s("token_style") : "chip"
@@ -361,8 +410,8 @@ struct Theme {
             return Selection(fill: Self.accentPair(selectionColor ?? custom).0)
         case "tinted":
             let color = selectionColor ?? accent
-            return Selection(fill: color.withAlphaComponent(dark ? 0.19 : 0.12),
-                             border: contrast ? text.withAlphaComponent(0.65) : color.withAlphaComponent(0.28),
+            return Selection(fill: color.withAlphaComponent(dark ? 0.21 : 0.12),
+                             border: contrast ? text.withAlphaComponent(0.65) : color.withAlphaComponent(dark ? 0.38 : 0.25),
                              width: contrast ? 1.5 : 0.5)
         case "outline":
             let c = selectionColor ?? accent
@@ -400,18 +449,25 @@ struct Theme {
         }
     }
 
-    private static var fonts: [String: NSFont] = [:]
+    private struct Face: Hashable {
+        let name: String, mono: Bool, size: CGFloat, weight: CGFloat
+    }
+
+    private static var fonts: [Face: NSFont] = [:]
+
+    static func clampedFontSize(_ size: CGFloat) -> CGFloat { size.isFinite ? min(2048, max(1, size)) : UI.Size.body }
 
     func font(_ size: CGFloat? = nil, _ weight: NSFont.Weight = .regular) -> NSFont {
-        let size = size ?? fontSize
-        let key = "\(fontName)|\(mono)|\(size)|\(weight.rawValue)"
+        let size = Self.clampedFontSize(size ?? fontSize)
+        let key = Face(name: fontName, mono: mono, size: size, weight: weight.rawValue)
         if let f = Theme.fonts[key] { return f }
         let f = makeFont(size, weight)
+        if Theme.fonts.count >= 384 { Theme.fonts.removeAll(keepingCapacity: true) }
         Theme.fonts[key] = f
         return f
     }
 
-    var previewKey: String { "\(fontName)|\(mono)|\(text)|\(dim)|\(line)" }
+    var previewKey: String { "\(fontName)|\(fontSize)|\(mono)|\(text)|\(dim)|\(line)|\(accent)|\(scheme)|\(Icons.scale)" }
 
     /// Uncached; call it on a captured copy, never on `Theme.current`, off the main thread.
     func makeFont(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
@@ -460,6 +516,14 @@ struct Theme {
 }
 
 extension NSColor {
+    func over(_ surface: NSColor) -> NSColor {
+        guard let a = usingColorSpace(.sRGB), a.alphaComponent < 1, let b = surface.usingColorSpace(.sRGB) else { return self }
+        let f = a.alphaComponent
+        return NSColor(srgbRed: a.redComponent * f + b.redComponent * (1 - f),
+                       green: a.greenComponent * f + b.greenComponent * (1 - f),
+                       blue: a.blueComponent * f + b.blueComponent * (1 - f), alpha: 1)
+    }
+
     func contrasting(toward ink: NSColor) -> NSColor {
         guard NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
               let a = usingColorSpace(.sRGB), let b = ink.usingColorSpace(.sRGB) else { return self }

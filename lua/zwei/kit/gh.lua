@@ -9,8 +9,11 @@ end
 
 local function stamp(iso) return zwei.time.date(iso) or 0 end
 
+local function text(s) return type(s) == "string" and s or nil end
+
 local function issue(x)
-  local repo = type(x.repository) == "table" and (x.repository.nameWithOwner or x.repository.name) or ""
+  local r = type(x.repository) == "table" and x.repository or {}
+  local repo = text(r.nameWithOwner) or text(r.name) or ""
   return {
     title = x.title, subtitle = repo .. "#" .. x.number .. " · " .. zwei.time.ago(stamp(x.updatedAt)),
     badge = x.isDraft and "draft" or nil, url = x.url, text = x.url, icon = "symbol:arrow.triangle.pull",
@@ -27,7 +30,7 @@ local function search(kind, flag)
 end
 
 local function html(api)
-  return (api or ""):gsub("^https://api%.github%.com/repos/", "https://github.com/"):gsub("/pulls/(%d+)$", "/pull/%1")
+  return (text(api) or ""):gsub("^https://api%.github%.com/repos/", "https://github.com/"):gsub("/pulls/(%d+)$", "/pull/%1")
 end
 
 return {
@@ -67,20 +70,23 @@ return {
         return gh(args)
       end,
       item = function(r)
-        return { title = r.nameWithOwner, subtitle = r.description, url = r.url, text = r.url, badge = r.isPrivate and "private" or nil,
+        return { title = r.nameWithOwner, subtitle = text(r.description), url = r.url, text = r.url, badge = r.isPrivate and "private" or nil,
                  icon = "symbol:book.closed", run = function() zwei.open(r.url) end }
       end },
     { "notifications", "Notifications", returns = "{title, url, repo, reason, type}", ttl = 120,
       run = function()
         local out = {}
         for _, n in ipairs(gh { "api", "notifications" }) do
-          out[#out + 1] = { title = n.subject.title, type = n.subject.type, reason = n.reason, repo = n.repository.full_name,
-                            url = html(n.subject.url) ~= "" and html(n.subject.url) or n.repository.html_url }
+          local sub = type(n.subject) == "table" and n.subject or {}
+          local repo = type(n.repository) == "table" and n.repository or {}
+          local url = html(sub.url)
+          out[#out + 1] = { title = text(sub.title) or "Notification", type = text(sub.type), reason = text(n.reason),
+                            repo = text(repo.full_name), url = url ~= "" and url or text(repo.html_url) or "https://github.com/notifications" }
         end
         return out
       end,
       item = function(n)
-        return { title = n.title, subtitle = n.repo .. " · " .. n.reason, badge = n.type, url = n.url,
+        return { title = n.title, subtitle = zwei.str.join(" · ", n.repo, n.reason), badge = n.type, url = n.url,
                  icon = "symbol:bell", run = function() zwei.open(n.url) end }
       end },
   },

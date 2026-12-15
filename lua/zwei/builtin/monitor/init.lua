@@ -85,19 +85,22 @@ local function chart(list, color, top, label)
     end } }
 end
 
-local function kill(p, force)
-  local ok, why = zwei.proc.kill(p.pid, force)
-  if not ok then zwei.fail("Can't quit " .. p.name .. ". " .. why .. ".") end
-end
-
 local function top()
+  local process = require "zwei.builtin.system.processes"
   local out = {}
-  for i, p in ipairs(zwei.proc.top(8)) do
-    out[i] = { p.name, detail = string.format("%.1f%% · %s", p.cpu, zwei.str.bytes(p.mem)), items = {
-      { "Quit", icon = "symbol:xmark.circle", run = function() kill(p) end },
-      { "Force Quit", icon = "symbol:bolt.circle", run = function() kill(p, true) end },
+  local list, err = zwei.proc.top(opt().processes)
+  if err then out[1] = { "Could not read processes", disabled = err } end
+  for i, p in ipairs(list) do
+    out[i] = { p.name, detail = string.format("%d · %.1f%% · %s", p.pid, p.cpu, zwei.str.bytes(p.mem)), items = {
+      { "Quit", icon = "symbol:xmark.circle", run = function() process.quit(p) end },
+      { "Force Quit", icon = "symbol:bolt.circle", run = function() process.quit(p, true) end },
     } }
   end
+  out[#out + 1] = "-"
+  out[#out + 1] = { "Search All Processes…", icon = "symbol:magnifyingglass", run = function()
+    zwei.show()
+    process.open()
+  end }
   return out
 end
 
@@ -108,7 +111,8 @@ return {
   options = {
     { "style", "cpu+mem", choices = { "cpu", "cpu+mem", "net", "text" }, title = "Show", group = "System Monitor" },
     { "interval", 2, min = 1, max = 10, unit = "s", title = "Update Every", group = "System Monitor" },
-    battery.option, focus.option,
+    { "processes", 8, min = 1, max = 20, title = "Top Processes", group = "System Monitor" },
+    battery.option, battery.unit, focus.option, focus.name,
   },
   bar = { {
     id = "monitor", name = "System Monitor", order = 20, default = false, draw = draw,

@@ -171,16 +171,11 @@ fn list_in(root: Option<&Path>, prefix: &str) -> Vec<String> {
 
 /// Writes a read-only copy of runtime source, creating parent folders; unchanged files are left alone.
 pub fn write_readonly(path: &Path, text: &str) -> std::io::Result<bool> {
-    use std::os::unix::fs::PermissionsExt;
-    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+    use std::io::Write;
+    if !path.is_symlink() && std::fs::read_to_string(path).is_ok_and(|t| t == text) {
         return Ok(false);
     }
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
-    std::fs::write(path, text)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444))?;
+    crate::writer::replace(path, 0o444, |f| f.write_all(text.as_bytes()))?;
     Ok(true)
 }
 
@@ -288,7 +283,7 @@ fn static_current(paths: &Paths, stamp_path: &Path, stamp: &str) -> bool {
             .any(|n| paths.config.join(n).is_file())
 }
 
-/// Whether the types, guide and editor files on disk are current for option stamp `stamp`.
+/// Only the options need Lua. The writer checks static files independently.
 pub fn types_current(paths: &Paths, stamp: u64) -> bool {
     runtime_root().is_none()
         && stamp_matches(
@@ -296,11 +291,6 @@ pub fn types_current(paths: &Paths, stamp: u64) -> bool {
             &format!("{stamp:016x}"),
         )
         && paths.types.join("options.lua").is_file()
-        && static_current(
-            paths,
-            &paths.types.join(".runtime.stamp"),
-            &static_stamp(paths),
-        )
 }
 
 /// Put the LuaLS type definitions on disk and point the config dir at them.
@@ -402,4 +392,30 @@ pub fn editor_luarc(paths: &Paths, dir: &Path) -> std::io::Result<std::path::Pat
         }
     }
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn generated_source_never_changes_linked_files() -> std::io::Result<()> {
+        let dir = crate::writer::temp_dir(&std::env::temp_dir())?;
+        let target = dir.join("target");
+        let link = dir.join("source");
+        fs::write(&target, "original")?;
+        symlink(&target, &link)?;
+        for _ in 0..2 {
+            assert!(write_readonly(&link, "new")?);
+            assert!(fs::metadata(&link)?.permissions().readonly());
+            assert!(!write_readonly(&link, "new")?);
+            assert_eq!(fs::read_to_string(&target)?, "original");
+            assert!(!fs::metadata(&target)?.permissions().readonly());
+            fs::remove_file(&link)?;
+            fs::hard_link(&target, &link)?;
+        }
+        fs::remove_dir_all(dir)
+    }
 }

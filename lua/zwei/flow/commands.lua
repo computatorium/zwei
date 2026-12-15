@@ -67,7 +67,13 @@ end
 function M.start(cfg, emit, f, node)
   local title = cfg[1] ~= "" and cfg[1] or f.meta.name or "Workflow"
   assert(type(title) == "string", "The Command title must be text")
-  local id = "flow:" .. (f.path or title) .. ":" .. rawget(node, "index")
+  local key = cfg.id and ("id:" .. zwei.url.encode(cfg.id)) or ("title:" .. zwei.url.encode(title))
+  local base = "flow:" .. (rawget(f, "path") or title) .. ":" .. key
+  local id, i = base, 1
+  while entries[id] do
+    i = i + 1
+    id = base .. ":" .. i
+  end
   local item = { title = title, id = id, badge = f.meta.name ~= title and f.meta.name or nil,
     icon = cfg.icon or f.meta.icon or "point.3.connected.trianglepath.dotted",
     keywords = { "workflow", f.meta.name }, subtitle = "Right Arrow to enter text", action = "Run",

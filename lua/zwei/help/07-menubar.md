@@ -36,18 +36,20 @@ Settings › Packages groups each item with its owner. Status Items provides Sys
 | Pomodoro | Yes | A ring and the time left. Click for the timer panel; scroll over it to add or remove a minute |
 | Caffeine | Yes | A cup while your Mac is kept awake. Click to turn it on or off |
 | Agents | Yes, when AI tools are installed | Today's agent cost and active sessions |
-| Battery | No | Time left or percent. The menu shows health, cycle count and temperature |
+| Battery | No | Time left or percent. The menu shows health, cycle count and temperature in °C or °F |
 | World Clock | No | Times in other cities. Choose one to copy it |
 | System Monitor | No | A live CPU, memory or network graph, and the busiest processes |
 | Now Playing | No | The current track, scrolling. Hidden when nothing plays |
 | Timer & Stopwatch | No | Countdown timers and a stopwatch with laps |
 | Workflows Menu | No | Your workflows, favorites first, and running workflows |
 | Clipboard Menu | No | Pinned and recent clipboard entries |
-| Focus | No | The current Focus mode |
+| Focus | No | The current Focus icon and optional mode name |
 
 ### Pomodoro
 
-Run **Start Focus** (alias `focus`), **Start Break** (`brk`) or **Pomodoro** (`pomo`) from the launcher, or use the panel. Focus lasts 25 minutes, short breaks 5 and long breaks 15, with a long break every 4 sessions. Settings › Menu Bar › Pomodoro sets the look (`pomodoro.menu.style`: `ring`, `pie`, `time`, `ring+time` or `pie+time`) and what a click does (`pomodoro.menu.click`: `panel`, `menu` or `toggle`). The Pomodoro package's own settings cover durations, sounds, automatic breaks, and turning on Caffeine during focus.
+Run **Start Focus** (alias `focus`), **Start Break** (`brk`) or **Pomodoro** (`pomo`) from the launcher, or use the panel. Focus lasts 25 minutes, short breaks 5 and long breaks 15, with a long break every 4 sessions. Settings › Menu Bar › Pomodoro sets the look (`pomodoro.menu.style`: `ring`, `pie`, `time`, `ring+time` or `pie+time`) and what a click does (`pomodoro.menu.click`: `panel`, `menu` or `toggle`). The Pomodoro package’s settings cover durations, sounds, automatic breaks, pausing focus when the Mac sleeps and turning on Caffeine during focus.
+
+Use **Set Focus Goal…** to name the work. You can also type `focus on the report for 30 minutes`. The panel shows completed sessions and time focused today. With overtime counting, time beyond zero belongs to the same round.
 
 ### Caffeine
 
@@ -63,9 +65,23 @@ zwei.opt.worldclock.zones = { "America/Los_Angeles", "Europe/Berlin", "Asia/Sing
 
 `worldclock.title` shows the `first` city, `all` of them, or just an `icon`.
 
+### System Monitor
+
+Choose CPU, CPU with memory, network speed or a text percentage. Set the refresh interval and how many processes to list. **Top Processes** shows process IDs, CPU usage and memory. Use **Search All Processes** for the full list. Force Quit asks before sending the request.
+
+### Now Playing
+
+Choose Music, Spotify or Automatic in Media settings. A playing track takes priority over a paused one in Automatic. Click the status item for artwork and playback controls. Right-click to copy the track, open the player or change tracks. Adjust the width, scrolling and artwork in settings. Opening the panel can fetch a Spotify cover.
+
+The **Now Playing** launcher command also works with the status item hidden. It can skip forward or back by the interval you choose in Media settings.
+
+Use **Sound Input** (`mic`) to choose the default microphone. **Mute Microphone** and **Unmute Microphone** act on that device when it supports mute. An app using a different input keeps its own setting.
+
 ### Timer & Stopwatch
 
-Run **Start Timer**, **Start Stopwatch** or **Cancel Timer**, or pick a preset from the menu. `countdown.sound` plays when a timer ends. A running timer or stopwatch keeps going when Zwei reloads or restarts.
+Start several named timers alongside the stopwatch. Try `timer 8m called tea` or **Start Timer** and choose a preset. The menu bar shows the next timer and how many others remain. The **Timers** command lets you pause, resume, extend or cancel an individual timer. **Start Stopwatch** opens a running stopwatch’s controls, including laps.
+
+Customize the presets, name display and completion sound in Timer & Stopwatch settings. Timers and the stopwatch survive reloads and restarts. The Mac must be awake to show an alert.
 
 ## Make your own
 

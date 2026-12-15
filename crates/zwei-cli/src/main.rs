@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zwei_core::{ipc, packages, paths::Paths, runtime};
 
+mod editor;
 mod engine;
 mod install;
 mod mcp;
@@ -120,6 +121,9 @@ enum Cmd {
         /// Install even if already up to date
         #[arg(long)]
         force: bool,
+        /// Only install the advertised version
+        #[arg(long, hide = true)]
+        expect: Option<String>,
         /// Leave the reason for a failure where the app shows it
         #[arg(long, hide = true)]
         report: bool,
@@ -200,6 +204,7 @@ enum PkgCmd {
     Add {
         source: String,
     },
+    /// Unlink a local package or move it to removed-packages
     #[command(alias = "remove")]
     Rm {
         name: String,
@@ -328,22 +333,35 @@ fn table(rows: &[Vec<String>]) {
     }
 }
 
+fn filter_schema(mut schema: JV, prefix: &str) -> JV {
+    if !prefix.is_empty() {
+        if let Some(pages) = schema["pages"].as_array_mut() {
+            for page in pages.iter_mut() {
+                if let Some(opts) = page["options"].as_array_mut() {
+                    opts.retain(|o| o["key"].as_str().is_some_and(|k| k.starts_with(prefix)));
+                }
+            }
+            pages.retain(|pg| pg["options"].as_array().is_some_and(|o| !o.is_empty()));
+        }
+    }
+    schema
+}
+
 fn config(ctx: &mut Ctx, cmd: ConfigCmd) -> Result<(), String> {
     match cmd {
         ConfigCmd::List { prefix } => {
-            let schema = ctx.rpc("config.schema", JV::Null)?;
+            let schema = filter_schema(
+                ctx.rpc("config.schema", JV::Null)?,
+                prefix.as_deref().unwrap_or_default(),
+            );
             if ctx.json {
                 ctx.print(&schema);
                 return Ok(());
             }
-            let prefix = prefix.unwrap_or_default();
             let mut rows = Vec::new();
             for sec in schema["pages"].as_array().into_iter().flatten() {
                 for o in sec["options"].as_array().into_iter().flatten() {
                     let key = o["key"].as_str().unwrap_or("");
-                    if !key.starts_with(&prefix) {
-                        continue;
-                    }
                     let origin = o["origin"].as_str().unwrap_or("");
                     let mark = if origin == "default" {
                         String::new()
@@ -377,12 +395,15 @@ fn config(ctx: &mut Ctx, cmd: ConfigCmd) -> Result<(), String> {
             p.ensure();
             runtime::materialize(p, "");
             if !p.init_lua.exists() {
-                let _ = std::fs::write(
-                    &p.init_lua,
-                    runtime::file("zwei/template.lua")
-                        .unwrap_or_default()
-                        .as_bytes(),
-                );
+                std::fs::File::create_new(&p.init_lua)
+                    .and_then(|mut f| {
+                        f.write_all(
+                            runtime::file("zwei/template.lua")
+                                .unwrap_or_default()
+                                .as_bytes(),
+                        )
+                    })
+                    .map_err(|e| format!("{}: {e}", p.init_lua.display()))?;
             }
             let editor = std::env::var("VISUAL")
                 .or_else(|_| std::env::var("EDITOR"))
@@ -394,9 +415,10 @@ fn config(ctx: &mut Ctx, cmd: ConfigCmd) -> Result<(), String> {
                 .arg(&p.init_lua)
                 .status()
                 .map_err(|e| e.to_string())?;
-            if status.success() && ctx.running() {
-                let _ = ipc::request(&ctx.paths, "reload", JV::Null, Some(Duration::from_secs(5)));
+            if !status.success() {
+                return Err(format!("Editor failed: {status}"));
             }
+            ctx.reload_saved("Config saved", None)?;
         }
         ConfigCmd::Path => {
             let p = &ctx.paths;
@@ -440,12 +462,6 @@ fn config(ctx: &mut Ctx, cmd: ConfigCmd) -> Result<(), String> {
 }
 
 fn pkg(ctx: &mut Ctx, cmd: PkgCmd) -> Result<(), String> {
-    let live = ctx.running();
-    let reload = |ctx: &Ctx| {
-        if live {
-            let _ = ipc::request(&ctx.paths, "reload", JV::Null, Some(Duration::from_secs(5)));
-        }
-    };
     match cmd {
         PkgCmd::List => {
             let list = ctx.rpc("packages", JV::Null)?;
@@ -491,12 +507,12 @@ fn pkg(ctx: &mut Ctx, cmd: PkgCmd) -> Result<(), String> {
         }
         PkgCmd::Add { source } => {
             let out = packages::install(&ctx.paths, &source)?;
-            reload(ctx);
             if ctx.json {
                 ctx.print(&out);
             } else {
                 println!("installed {} → {}", show(&out["name"]), show(&out["path"]));
             }
+            ctx.reload_saved("Package saved", out["name"].as_str())?;
         }
         PkgCmd::Rm { name } => {
             let catalog = if packages::is_installed(&ctx.paths, &name)? {
@@ -506,18 +522,21 @@ fn pkg(ctx: &mut Ctx, cmd: PkgCmd) -> Result<(), String> {
             };
             let id = packages::installed_alias(&catalog, &name).unwrap_or(&name);
             let out = packages::remove(&ctx.paths, id)?;
-            reload(ctx);
             if ctx.json {
                 ctx.print(&out);
             } else {
                 println!("removed {name}");
+                if let Some(path) = out["recovery"].as_str() {
+                    println!("Saved in {path}");
+                }
             }
+            ctx.reload_saved("Package removed", None)?;
         }
         PkgCmd::Update { name } => {
             let out = packages::update(&ctx.paths, name.as_deref())?;
             let rows = out.as_array().into_iter().flatten();
             if rows.clone().any(|p| p["changed"] == true) {
-                reload(ctx);
+                ctx.reload_saved("Package changes saved", None)?;
             }
             if ctx.json {
                 ctx.print(&out);
@@ -555,12 +574,12 @@ fn pkg(ctx: &mut Ctx, cmd: PkgCmd) -> Result<(), String> {
         PkgCmd::New { name } => {
             runtime::materialize(&ctx.paths, "");
             let out = packages::scaffold(&ctx.paths, &name)?;
-            reload(ctx);
             if ctx.json {
                 ctx.print(&out);
             } else {
                 println!("{}", show(&out["path"]));
             }
+            ctx.reload_saved("Package saved", out["name"].as_str())?;
         }
     }
     Ok(())
@@ -582,46 +601,119 @@ fn vscode_dir() -> String {
     )
 }
 
-/// Other versions of the extension at `dest`, which VS Code would load beside it.
-fn older_versions(dest: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name().and_then(|n| n.to_str())) else {
-        return Vec::new();
-    };
-    let Some(stem) = name
-        .match_indices('-')
-        .find(|(i, _)| name[i + 1..].starts_with(|c: char| c.is_ascii_digit()))
-        .map(|(i, _)| &name[..i])
+fn version(s: &str) -> Option<[u32; 3]> {
+    let mut v = s.split('.');
+    let parts = [
+        v.next()?.parse().ok()?,
+        v.next()?.parse().ok()?,
+        v.next()?.parse().ok()?,
+    ];
+    (v.next().is_none() && s == format!("{}.{}.{}", parts[0], parts[1], parts[2])).then_some(parts)
+}
+
+fn prune_vscode(dest: &Path, dry: bool, details: &mut Vec<String>) -> bool {
+    let Some((stem, current)) = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.rsplit_once('-'))
     else {
-        return Vec::new();
+        return false;
     };
-    std::fs::read_dir(dir)
+    let Some(latest) = version(current) else {
+        return false;
+    };
+    let mut changed = false;
+    for old in std::fs::read_dir(dest.parent().unwrap())
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| {
-            let n = e.file_name();
-            let n = n.to_str().unwrap_or_default();
-            n != name
-                && n.strip_prefix(stem)
-                    .and_then(|v| v.strip_prefix('-'))
-                    .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
-        })
-        .map(|e| e.path())
-        .collect()
+    {
+        let path = old.path();
+        let file = old.file_name();
+        let Some(v) = file
+            .to_str()
+            .and_then(|s| s.strip_prefix(stem))
+            .and_then(|s| s.strip_prefix('-'))
+        else {
+            continue;
+        };
+        if version(v).is_none_or(|x| x >= latest) {
+            continue;
+        }
+        if path.is_symlink() {
+            details.push(format!("left symbolic link {} unchanged", path.display()));
+            continue;
+        }
+        let mut files = Vec::new();
+        for (key, text) in runtime::EDITORS {
+            let Some(rel) = key.strip_prefix("vscode/") else {
+                continue;
+            };
+            let file = path.join(rel);
+            let expected = if rel == "package.json" {
+                text.replacen(
+                    &format!("\"version\": \"{current}\""),
+                    &format!("\"version\": \"{v}\""),
+                    1,
+                )
+            } else {
+                text.to_string()
+            };
+            if file.is_symlink()
+                || std::fs::read(&file).ok().as_deref() != Some(expected.as_bytes())
+            {
+                files.clear();
+                break;
+            }
+            files.push(file);
+        }
+        if files.is_empty() || std::fs::read_dir(&path).map(|r| r.count()).ok() != Some(files.len())
+        {
+            details.push(format!(
+                "left {} unchanged; check it before removing",
+                path.display()
+            ));
+            continue;
+        }
+        changed = true;
+        let status = if dry {
+            "would remove"
+        } else if files.iter().all(|file| std::fs::remove_file(file).is_ok())
+            && std::fs::remove_dir(&path).is_ok()
+        {
+            "removed"
+        } else {
+            "could not fully remove"
+        };
+        details.push(format!("{status} {}", path.display()));
+    }
+    changed
 }
 
-fn copy_tree(prefix: &str, dest: &std::path::Path, keep_existing: bool) -> Result<usize, String> {
+fn copy_tree(prefix: &str, dest: &Path, keep_existing: bool, dry: bool) -> Result<usize, String> {
     let mut n = 0;
     for (name, src) in runtime::EDITORS {
         if let Some(rel) = name.strip_prefix(prefix) {
             let target = dest.join(rel);
-            if keep_existing && target.symlink_metadata().is_ok() {
+            if target
+                .ancestors()
+                .take_while(|p| p.starts_with(dest))
+                .any(Path::is_symlink)
+            {
+                return Err(format!(
+                    "{}: check the symbolic link first",
+                    target.display()
+                ));
+            }
+            if keep_existing && target.symlink_metadata().is_ok()
+                || std::fs::read(&target).ok().as_deref() == Some(src.as_bytes())
+            {
                 continue;
             }
-            if let Some(d) = target.parent() {
-                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            if !dry {
+                zwei_core::writer::atomic(&target, src.as_bytes())
+                    .map_err(|e| format!("{}: {e}", target.display()))?;
             }
-            std::fs::write(&target, src).map_err(|e| format!("{}: {e}", target.display()))?;
             n += 1;
         }
     }
@@ -634,9 +726,16 @@ fn remove_tree(prefix: &str, dest: &Path, home: &Path) -> Vec<String> {
     for (name, src) in runtime::EDITORS {
         if let Some(rel) = name.strip_prefix(prefix) {
             let target = dest.join(rel);
-            out.extend(mcp::drop_file(&target, src, home));
+            if target
+                .ancestors()
+                .take_while(|p| p.starts_with(dest))
+                .any(Path::is_symlink)
+            {
+                continue;
+            }
+            out.extend(editor::drop_file(&target, src, home));
             if let Some(d) = target.parent() {
-                mcp::prune(d, dest);
+                editor::prune(d, dest);
             }
         }
     }
@@ -649,7 +748,10 @@ const AGENTS: [&str; 4] = ["pi", "gemini", "opencode", "cursor-agent"];
 
 fn targets(name: &str) -> Result<Vec<&'static str>, String> {
     Ok(match name {
-        "all" => EDITORS.to_vec(),
+        "all" => EDITORS
+            .into_iter()
+            .chain(["pi", "gemini", "opencode"])
+            .collect(),
         "neovim" | "vim" => vec!["nvim"],
         "code" => vec!["vscode"],
         "cursor-agent" => vec!["cursor"],
@@ -668,7 +770,7 @@ fn targets(name: &str) -> Result<Vec<&'static str>, String> {
 
 fn editor_tree(e: &str, home: &Path, paths: &Paths) -> Option<PathBuf> {
     match e {
-        "nvim" => Some(mcp::nvim_pack(home)),
+        "nvim" => Some(editor::nvim_pack(home)),
         "vscode" => Some(home.join(".vscode/extensions").join(vscode_dir())),
         "zed" => Some(paths.config.join(".zed")),
         _ => None,
@@ -679,7 +781,7 @@ fn editor_tree(e: &str, home: &Path, paths: &Paths) -> Option<PathBuf> {
 fn remove_editors(paths: &Paths, home: &Path, names: &[String]) -> Result<Vec<String>, String> {
     let mut list: Vec<&str> = Vec::new();
     if names.is_empty() {
-        list.extend(EDITORS.iter().chain(&["pi", "gemini", "opencode"]));
+        list.extend(targets("all")?);
     }
     for n in names {
         list.extend(targets(n)?);
@@ -693,7 +795,7 @@ fn remove_editors(paths: &Paths, home: &Path, names: &[String]) -> Result<Vec<St
             .flat_map(|d| remove_tree(&format!("{e}/"), d, home));
         out.extend(
             lines
-                .chain(mcp::uninstall(e, home))
+                .chain(editor::uninstall(e, home))
                 .map(|l| format!("{e}: {l}")),
         );
     }
@@ -710,69 +812,106 @@ fn home_dir() -> Result<PathBuf, String> {
 fn editor(ctx: &mut Ctx, cmd: EditorCmd) -> Result<(), String> {
     let home = home_dir()?;
     if let EditorCmd::Uninstall { editors } = &cmd {
-        for line in remove_editors(&ctx.paths, &home, editors)? {
-            println!("{line}");
+        let lines = remove_editors(&ctx.paths, &home, editors)?;
+        if ctx.json {
+            ctx.print(&json!(lines))
+        } else {
+            for line in lines {
+                println!("{line}")
+            }
         }
         return Ok(());
     }
-    if !matches!(cmd, EditorCmd::Install { dry_run: true, .. }) {
+    let materialize = |ctx: &mut Ctx| {
         let types = ctx
             .rpc("types.options", JV::Null)
             .ok()
             .and_then(|v| v.as_str().map(String::from));
         runtime::materialize(&ctx.paths, types.as_deref().unwrap_or(""));
+    };
+    if !matches!(cmd, EditorCmd::Install { .. }) {
+        materialize(ctx);
     }
     match cmd {
         EditorCmd::Source { dir } => {
             let dir = dir.unwrap_or_else(|| ctx.paths.data.join("source"));
-            mcp::source(&ctx.paths, &dir)?;
-            println!("{}", dir.display());
+            editor::source(&ctx.paths, &dir)?;
+            if ctx.json {
+                ctx.print(&json!({"source":dir}));
+            } else {
+                println!("{}", dir.display());
+            }
         }
         EditorCmd::Setup { dir } => {
             let dir = dir.unwrap_or_else(|| ctx.paths.config.clone());
             let source = ctx.paths.data.join("source");
-            mcp::source(&ctx.paths, &source)?;
+            editor::source(&ctx.paths, &source)?;
             let rc = runtime::editor_luarc(&ctx.paths, &dir)
                 .map_err(|e| format!("{}: {e}", dir.display()))?;
+            if ctx.json {
+                ctx.print(&json!({"types":ctx.paths.types,"source":source,"luarc":rc}));
+                return Ok(());
+            }
             println!("types   {}", ctx.paths.types.display());
             println!("source  {}", source.display());
             println!("luarc   {}", rc.display());
         }
         EditorCmd::Uninstall { .. } => {}
         EditorCmd::Install { editor, dry_run } => {
-            for e in targets(&editor)? {
+            let mut results = Vec::new();
+            let targets = targets(&editor)?;
+            let mut plans = Vec::new();
+            for &e in &targets {
+                let check = editor::install(e, &home, true).and_then(|lines| {
+                    if let Some(dest) = editor_tree(e, &home, &ctx.paths) {
+                        copy_tree(&format!("{e}/"), &dest, e == "zed", true)?;
+                    }
+                    Ok(lines)
+                });
+                if let Err(err) = check {
+                    ctx.print(&json!([{"target":e,"error":err,"dry_run":dry_run}]));
+                    return Err(format!("{e}: {err}"));
+                }
+                plans.push(check?);
+            }
+            if !dry_run {
+                materialize(ctx);
+            }
+            for (e, plan) in targets.into_iter().zip(plans) {
+                let lines = if dry_run {
+                    plan
+                } else {
+                    editor::install(e, &home, false)?
+                };
+                let mut changed = lines.iter().any(|line| line.changed);
+                let mut details: Vec<_> = lines.into_iter().map(|line| line.detail).collect();
                 if let Some(dest) = editor_tree(e, &home, &ctx.paths) {
-                    if dry_run {
-                        println!("{e}: would copy editor files → {}", dest.display());
-                    } else {
-                        let n = copy_tree(&format!("{e}/"), &dest, e == "zed")?;
-                        println!("{e}: {n} files → {}", dest.display());
-                        if e == "vscode" {
-                            for old in older_versions(&dest) {
-                                let gone = if old.is_symlink() {
-                                    std::fs::remove_file(&old)
-                                } else {
-                                    std::fs::remove_dir_all(&old)
-                                };
-                                if gone.is_ok() {
-                                    println!("{e}: removed {}", old.display());
-                                }
-                            }
-                        }
+                    let n = copy_tree(&format!("{e}/"), &dest, e == "zed", dry_run)?;
+                    changed |= n != 0;
+                    let verb = if dry_run { "would copy" } else { "copied" };
+                    details.push(format!("{verb} {n} files → {}", dest.display()));
+                    if e == "vscode" {
+                        changed |= prune_vscode(&dest, dry_run, &mut details);
                     }
                 }
-                for line in mcp::install(e, &home, dry_run)? {
-                    println!("{e}: {line}");
+                if !ctx.json {
+                    for line in &details {
+                        println!("{e}: {line}");
+                    }
                 }
+                results.push(
+                    json!({"target":e,"changed":changed,"dry_run":dry_run,"details":details}),
+                );
             }
+            ctx.print(&JV::Array(results));
         }
     }
     Ok(())
 }
 
 fn doctor(ctx: &mut Ctx) -> Result<(), String> {
-    let live = ctx.running();
     let st = ctx.rpc("status", JV::Null)?;
+    let live = ctx.app_route == Some(true);
     if ctx.json {
         ctx.print(&st);
         // Same exit status as the text report.
@@ -910,6 +1049,15 @@ pub(crate) fn cli_markdown() -> String {
                 out.push_str(&line);
                 out.push('\n');
             }
+            if name == "zwei flow" {
+                for (action,help) in [
+                    ("fmt","Format a workflow in place. Add `--stdout` to preview it without writing."),
+                    ("check","Validate and lint a trusted workflow. Its top-level Lua runs during validation."),
+                    ("run","Run a trusted workflow. Pass `--input TEXT` to supply the initial value."),
+                ] {
+                    out.push_str(&format!("\n### {name} {action}\n\n{help}\n\n```sh\n{name} {action} <FILES>...\n```\n"));
+                }
+            }
         }
     }
     let cmd = Cli::command();
@@ -957,6 +1105,37 @@ fn section(md: &str, anchor: &str) -> Option<String> {
     (level > 0).then(|| out.join("\n"))
 }
 
+fn help_text(id: &str, anchor: &str, data: &JV) -> Result<String, String> {
+    let missing = || format!("no section `{anchor}` in `{id}`");
+    if id == "cli" {
+        let md = cli_markdown();
+        return if anchor.is_empty() {
+            Ok(md)
+        } else {
+            section(&md, anchor).ok_or_else(missing)
+        };
+    }
+    let text = data["text"].as_str().ok_or_else(missing)?;
+    if anchor.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let headings = data["headings"].as_array().ok_or_else(missing)?;
+    let mut iter = headings.iter();
+    let h = iter.find(|h| h["anchor"] == anchor).ok_or_else(missing)?;
+    let level = h["level"].as_u64().ok_or_else(missing)?;
+    let first = h["line"].as_u64().ok_or_else(missing)?;
+    let end = iter
+        .find(|n| n["level"].as_u64().is_some_and(|v| v <= level))
+        .and_then(|n| n["line"].as_u64())
+        .unwrap_or(u64::MAX);
+    Ok(text
+        .lines()
+        .skip(first.saturating_sub(1) as usize)
+        .take(end.saturating_sub(first) as usize)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
 /// Call a `help.*` method, loading the help module when no package has.
 pub(crate) fn help_call(ctx: &mut Ctx, method: &str, args: JV) -> Result<JV, String> {
     match ctx.rpc(method, args.clone()) {
@@ -966,6 +1145,22 @@ pub(crate) fn help_call(ctx: &mut Ctx, method: &str, args: JV) -> Result<JV, Str
             ctx.rpc(method, args)
         }
     }
+}
+
+fn cli_topic(topic: &str) -> Option<String> {
+    if topic.contains('#') || !topic.contains(' ') {
+        return None;
+    }
+    let path = topic.strip_prefix("zwei ").unwrap_or(topic);
+    let name = format!("zwei {path}");
+    let md = cli_markdown();
+    md.lines()
+        .any(|line| {
+            line.strip_prefix("## ")
+                .or_else(|| line.strip_prefix("### "))
+                == Some(&name)
+        })
+        .then(|| slug(&name))
 }
 
 fn help(ctx: &mut Ctx, topic: &str, print: bool) -> Result<(), String> {
@@ -995,23 +1190,20 @@ fn help(ctx: &mut Ctx, topic: &str, print: bool) -> Result<(), String> {
         table(&rows);
         return Ok(());
     }
-    let r = help_call(ctx, "help.resolve", json!({ "topic": topic }))?;
+    let r = match cli_topic(topic) {
+        Some(anchor) => json!({"page":"cli","anchor":anchor}),
+        None => help_call(ctx, "help.resolve", json!({ "topic": topic }))?,
+    };
     let page = r["page"]
         .as_str()
         .ok_or_else(|| format!("no help for `{topic}`"))?
         .to_string();
-    let text = if page == "cli" {
-        cli_markdown()
+    let data = if page == "cli" {
+        JV::Null
     } else {
-        help_call(ctx, "help.page", json!({ "id": page }))?["text"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
+        help_call(ctx, "help.page", json!({"id":page,"anchor":r["anchor"]}))?
     };
-    let text = match r["anchor"].as_str() {
-        Some(a) => section(&text, a).unwrap_or(text),
-        None => text,
-    };
+    let text = help_text(&page, r["anchor"].as_str().unwrap_or(""), &data)?;
     if ctx.json {
         ctx.print(&json!({ "page": page, "anchor": r["anchor"], "text": text }));
     } else {
@@ -1053,10 +1245,14 @@ fn flow_run(
     let mut run = e.rpc("flow.execute", args)?;
     while run["running"] == true {
         let left = end.saturating_duration_since(Instant::now());
-        if let Some(core) = e.core.as_ref().filter(|_| !e.running()) {
+        if let Some(core) = e.core.as_ref().filter(|_| e.app_route == Some(false)) {
             core.pump_for(left.min(Duration::from_millis(20)));
         } else {
             std::thread::sleep(left.min(Duration::from_millis(50)));
+        }
+        if e.cancelled() {
+            e.rpc("flow.poll", json!({"id":run["id"],"cancel":true}))?;
+            return Err("Workflow cancelled".into());
         }
         let release = Instant::now() >= end;
         run = e.rpc("flow.poll", json!({ "id": run["id"], "release": release }))?;
@@ -1164,14 +1360,15 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
             }
         }
         Cmd::Reload => {
-            if ctx.running() {
+            ctx.app_route = Some(
                 ipc::request(
                     &ctx.paths,
                     "reload",
                     JV::Null,
                     Some(Duration::from_secs(30)),
-                )?;
-            }
+                )?
+                .is_some(),
+            );
             let st = ctx.rpc("status", JV::Null)?;
             let errors = st["errors"].as_array().cloned().unwrap_or_default();
             for e in &errors {
@@ -1193,6 +1390,10 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
             )?,
             None => {
                 let o = ctx.rpc("config.get", json!({ "key": "appearance.theme" }))?;
+                if ctx.json {
+                    ctx.print(&o);
+                    return Ok(());
+                }
                 let cur = o["value"].as_str().unwrap_or("");
                 for c in o["choices"].as_array().into_iter().flatten() {
                     let c = c.as_str().unwrap_or("");
@@ -1225,7 +1426,10 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
             if follow {
                 c.arg("-f");
             }
-            c.arg(path).status().map_err(|e| e.to_string())?;
+            let status = c.arg(path).status().map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("tail: {status}"));
+            }
         }
         Cmd::Flow {
             action,
@@ -1343,6 +1547,7 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
         Cmd::Update {
             check,
             force,
+            expect,
             report,
         } => {
             let rel = install::latest(&ctx.paths).inspect_err(|e| {
@@ -1350,6 +1555,16 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                     install::report_update_error(&ctx.paths, e);
                 }
             })?;
+            if let Some(expected) = expect.filter(|v| *v != rel.version) {
+                let why = format!(
+                    "The release changed from {expected} to {}. Check for updates again.",
+                    rel.version
+                );
+                if report {
+                    install::report_update_error(&ctx.paths, &why);
+                }
+                return Err(why);
+            }
             let current = zwei_core::VERSION;
             let available = install::newer(&rel.version, current);
             if check {
@@ -1420,7 +1635,7 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                 }
             }
             let mut out = install::uninstall(&ctx.paths, purge)?;
-            if let Ok(home) = home_dir() {
+            if let Some(home) = home_dir().ok().filter(|_| out["retained"].is_null()) {
                 out["editors"] = json!(remove_editors(&ctx.paths, &home, &[])?);
             }
             if ctx.json {
@@ -1433,13 +1648,22 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                     println!("{}", show(r));
                 }
             }
+            if !out["retained"].is_null() {
+                return Err("Some files were kept. Review the paths above.".into());
+            }
         }
         Cmd::App { action } => match action.as_str() {
-            "start" => install::launch(&install::app_path().ok_or("Zwei is not installed")?),
+            "start" => install::launch(
+                &ctx.paths,
+                &install::app_path().ok_or("Zwei is not installed")?,
+            )?,
             "stop" => install::quit(&ctx.paths)?,
             "restart" => {
                 install::quit(&ctx.paths)?;
-                install::launch(&install::app_path().ok_or("Zwei is not installed")?);
+                install::launch(
+                    &ctx.paths,
+                    &install::app_path().ok_or("Zwei is not installed")?,
+                )?;
             }
             _ => {
                 let up = ctx.running();

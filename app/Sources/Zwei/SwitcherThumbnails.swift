@@ -8,11 +8,20 @@ enum Thumbs {
         case tab(String)
     }
 
-    private struct Image {
+    private final class Image {
         let image: NSImage
         let cost: Int
         let session: Int
         let memo: String
+        var aliases = 0
+
+        init(_ cg: CGImage, session: Int, memo: String) {
+            image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            image.cacheMode = .never
+            cost = cg.bytesPerRow * cg.height
+            self.session = session
+            self.memo = memo
+        }
     }
 
     private static let limit = 48
@@ -81,13 +90,17 @@ enum Thumbs {
     }
 
     private static func remove(_ key: Key) {
-        if let previous = images.removeValue(forKey: key) { bytes -= previous.cost }
+        guard let previous = images.removeValue(forKey: key) else { return }
+        previous.aliases -= 1
+        if previous.aliases == 0 { bytes -= previous.cost }
         recency.removeAll { $0 == key }
     }
 
     private static func store(_ image: Image, for key: Key) {
-        if let previous = images.updateValue(image, forKey: key) { bytes -= previous.cost }
-        bytes += image.cost
+        remove(key)
+        images[key] = image
+        if image.aliases == 0 { bytes += image.cost }
+        image.aliases += 1
         touch(key)
         while (images.count > limit || bytes > byteLimit), let oldest = recency.first {
             remove(oldest)
@@ -107,6 +120,7 @@ enum Thumbs {
 
     static func capture(_ ids: [CGWindowID], memos: [CGWindowID: String], width: CGFloat, style: PreviewStyle,
                         arrived: @escaping (Set<CGWindowID>) -> Void) {
+        guard style.needsScreenRecording else { clear(); return }
         if self.style != style || self.width != width {
             clear()
             self.style = style
@@ -159,7 +173,7 @@ enum Thumbs {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { held = false; flush() }
         let group = DispatchGroup()
-        for w in wins where w.frame.width > 1 && w.frame.height > 1 {
+        for w in wins.prefix(3) where w.frame.width > 1 && w.frame.height > 1 {
             group.enter()
             let c = SCStreamConfiguration()
             let scale = min(1, width / max(w.frame.width, w.frame.height))
@@ -174,10 +188,8 @@ enum Thumbs {
                     DispatchQueue.main.async {
                         defer { group.leave() }
                         guard busy, run == batch, session == generation, let cg else { return }
-                        let ns = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                        ns.cacheMode = .never
                         let memo = memos[id] ?? ""
-                        let image = Image(image: ns, cost: cg.bytesPerRow * cg.height, session: session, memo: memo)
+                        let image = Image(cg, session: session, memo: memo)
                         if !memo.isEmpty { store(image, for: .tab(memo)) }
                         store(image, for: .window(id))
                         ready.insert(id)
@@ -190,7 +202,11 @@ enum Thumbs {
         }
         group.notify(queue: .main) {
             flush()
-            finish(run)
+            if busy, run == batch, session == generation, pending == nil, wins.count > 3 {
+                shoot(Array(wins.dropFirst(3)), memos, session, run, arrived)
+            } else {
+                finish(run)
+            }
         }
     }
 

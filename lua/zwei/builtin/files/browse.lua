@@ -1,77 +1,54 @@
 local F <const> = zwei.files
-local fs, path = zwei.fs, zwei.path
+local path <const> = zwei.path
 local WORKER <const> = "zwei.builtin.files.scan"
 local Scan <const> = require(WORKER)
+local history <const> = require "zwei.builtin.files.history"
 
 local M = { sort = "name" }
-local MEM <const> = { mem = true }
 local stack = {}
 local menu
+local rows <const> = setmetatable({}, { __mode = "k" })
+
+-- Keep current result identities intact for Add and Advance.
+local function mark_buffer()
+  local members = {}
+  for _, p in ipairs(F.buffer()) do members[p] = true end
+  for row in pairs(rows) do row.badge = members[row.file] and "In Buffer" or nil end
+  zwei.refresh("files:commands")
+end
 
 local short <const> = path.short
 
-local watched = setmetatable({}, { __mode = "v" })
-local generation = 0
+local current, generation = nil, 0
 
 function M.invalidate(paths)
+  if not current then return end
   for _, p in ipairs(paths) do
-    watched[path.dir(p)], watched[p] = nil, nil
+    if p == current or path.dir(p) == current then
+      generation = generation + 1
+      return
+    end
   end
 end
 
----A filtered page with size and date. Small folders are cached whole, so any filter or sort reuses one scan.
-function M.list(dir, hidden, text, limit, offset, full)
+---The worker checks the directory stamp and returns only the requested page.
+function M.list(dir, hidden, text, limit, offset, full, sort)
   if hidden == nil then hidden = zwei.opt.files.browse_hidden or text:sub(1, 1) == "." end
-  local sort = text == "" and M.sort or "name"
-  local folders = zwei.opt.files.folders_first
-  local page = table.concat({ sort, tostring(folders), limit, text, offset or "", full or "" }, "\0")
-  local function load()
-    local stamp, problem = fs.stamp(dir)
-    if not stamp then return nil, problem end
-    if not watched[dir] then
-      generation = generation + 1
-      watched[dir] = { generation }
-    end
-    local token = watched[dir]
-    local key = table.concat({ "files", dir, tostring(hidden), stamp, token[1] }, "\0")
-    local function scan()
-      local r, err = zwei.worker(WORKER, { dir = dir, hidden = hidden, text = text, sort = sort,
-                                           folders_first = folders, limit = limit, small = 512, offset = offset, full = full })
-      if not r or r.error then return nil, r and r.error or err end
-      if r.stamp ~= stamp or token ~= watched[dir] then return nil, "changed" end
-      r.page, r.token = page, token
-      return r
-    end
-    local entry, err = zwei.store.cache(key, 3, scan, MEM)
-    if entry and not entry.small and entry.page ~= page then
-      if text ~= "" then return scan() end
-      return zwei.store.cache(key .. "\0" .. page, 3, scan, MEM)
-    end
-    return entry, err
+  current = dir
+  local request = { dir = dir, hidden = hidden, text = text, sort = text == "" and (sort or M.sort) or "name",
+                    folders_first = zwei.opt.files.folders_first, limit = limit, offset = offset, full = full }
+  for _ = 1, 2 do
+    request.token = generation
+    local r, err = zwei.worker(WORKER, request)
+    if not r then return {}, err end
+    if r.error ~= "changed" and request.token == generation then return r.entries, r.error, r.offset, r.more end
   end
-  local entry, err = load()
-  if err == "cancelled" or err == "changed" then entry, err = load() end
-  if not entry or not entry.entries then return {}, err end
-  if entry.small then
-    local entries, first, more = Scan.sorted(entry.entries, text, sort, limit, false, offset, full, folders)
-    return entries, nil, first, more
-  end
-  return entry.entries, nil, entry.offset, entry.more
+  return {}, "The folder changed. Try again."
 end
 
 -- MARK: recent folders and locations
 
 local function store() return zwei.store("files") end
-
-function M.remember(dir)
-  local s = store()
-  if zwei.opt.files.recent == 0 then return end
-  local list = { dir }
-  for _, d in ipairs(s.recent or {}) do
-    if d ~= dir and #list < 30 then list[#list + 1] = d end
-  end
-  s.recent = list
-end
 
 local function favorite(dir)
   local saved
@@ -97,6 +74,18 @@ local function crumbs(dir)
   return short(dir):sub(1, 1) == "/" and ("/ › " .. s) or s
 end
 
+function M.search(text, dir)
+  if dir then text = short(dir):gsub("/+$", "") .. "/" end
+  zwei.push {
+    title = dir and crumbs(dir) or "Files", icon = dir and "folder:" .. dir or "symbol:doc",
+    placeholder = "Search by name, ext:pdf or kind:folder", text = text,
+    source = "files", limit = zwei.opt.files.limit,
+    empty = { icon = "doc.text.magnifyingglass", title = dir and "Search This Folder" or "No Files to Show",
+              subtitle = dir and "Type a file name after the slash to search indexed subfolders." or "Search by file name." },
+  }
+  return false
+end
+
 local open
 
 local function parent(dir) return path.dir(dir) end
@@ -111,13 +100,36 @@ local function up(dir)
   return false
 end
 
-local function sorts()
+M.orders = {
+  { value = "relevance", title = "Relevance" }, { value = "name", title = "Name" },
+  { value = "date", title = "Date Modified" }, { value = "size", title = "Size" },
+}
+M.browse_orders = { { value = "last", title = "Last Used" }, table.unpack(M.orders, 2) }
+
+local function order()
+  local sort = zwei.opt.files.browse_sort
+  if sort == "last" then sort = store().sort end
+  M.sort = (sort == "date" or sort == "size") and sort or "name"
+end
+
+local function sorts(search, order)
   local out = {}
-  for _, s in ipairs { { "name", "Name" }, { "date", "Date Modified" }, { "size", "Size" } } do
-    out[#out + 1] = { s[2], checked = M.sort == s[1], icon = "symbol:arrow.up.arrow.down", keep_open = true, run = function()
-      M.sort = s[1]
-      store().sort = s[1]
-      zwei.refresh()
+  local active = search and zwei.opt.files.search_sort or order and order.value or M.sort
+  for i = search and 1 or 2, #M.orders do
+    local choice = M.orders[i]
+    out[#out + 1] = { choice.title, checked = active == choice.value, icon = "symbol:arrow.up.arrow.down", keep_open = true, run = function()
+      if search then
+        zwei.option.set("files.search_sort", choice.value)
+      elseif order then
+        order.value = choice.value
+        zwei.refresh()
+      elseif zwei.opt.files.browse_sort == "last" then
+        M.sort = choice.value
+        store().sort = choice.value
+        zwei.refresh()
+      else
+        zwei.option.set("files.browse_sort", choice.value)
+      end
       return false
     end }
   end
@@ -130,6 +142,7 @@ function M.collect(paths)
   for _, p in ipairs(paths) do
     if not seen[p] then files[#files + 1], seen[p] = p, true end
   end
+  mark_buffer()
   zwei.toast(zwei.str.plural(#files, "file") .. " in Buffer", { icon = "symbol:tray.full" })
 end
 
@@ -149,26 +162,63 @@ end
 local function buffer_items()
   local files = zwei.tbl.copy(F.buffer())
   if #files == 0 then return {} end
-  local items = require("zwei.drag").actions { files = files, buffer = true }
-  for _, it in ipairs(items) do it.section = "Actions" end
+  local function validate()
+    local entries, err = zwei.worker(WORKER, { paths = files })
+    if not entries then error(err, 0) end
+    for _, e in ipairs(entries) do
+      if e.missing then return entries, path.base(e.path) .. " is unavailable. Remove it from the buffer." end
+    end
+    return entries
+  end
+  local entries, problem = validate()
+  local items = problem and {} or require("zwei.drag").actions { files = files, buffer = true }
+  for _, it in ipairs(items) do
+    local run = it.run
+    it.section = "Actions"
+    if run then
+      it.run = function()
+        local _, why = validate()
+        if why then zwei.refresh() error(why, 0) end
+        local current = F.buffer()
+        if #current ~= #files then error("File buffer changed. Try again.", 0) end
+        for i, p in ipairs(files) do
+          if p ~= current[i] then error("File buffer changed. Try again.", 0) end
+        end
+        return run()
+      end
+    end
+  end
+  if problem then
+    items[1] = { title = "Remove Unavailable Files", subtitle = problem, section = "Actions", icon = "symbol:tray.and.arrow.up",
+                 run = function()
+                   local checked = validate()
+                   local missing = {}
+                   for _, e in ipairs(checked) do if e.missing then missing[e.path] = true end end
+                   local active = F.buffer()
+                   for i = #active, 1, -1 do if missing[active[i]] then table.remove(active, i) end end
+                   zwei.refresh()
+                   return false
+                 end }
+  end
   items[#items + 1] = { title = "Clear Buffer", section = "Actions", icon = "symbol:xmark.circle", run = function()
     F.buffer_clear()
     zwei.refresh()
     return false
   end }
-  local entries, err = zwei.worker(WORKER, { paths = files })
-  if not entries then error(err, 0) end
   for i, e in ipairs(entries) do
     local p = e.path
-    local it = M.item(p, e.dir)
+    local it = e.missing and { title = path.base(p), badge = "Unavailable", icon = "symbol:exclamationmark.triangle",
+                              action = "Remove", run = function() return adjust(p, 0) end } or M.item(p, e.dir, { buffer = true })
     it.section, it.subtitle = "Buffer", i .. " · " .. short(path.dir(p))
     local actions = it.actions
     it.actions = function()
       local list = { { "Remove from Buffer", key = "alt+delete", icon = "symbol:tray.and.arrow.up", run = function() return adjust(p, 0) end } }
       if i > 1 then list[#list + 1] = { "Move Earlier", icon = "symbol:arrow.up", run = function() return adjust(p, -1) end } end
       if i < #files then list[#list + 1] = { "Move Later", icon = "symbol:arrow.down", run = function() return adjust(p, 1) end } end
-      list[#list + 1] = "-"
-      for _, a in ipairs(actions()) do list[#list + 1] = a end
+      if actions then
+        list[#list + 1] = "-"
+        for _, a in ipairs(actions()) do list[#list + 1] = a end
+      end
       return list
     end
     items[#items + 1] = it
@@ -206,32 +256,40 @@ function M.nav(p, isdir, ctx)
     out[#out + 1] = favorite(p)
   end
   if ctx.dir then out[#out + 1] = hidden_action() end
-  if #(store().recent or {}) > 0 then
-    go[#go + 1] = { "Clear Recent Folders", icon = "symbol:clock.arrow.circlepath", run = function()
-      store().recent = {}
-      zwei.refresh()
-      return false
-    end }
-  end
+  local inside = isdir and not F.types(p, true).bundle
+  out[#out + 1] = { inside and "Search This Folder" or "Search Enclosing Folder",
+    key = "cmd+f", icon = "symbol:doc.text.magnifyingglass",
+    run = function() return M.search(nil, inside and p or path.dir(p)) end }
+  if not ctx.recent and #history.list("recent") > 0 then go[#go + 1] = history.clear("recent") end
   out[#out + 1] = { "Enclosing Folder", key = "cmd+up", icon = "symbol:arrow.up", run = goup }
   if ctx.dir and ctx.text == "" then go[#go + 1] = { "Enclosing Folder", key = "left", icon = "symbol:arrow.left", run = goup } end
   go[#go + 1] = { "Recent Folders and Locations", key = "cmd+shift+o", icon = "symbol:clock", run = function() return M.locations_view() end }
   out[#out + 1] = { "Navigate", icon = "symbol:arrow.left.arrow.right", items = go }
-  out[#out + 1] = { "Sort By", icon = "symbol:arrow.up.arrow.down", items = sorts }
+  if ctx.dir or ctx.matches then
+    out[#out + 1] = { "Sort By", icon = "symbol:arrow.up.arrow.down", items = function() return sorts(ctx.matches, ctx.order) end }
+  end
   local function add()
-    zwei.toast(path.base(p) .. " added · " .. F.buffer_add(p) .. " in Buffer", { icon = "symbol:tray.and.arrow.down" })
+    local before = #F.buffer()
+    local count = F.buffer_add(p)
+    zwei.toast(path.base(p) .. (count == before and " already added · " or " added · ") .. count .. " in Buffer", { icon = "symbol:tray.and.arrow.down" })
+    if count ~= before then mark_buffer() end
     return false
   end
   out[#out + 1] = { "Buffer", icon = "symbol:tray", items = {
     { "Add to Buffer", key = "alt+up", icon = "symbol:tray.and.arrow.down", keep_open = true, run = add },
-    { "Add to Buffer", key = "alt+down", icon = "symbol:tray.and.arrow.down", keep_open = true, run = add },
+    { "Add to Buffer and Advance", key = "alt+down", _advance = true, icon = "symbol:tray.and.arrow.down", keep_open = true, run = add },
     { "Remove Last", key = "alt+left", icon = "symbol:tray.and.arrow.up", keep_open = true, run = function()
       zwei.toast(F.buffer_pop() .. " in Buffer")
-      zwei.refresh()
+      if ctx.buffer then zwei.refresh() else mark_buffer() end
       return false
     end },
     { "Act on Buffer…", key = "alt+right", icon = "symbol:tray.full", run = buffer },
-    { "Clear Buffer", icon = "symbol:xmark.circle", keep_open = true, run = function() F.buffer_clear() zwei.refresh() zwei.toast("Buffer cleared") return false end },
+    { "Clear Buffer", icon = "symbol:xmark.circle", keep_open = true, run = function()
+      F.buffer_clear()
+      if ctx.buffer then zwei.refresh() else mark_buffer() end
+      zwei.toast("Buffer cleared")
+      return false
+    end },
   } }
   return out
 end
@@ -247,13 +305,16 @@ function M.item(p, isdir, ctx)
     local date = e.mtime and e.mtime > 0 and zwei.time.ago(e.mtime) or nil
     sub = detail and date and (detail .. " · " .. date) or detail or date or ""
   end
+  local badge
+  for _, f in ipairs(F.buffer()) do if f == p then badge = "In Buffer" break end end
   local drill = isdir and function() return open(p) end or nil
-  return {
-    title = path.base(p), subtitle = sub, icon = (isdir and "folder:" or "file:") .. p, file = p, id = p,
+  local row = {
+    title = path.base(p), subtitle = sub, badge = badge, icon = (isdir and "folder:" or "file:") .. p, file = p, id = p,
     drill = drill, drill_title = drill and "Open Folder" or nil,
     run = function()
       if drill and zwei.opt.files.enter_folder and not F.types(p, true).bundle then return drill() end
-      zwei.open(p)
+      if not zwei.open(p) then error("Could not open " .. path.base(p), 0) end
+      if not isdir and ctx and ctx.indexed then history.remember("opened", p) end
     end,
     actions = function()
       local list = {}
@@ -264,13 +325,16 @@ function M.item(p, isdir, ctx)
     end,
     preview = function() return zwei.preview.file(p) end,
   }
+  rows[row] = true
+  return row
 end
 
 ---Push a folder view: filter by typing, Tab/→ to go in, ←/⌘↑ to go up.
-function open(dir)
+function open(dir, initial_sort)
+  local order = initial_sort and { value = initial_sort }
   dir = dir:gsub("/+$", "")
   if dir == "" then dir = "/" end
-  M.remember(dir)
+  history.remember("recent", dir)
   stack[#stack + 1] = dir
   local function goup() return up(dir) end
   local back = { { "Enclosing Folder", key = "cmd+up", run = goup }, { "Enclosing Folder", key = "left", run = goup } }
@@ -281,18 +345,19 @@ function open(dir)
     query = function(t, ctx)
       local text = t or ""
       local cap = math.min(400, math.floor(zwei.opt.launcher.max_results))
-      if text ~= "" or last_sort ~= M.sort or last_cap ~= cap then offset = 0 end
-      last_sort, last_cap = M.sort, cap
+      local sort = order and order.value or M.sort
+      if text ~= "" or last_sort ~= sort or last_cap ~= cap then offset = 0 end
+      last_sort, last_cap = sort, cap
       local size = cap - 2
       local entries, err, first, more
       if text == "" then
-        entries, err, first, more = M.list(dir, nil, text, size, offset, cap)
+        entries, err, first, more = M.list(dir, nil, text, size, offset, cap, sort)
       else
         entries, err = M.list(dir, nil, text, 400)
       end
       local out = {}
       for _, e in ipairs(entries) do
-        out[#out + 1] = M.item(e.path, e.dir, { dir = dir, entry = e, up = goup, text = text })
+        out[#out + 1] = M.item(e.path, e.dir, { dir = dir, entry = e, up = goup, text = text, order = order })
       end
       if first then
         offset = first
@@ -331,13 +396,15 @@ M.open = open
 ---Root view: recent folders, favourites and volumes.
 local function location_items()
   local o = zwei.opt.files
-  local entries, err = zwei.worker(WORKER, { recent = store().recent or {}, limit = math.floor(o.recent),
+  local entries, err = zwei.worker(WORKER, { recent = history.list("recent"), limit = math.floor(o.recent),
                                             locations = o.locations, volumes = o.volumes })
   if not entries then error(err, 0) end
   local items = {}
   for _, entry in ipairs(entries) do
     local d = entry.path
-    local it = M.item(d, true)
+    local recent = entry.section == "Recent"
+    local it = M.item(d, true, { recent = recent })
+    if recent then history.actions(it, "recent") end
     if d == "/" then it.title = "Macintosh HD" end
     it.section, it.subtitle = entry.section, short(d)
     it.run = function() return open(d) end
@@ -358,7 +425,8 @@ end
 M.parent = parent
 
 function M.setup()
-  M.sort = store().sort or "name"
+  order()
+  zwei.option.watch("files.browse_sort", order)
 end
 
 return M

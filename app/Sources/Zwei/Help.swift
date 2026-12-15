@@ -46,12 +46,16 @@ final class HelpModel: ObservableObject {
     @Published var currentHeading: String?
     private(set) var positions: [String: Int] = [:]
     private(set) var sectionForBlock: [String?] = []
-    @Published var query = "" { didSet { search() } }
+    @Published var query = "" { didSet { if query != oldValue { search() } } }
+    @Published var selectedHit: String?
+    @Published private(set) var searching = false
+    @Published private(set) var searchFailed = false
+    @Published private(set) var canRetry = false
     @Published var hits: [HelpHit] = []
     @Published var canBack = false
     @Published var canForward = false
     private var back: [(String, String?)] = [], fwd: [(String, String?)] = []
-    private var retry = 0
+    private var pendingOutline = false
     private var pendingSearch: DispatchWorkItem?
 
     static func call(_ method: String, _ args: [String: Any] = [:]) -> Any? {
@@ -81,6 +85,7 @@ final class HelpModel: ObservableObject {
             let rows = Self.call("help.outline", ["id": id]) as? [[String: Any]] ?? []
             let outline = headings(rows)
             if !outline.isEmpty { outlines[id] = outline }
+            else if id == "cli" { pendingOutline = true; go(id, nil) }
         }
         if outlines[id]?.isEmpty == false { expanded.insert(id) }
     }
@@ -89,13 +94,11 @@ final class HelpModel: ObservableObject {
         let id = id.isEmpty ? page : id
         guard pages.contains(where: { $0.id == id }) else { return }
         if record, !page.isEmpty, id != page || anchor != target {
+            if back.count == 100 { back.removeFirst() }
             back.append((page, currentHeading ?? target))
             fwd.removeAll()
         }
-        if id != page || blocks.isEmpty {
-            retry = 0
-            show(id)
-        }
+        if id != page || blocks.isEmpty { show(id) }
         target = anchor
         currentHeading = anchor
         if let anchor, outlines[id]?.contains(where: { $0.id == anchor }) == true { expanded.insert(id) }
@@ -104,25 +107,28 @@ final class HelpModel: ObservableObject {
         canForward = !fwd.isEmpty
     }
 
-    private func show(_ id: String) {
+    private func show(_ id: String, retry: Bool = false) {
+        canRetry = false
+        positions.removeAll(keepingCapacity: true)
+        sectionForBlock.removeAll(keepingCapacity: true)
         if id == "about" {
             page = id
             title = "About Zwei"
             blocks = []
             return
         }
-        let d = Self.call("help.page", ["id": id]) as? [String: Any] ?? [:]
+        let d = Self.call("help.page", ["id": id, "retry": retry]) as? [String: Any] ?? [:]
+        canRetry = d.bool("retry") || d.isEmpty
         page = id
-        title = d.str("title")
+        title = d.str("title").nilIfEmpty ?? pages.first { $0.id == id }?.title ?? "Help"
         let entries = d.list("headings")
         var ids: [Int: String] = [:]
         for entry in entries { ids[entry.int("line")] = entry.str("anchor") }
         let outline = headings(entries)
-        if !d.bool("loading") || !outline.isEmpty { outlines[id] = outline }
-        positions.removeAll(keepingCapacity: true)
-        sectionForBlock.removeAll(keepingCapacity: true)
+        if !d.bool("loading") && !canRetry { outlines[id] = outline }
         var section: String?
-        blocks = HelpModel.parse(d.str("text"), anchors: ids).enumerated().map { index, block in
+        let text = d.str("text").nilIfEmpty ?? "This page couldn’t load. Try again."
+        blocks = HelpModel.parse(text, anchors: ids).enumerated().map { index, block in
             let key: String
             if case let .heading(level, _, anchor) = block {
                 section = level > 1 ? anchor : nil
@@ -132,14 +138,25 @@ final class HelpModel: ObservableObject {
             sectionForBlock.append(section)
             return HelpArticleBlock(id: key, block: block)
         }
-        if d.bool("loading"), retry < 20 {
-            retry += 1
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                if self?.page == id { self?.show(id) }
-            }
-        } else {
-            retry = 0
+    }
+
+    func retry() { show(page, retry: true) }
+
+    func refreshCLI() {
+        if page == "cli" {
+            show(page)
+            navigation += 1
         }
+        let expand = pendingOutline || page == "cli" && target != nil
+        if pendingOutline {
+            pendingOutline = false
+            if page != "cli" {
+                let rows = Self.call("help.outline", ["id": "cli"]) as? [[String: Any]] ?? []
+                if !rows.isEmpty { outlines["cli"] = headings(rows) }
+            }
+        }
+        if expand, outlines["cli"]?.isEmpty == false { expanded.insert("cli") }
+        if !term.isEmpty, pendingSearch == nil { run(term) }
     }
 
     func goBack() {
@@ -159,21 +176,51 @@ final class HelpModel: ObservableObject {
         go(hit.page, hit.anchor.isEmpty ? nil : hit.anchor)
     }
 
+    var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private func search() {
         pendingSearch?.cancel()
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { hits = []; return }
+        pendingSearch = nil
+        let q = term
+        selectedHit = nil
+        hits = []
+        searchFailed = false
+        searching = !q.isEmpty
+        guard searching else { return }
         let work = DispatchWorkItem { [weak self] in self?.run(q) }
         pendingSearch = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     private func run(_ q: String) {
-        let list = Self.call("help.search", ["query": q, "limit": 40]) as? [[String: Any]] ?? []
+        guard q == term else { return }
+        pendingSearch = nil
+        let old = hits.first { $0.id == selectedHit }
+        let reply = Self.call("help.search", ["query": q, "limit": 40, "compact": true])
+        let list = reply as? [[String: Any]] ?? []
         hits = list.enumerated().map { i, h in
             HelpHit(id: "\(i):\(h.str("page"))#\(h.str("anchor"))", page: h.str("page"), pageTitle: h.str("page_title"),
                     title: h.str("title"), anchor: h.str("anchor"), snippet: h.str("snippet"))
         }
+        selectedHit = hits.first { $0.page == old?.page && $0.anchor == old?.anchor && $0.title == old?.title }?.id ?? hits.first?.id
+        searchFailed = reply == nil
+        searching = false
+    }
+
+    func submit() {
+        guard !term.isEmpty else { return }
+        if pendingSearch != nil || searchFailed {
+            pendingSearch?.cancel()
+            run(term)
+        }
+        if let hit = hits.first(where: { $0.id == selectedHit }) ?? hits.first { choose(hit) }
+    }
+
+    func step(_ amount: Int) -> KeyPress.Result {
+        guard (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true, !hits.isEmpty else { return .ignored }
+        let i = hits.firstIndex { $0.id == selectedHit } ?? 0
+        selectedHit = hits[min(hits.count - 1, max(0, i + amount))].id
+        return .handled
     }
 
     func copyLink(_ id: String, _ anchor: String? = nil) {
@@ -206,28 +253,6 @@ final class HelpModel: ObservableObject {
         }
         while out.hasSuffix("-") { out.removeLast() }
         return out
-    }
-
-    private static func tableCells(_ line: String) -> [String] {
-        var cells: [String] = [], cell = ""
-        var escaped = false
-        for c in line.dropFirst() {
-            if escaped {
-                if c != "|" { cell.append("\\") }
-                cell.append(c)
-                escaped = false
-            } else if c == "\\" {
-                escaped = true
-            } else if c == "|" {
-                cells.append(cell.trimmingCharacters(in: .whitespaces))
-                cell = ""
-            } else {
-                cell.append(c)
-            }
-        }
-        if escaped { cell.append("\\") }
-        if !cell.isEmpty || !line.hasSuffix("|") { cells.append(cell.trimmingCharacters(in: .whitespaces)) }
-        return cells
     }
 
     static func parse(_ text: String, anchors: [Int: String] = [:]) -> [HelpBlock] {
@@ -276,13 +301,9 @@ final class HelpModel: ObservableObject {
             }
             if t.hasPrefix("|") {
                 flush()
-                var rows: [[String]] = []
-                while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
-                    let cells = tableCells(lines[i].trimmingCharacters(in: .whitespaces))
-                    if !cells.isEmpty && !cells.allSatisfy({ !$0.isEmpty && Set($0).isSubset(of: Set("-: ")) }) { rows.append(cells) }
-                    i += 1
-                }
-                out.append(.table(rows))
+                let start = i
+                if let rows = Markdown.table(lines, from: &i), !rows.isEmpty { out.append(.table(rows)) }
+                else { out.append(.code("", lines[start..<i].joined(separator: "\n"))) }
                 continue
             }
             let indent = line.prefix { $0 == " " }.count / 2
@@ -444,16 +465,19 @@ struct HelpView: View {
                 TextField("Search Help", text: $model.query)
                     .textFieldStyle(.plain)
                     .focused($searching)
-                    .onSubmit { if let h = model.hits.first { model.choose(h) } }
+                    .onSubmit { model.submit() }
+                    .onKeyPress(.downArrow) { model.step(1) }
+                    .onKeyPress(.upArrow) { model.step(-1) }
+                    .onExitCommand { model.query = "" }
                 if !model.query.isEmpty {
                     Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Clear Search")
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
             .glassEffect(.regular.interactive(), in: .capsule)
             .padding(10)
-            if model.query.isEmpty {
+            if model.term.isEmpty {
                 List(selection: selection) {
                     ForEach(model.pages) { page in
                         HStack(spacing: 6) {
@@ -493,22 +517,38 @@ struct HelpView: View {
                 }
                 .listStyle(.sidebar)
             } else {
-                List(model.hits) { h in
-                    Button {
-                        model.choose(h)
-                    } label: {
-                        VStack(alignment: .leading, spacing: UI.Space.xxs) {
-                            Text(h.title).font(.body.weight(.medium)).lineLimit(1)
-                            Text(h.pageTitle).font(.caption).foregroundStyle(.tint)
-                            Text(h.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                searchResults
+            }
+        }
+    }
+
+    private var searchResults: some View {
+        ScrollViewReader { proxy in
+            List(model.hits, selection: $model.selectedHit) { h in
+                Button { model.choose(h) } label: {
+                    VStack(alignment: .leading, spacing: UI.Space.xxs) {
+                        Text(h.title).font(.body.weight(.medium)).lineLimit(1)
+                        Text(h.pageTitle).font(.caption).foregroundStyle(.tint)
+                        Text(h.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .listStyle(.sidebar)
-                .overlay { if model.hits.isEmpty { Text("No Results").foregroundStyle(.secondary) } }
+                .buttonStyle(.plain)
+                .tag(h.id)
+                .contextMenu {
+                    Button("Open Section") { model.choose(h) }
+                    Button("Copy Link") { model.copyLink(h.page, h.anchor.nilIfEmpty) }
+                }
+            }
+            .listStyle(.sidebar)
+            .onChange(of: model.selectedHit) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
+            .overlay {
+                if model.searching { ProgressView("Searching…").controlSize(.small) }
+                else if model.searchFailed { Button("Retry Search") { model.submit() } }
+                else if model.hits.isEmpty { Text("No Results").foregroundStyle(.secondary) }
             }
         }
     }
@@ -548,6 +588,11 @@ struct HelpView: View {
                 .fixedSize()
                 if !repeatsArticleTitle { Text(model.title).font(.headline).lineLimit(1) }
                 Spacer()
+                if model.canRetry { Button("Try Again") { model.retry() } }
+                if model.page != "about" {
+                    Button { model.copyLink(model.page, model.currentHeading) } label: { Image(systemName: "link") }
+                        .buttonStyle(.borderless).help("Copy Link to Section").accessibilityLabel("Copy Link to Section")
+                }
                 Button { searching = true } label: { Image(systemName: "magnifyingglass") }
                     .buttonStyle(.borderless).keyboardShortcut("f", modifiers: .command).help("Search Help")
             }
@@ -607,17 +652,16 @@ enum Help {
     private static let model = HelpModel()
 
     static func install() {
-        Host.on("help.open") { a in
-            let page = a.str("page"), anchor = a["anchor"] as? String, query = a.str("query")
-            DispatchQueue.main.async { open(page, anchor, query: query) }
-            return nil
+        Host.later("help.updated") { _ in model.refreshCLI() }
+        Host.later("help.open") { a in
+            open(a.str("page"), a["anchor"] as? String, query: a.str("query"))
         }
     }
 
     static func open(_ page: String = "", _ anchor: String? = nil, query: String = "") {
         model.load()
         if !page.isEmpty { model.go(page, anchor) }
-        if !query.isEmpty { model.query = query }
+        if !page.isEmpty || !query.isEmpty { model.query = query }
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720),
                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)

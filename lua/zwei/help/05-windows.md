@@ -25,6 +25,8 @@ Or open the launcher, type the layout's name or alias, and press Return. Zwei hi
 
 These layouts have no shortcut until you give them one: Top Left, Top Right, Bottom Left, Bottom Right, Left Third, Center Third, Right Third, Left Two Thirds and Right Two Thirds.
 
+- **Maximize Width** and **Maximize Height** expand just one dimension. Assign shortcuts in **Layout Hotkeys**.
+- **Resize Window…** starts with the current width and height in points. Enter a size that fits the display. Zwei keeps the top-left corner in place when possible. Apps may enforce their own limits. You can also resize a specific window from **Switch Windows**.
 - **Center** keeps the window's size and moves it to the middle of the screen.
 - **Next Display** and **Previous Display** keep the window's position relative to the screen, and shrink it if it doesn't fit.
 
@@ -42,15 +44,16 @@ zwei.opt.windows.hotkey.max = ""   -- no shortcut
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `windows.gap` | 0 | Space in points left around a snapped window, from 0 to 40 |
+| `windows.cycle` | off | Repeat Left Half or Right Half to cycle through half, two thirds and one third |
 | `windows.layouts` | all | Which layouts appear as launcher commands. Shortcuts work either way |
 
 ## Save and restore a layout
 
-Arrange the windows you want to keep, then run **Save Window Layout** and enter a name. **Window Layouts** lists your saved layouts. Press Return to restore one, or press → to review its windows. In the review, choose an open window for any ambiguous match, then select **Restore Layout**. Use the action menu to update, rename or delete a layout.
+Arrange the windows you want to keep, then run **Save Window Layout** and enter a name. **Window Layouts** lists your saved layouts. Press Return to restore one, or press → to review its windows. Select a row to choose another open window or **Skip Window**. Check its title, size and coordinates, then select **Restore Layout**. Reviewed choices stay attached to the same windows even if their titles change. Unavailable and unassigned windows are skipped. Use the action menu to update, rename or delete a layout.
 
 Zwei stores the position and size of each window relative to the usable area of its display. Restore uses windows that are already open. It looks for the original window or a unique exact title in the same app. The **Saved Layouts** settings let you match by app when there is only one saved window and one open window for that app, or use the primary display when a saved display is unavailable.
 
-**Undo Window Move** reverses the most recent snap or restore. Zwei keeps up to ten moves during the current session. Set shortcuts for all three commands under **Layout Hotkeys**.
+**Undo Window Move** reverses the most recent snap, resize or layout restore. Zwei keeps up to ten moves during the current session. Set shortcuts for these commands under **Layout Hotkeys**.
 
 ## Switch windows
 
@@ -67,6 +70,6 @@ for _, w in ipairs(zwei.win.list()) do
 end
 ```
 
-`move` takes a layout name (`left`, `right`, `top`, `bottom`, `max`, `center`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, `left-third`, `center-third`, `right-third`, `left-two-thirds`, `right-two-thirds`, `next-screen`, `prev-screen`) or four numbers `{ x, y, width, height }` in points. Windows also have `focus`, `close`, `minimize` and `fullscreen`. See [Lua API Reference](api.md).
+`move` takes a layout name (`left`, `right`, `top`, `bottom`, `max`, `max-width`, `max-height`, `center`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, `left-third`, `center-third`, `right-third`, `left-two-thirds`, `right-two-thirds`, `next-screen`, `prev-screen`) or four numbers `{ x, y, width, height }` in points. Windows also have `focus`, `close`, `minimize` and `fullscreen`. See [Lua API Reference](api.md).
 
 In a workflow, the **Move Window** block does the same. See [Workflows](workflows.md).

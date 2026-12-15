@@ -8,6 +8,8 @@ local LAYOUTS <const> = {
   { "Top Half", "top", "rectangle.tophalf.filled", "ctrl+alt+up" },
   { "Bottom Half", "bottom", "rectangle.bottomhalf.filled", "ctrl+alt+down" },
   { "Maximize", "max", "rectangle.fill", "ctrl+alt+enter" },
+  { "Maximize Width", "max-width", "arrow.left.and.right", "" },
+  { "Maximize Height", "max-height", "arrow.up.and.down", "" },
   { "Center", "center", "rectangle.center.inset.filled", "ctrl+alt+c" },
   { "Top Left", "top-left", "rectangle.inset.topleft.filled", "" },
   { "Top Right", "top-right", "rectangle.inset.topright.filled", "" },
@@ -37,6 +39,7 @@ for _, l in ipairs(LAYOUTS) do
 end
 
 for _, l in ipairs {
+  { "resize", "Resize Window…", "arrow.up.left.and.arrow.down.right", "resize", { "size", "width", "height", "dimensions" } },
   { "save_layout", "Save Window Layout", "plus.rectangle.on.rectangle", "save", { "workspace", "snapshot" } },
   { "restore_layout", "Window Layouts", "macwindow.on.rectangle", "open", { "restore", "workspace" } },
   { "undo_layout", "Undo Window Move", "arrow.uturn.backward", "undo", { "restore", "resize", "tile" } },
@@ -60,9 +63,9 @@ end
 local function read(w)
   local id = w.app_id
   local r = reads[id]
-  if r and r.pid == w.pid and r.started == w._started and r.closed == B.closed
-    and (not r.task:done() or r.rows and zwei.time.now() - r.at < 3) then return r end
-  r = { at = zwei.time.now(), pid = w.pid, started = w._started, closed = B.closed }
+  if r and r.pid == w.pid and r.started == w._started and r.revision == B.revision
+    and (not r.task:done() or not r.err and r.rows and zwei.time.now() - r.at < 3) then return r end
+  r = { at = zwei.time.now(), pid = w.pid, started = w._started, revision = B.revision }
   reads[id] = r
   r.task = zwei.go(function()
     local ok, rows = pcall(B.tabs, id)
@@ -100,7 +103,7 @@ local function match(ws, rows)
     if g and counts[g] == 1 then g.used, out[w] = true, g.tabs else free[#free + 1] = w end
   end
   local left = zwei.tbl.filter(order, function(g) return not g.used end)
-  if #left == 1 and #free == 1 then out[free[1]] = left[1].tabs end
+  if #left == 1 and #free == 1 and left[1].title == "" then out[free[1]] = left[1].tabs end
   return out
 end
 
@@ -143,12 +146,15 @@ local function windows()
                  icon = w.path and ("app:" .. w.path) or "symbol:macwindow", id = "win." .. tostring(w.id),
                  run = function() if not w:focus() then zwei.fail("Couldn’t focus this window") end end,
                  actions = {
+                   { "Resize Window…", icon = "symbol:arrow.up.left.and.arrow.down.right", run = function()
+                     saved().resize(w)
+                   end },
                    { "Close Window", key = "cmd+w", icon = "symbol:xmark", run = function()
                      if not w:close() then zwei.fail("Couldn’t close this window") end
                      if w.app_id then reads[w.app_id] = nil end
                    end },
-                   { "Minimize", key = "cmd+m", icon = "symbol:minus", run = function()
-                     if not w:minimize() then zwei.fail("Couldn’t minimize this window") end
+                   { w.minimized and "Restore" or "Minimize", key = "cmd+m", icon = "symbol:minus", run = function()
+                     if not w:minimize(not w.minimized) then zwei.fail("Couldn’t change this window") end
                    end },
                  } }
     if ws then
@@ -229,17 +235,14 @@ return {
     { "switcher.badges", false, title = "Dock Badges", group = "Switcher Appearance" },
     { "switcher.tabs", false, title = "Browser Tabs as List Rows", group = "Switcher Appearance" },
     { "gap", 0, min = 0, max = 40, unit = "pt", title = "Gap", group = "Layout" },
+    { "cycle", false, title = "Repeat Half to Cycle Through Thirds", group = "Layout" },
     { "animate", false, title = "Animate", group = "Layout" },
     { "saved.missing_display", "skip", choices = {
         { value = "skip", title = "Skip Window" }, { value = "primary", title = "Use Primary Display" },
       }, title = "When a Display Is Unavailable", group = "Saved Layouts" },
     { "saved.match_single", false, title = "Match Single Windows by App", group = "Saved Layouts" },
     { "saved.undo", true, title = "Keep Recent Moves for Undo", group = "Saved Layouts" },
-    { "layouts", (function()
-      local ids = {}
-      for i, l in ipairs(LAYOUTS) do ids[i] = l[2] end
-      return ids
-    end)(), type = "multiselect", choices = (function()
+    { "layouts", win.positions, type = "multiselect", choices = (function()
       local choices = {}
       for i, l in ipairs(LAYOUTS) do choices[i] = { value = l[2], title = l[1] } end
       return choices

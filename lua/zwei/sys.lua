@@ -32,13 +32,25 @@ end
 
 function M.dark(on)
   if on == nil then
-    return sh({ "defaults", "read", "-g", "AppleInterfaceStyle" }).stdout:find("Dark") ~= nil
+    if not zwei.headless then return N.host("bar", { op = "dark" }) end
+    local r = sh { "/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle" }
+    if r.ok then return r.stdout:find("Dark") ~= nil end
+    if r.stderr:find("does not exist", 1, true) then return false end
+    return nil, "Could not read appearance"
   end
-  osa("tell application \"System Events\" to tell appearance preferences to set dark mode to " .. (on and "true" or "false"))
-  return on and true or false
+  local text, err = osa('tell application "System Events" to tell appearance preferences\nset dark mode to '
+    .. (on and "true" or "false") .. '\nreturn dark mode\nend tell')
+  if text ~= "true" and text ~= "false" then return nil, err or "Appearance unavailable" end
+  if (text == "true") ~= on then return nil, "Could not change appearance" end
+  return on
 end
 
 function M.battery()
+  if not zwei.headless then
+    local b = zwei.bar.battery()
+    if b then b.minutes = b.full or b.empty end
+    return b
+  end
   local out = sh({ "pmset", "-g", "batt" }).stdout
   local pct = out:match("(%d+)%%")
   if not pct then return nil end
@@ -64,19 +76,39 @@ end
 
 function M.thermal() return N.host("sys.thermal", {}) or "nominal" end
 
+local function read(...)
+  return zwei.proc.sh({ ... }, { timeout = 5 })
+end
+
 function M.wifi(on)
-  local dev = sh({ "networksetup", "-listallhardwareports" }).stdout:match("Wi%-Fi\nDevice: (%w+)")
-  if not dev then return nil end
-  if on ~= nil then sh { "networksetup", "-setairportpower", dev, on and "on" or "off" } end
-  local power = sh({ "networksetup", "-getairportpower", dev }).stdout:find(": On") ~= nil
-  local ssid = sh({ "ipconfig", "getsummary", dev }).stdout:match("\n%s+SSID : ([^\n]+)")
-  return { on = power, ssid = ssid, device = dev }
+  local cmd <const> = "/usr/sbin/networksetup"
+  local ports, err = read(cmd, "-listallhardwareports")
+  local dev = ports and ports:match("Wi%-Fi\nDevice: (%w+)")
+  if not dev then return nil, err or "No Wi-Fi interface" end
+  if on ~= nil then
+    local ok, why = read(cmd, "-setairportpower", dev, on and "on" or "off")
+    if not ok then return nil, why end
+  end
+  local out, why = read(cmd, "-getairportpower", dev)
+  local state = out and out:match(":%s*(%a+)%s*$")
+  if state ~= "On" and state ~= "Off" then return nil, why or "Could not read Wi-Fi power" end
+  local power = state == "On"
+  if on ~= nil and power ~= on then return nil, "Could not change Wi-Fi power" end
+  local info = power and read("/usr/sbin/ipconfig", "getsummary", dev)
+  return { on = power, ssid = info and info:match("\n%s+SSID : ([^\n]+)") or nil, device = dev }
 end
 
 function M.bluetooth(on)
-  if not N.which("blueutil") then return nil, "Needs blueutil" end
-  if on ~= nil then sh { "blueutil", "--power", on and "1" or "0" } end
-  return sh({ "blueutil", "--power" }).stdout:match("1") ~= nil
+  local cmd = N.which("blueutil")
+  if not cmd then return nil, "Needs blueutil" end
+  if on ~= nil then
+    local ok, why = read(cmd, "--power", on and "1" or "0")
+    if not ok then return nil, why end
+  end
+  local text, err = read(cmd, "--power")
+  if text ~= "0" and text ~= "1" then return nil, err or "Could not read Bluetooth power" end
+  if on ~= nil and (text == "1") ~= on then return nil, "Could not change Bluetooth power" end
+  return text == "1"
 end
 
 ---Step the display brightness ("up"/"down"), or set it to 0–1. Returns the level when the

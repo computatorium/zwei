@@ -36,7 +36,7 @@ function M._extensions(kind)
   return table.concat(list, ",")
 end
 
-local BUNDLES <const> = set "app appex framework bundle plugin kext prefPane saver xcodeproj xcworkspace playground pages numbers key rtfd photoslibrary"
+local BUNDLES <const> = set "app appex framework bundle plugin kext prefpane saver xcodeproj xcworkspace playground pages numbers key rtfd photoslibrary pkg mpkg sparsebundle"
 
 local function ext(p)
   local e = zwei.path.base(p):match("%.([^.]+)$")
@@ -46,15 +46,13 @@ end
 ---Type tags for a path: its extension, `file`/`folder`/`app`, kind groups (image, video, audio, pdf, archive, font, json, markdown, code, text, dmg, pkg) and `any`.
 function M.types(p, dir)
   local t, e = { any = true }, ext(p)
-  if e ~= "" then t[e] = true end
   if dir == nil then
     local st = zwei.fs.stat(p)
     dir = st and st.dir or false
   end
-  if e == "app" then t.app, t.bundle = true, true
-  elseif dir and BUNDLES[e] then t.bundle = true
-  elseif dir then t.folder = true
-  else t.file = true end
+  if dir and not BUNDLES[e] then t.folder = true return t end
+  if e ~= "" and (dir or e ~= "app") then t[e] = true end
+  if dir then t.bundle = true else t.file = true end
   for k, s in pairs(KINDS) do
     if s[e] then t[k] = true end
   end
@@ -383,15 +381,27 @@ end
 ---Move `paths` to the Trash. Inside a task, uses the Finder when Zwei may automate it (so Put Back works); otherwise moves them itself and remembers them for `zwei.files.untrash()`.
 function M.trash(paths)
   if zwei.headless then error("Only available in the Zwei app", 0) end
-  local r = task.current() and task.call(function(done) N.host_async("files.finder", { verb = "delete", paths = paths }, done) end)
-  if r == true then
-    trashed = { finder = true, paths = paths }
-    return #paths
+  paths = zwei.tbl.uniq(paths)
+  if #paths == 0 then return 0 end
+  if task.current() then
+    local r = task.call(function(done) N.host_async("files.finder", { verb = "delete", paths = paths }, done) end)
+    if r == true then trashed = nil return #paths end
+    -- Finder may have moved some files before returning an error.
+    if type(r) ~= "table" or r.error ~= "denied" then
+      error(type(r) == "table" and r.error or "Finder couldn't move the files to Trash", 0)
+    end
   end
-  r = N.host("files.trash", { paths = paths }) or {}
-  trashed = { moved = r.moved or {} }
+  local r = N.host("files.trash", { paths = paths }) or {}
+  local moved = r.moved or {}
+  if #moved > 0 then
+    trashed = { moved = {} }
+    for _, m in ipairs(moved) do
+      if m.to and m.to ~= "" then trashed.moved[#trashed.moved + 1] = m end
+    end
+  end
   if r.error then error(r.error, 0) end
-  return #(r.moved or {})
+  if #moved ~= #paths then error("Couldn't move all files to Trash", 0) end
+  return #moved
 end
 
 function M.can_untrash() return trashed ~= nil and trashed.moved ~= nil and #trashed.moved > 0 end
@@ -401,12 +411,12 @@ function M.untrash()
   if not M.can_untrash() then return 0 end
   local n, remaining, problem = 0, {}, nil
   for _, m in ipairs(trashed.moved) do
-    if m.to ~= "" then
-      local ok, err, occupied = N.fs_move_exclusive(m.to, m.from)
-      if ok then n = n + 1 elseif occupied or zwei.fs.stat(m.to) then
-        remaining[#remaining + 1] = m
-        problem = problem or (occupied and ("A file already exists at " .. m.from) or err)
-      end
+    local ok, err, occupied = N.fs_move_exclusive(m.to, m.from)
+    if ok then
+      n = n + 1
+    else
+      if occupied or zwei.fs.stat(m.to) then remaining[#remaining + 1] = m end
+      problem = problem or (occupied and ("A file already exists at " .. m.from) or err)
     end
   end
   trashed = #remaining > 0 and { moved = remaining } or nil

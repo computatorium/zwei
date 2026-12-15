@@ -1,5 +1,15 @@
 local M = {}
 
+local function verification(p)
+  return zwei.url._verification(p.url) or zwei.url._verification(p.text)
+end
+
+local function password_action(url)
+  if not zwei.pkg.enabled("passwords") then return end
+  return { title = "Add Verification Code to Passwords", icon = "symbol:key",
+           run = function() zwei.kit.run("passwords", "otp", { url = url }) end }
+end
+
 local function kinds(p)
   local k = {}
   if p.files and #p.files > 0 then k.files = true end
@@ -10,6 +20,7 @@ local function kinds(p)
 end
 
 function M.summary(p)
+  if verification(p) then return "Verification Code" end
   if p.files and #p.files > 0 then
     return #p.files == 1 and zwei.path.base(p.files[1]) or (#p.files .. " files")
   end
@@ -39,6 +50,8 @@ end
 
 function M.actions(p)
   p = normalize(p)
+  local private = verification(p)
+  if private then return { password_action(private) } end
   local have = kinds(p)
   local out = {}
   local pkg = require("zwei.pkg")
@@ -69,21 +82,29 @@ function M.open(payload)
   if hidden then zwei.show() end
 end
 
+local request = 0
+local function invalidate() request = request + 1 end
+zwei.on("zwei.show", invalidate)
+zwei.on("zwei.hide", invalidate)
+
 function M.selection()
   if zwei.visible() then zwei.hide() end
-  local p = zwei.selection()
-  if p then M.open(p) else zwei.toast("No text or files selected") end
+  invalidate()
+  local current = request
+  local p, why = zwei.selection()
+  if current ~= request or zwei.visible() then return end
+  if p then M.open(p) else zwei.toast(why or "No text or files selected", { kind = "warn" }) end
 end
 
 function M._result_action(p)
   p = normalize(p)
+  local private = verification(p)
+  if private then return password_action(private) end
   local have = kinds(p)
   for _, a in ipairs(require("zwei.pkg").actions) do
-    for _, k in ipairs(a.accepts or {}) do
-      if have[k] then
-        return { "Universal Actions…", key = "cmd+shift+k", icon = "symbol:wand.and.stars",
-                 run = function() M.open(p) end }
-      end
+    if accepts(a, p, have) then
+      return { "Universal Actions…", key = "cmd+shift+k", icon = "symbol:wand.and.stars",
+               run = function() M.open(p) end }
     end
   end
 end

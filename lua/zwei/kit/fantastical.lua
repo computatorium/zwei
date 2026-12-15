@@ -2,6 +2,10 @@ local u = require("zwei.kit").util
 
 local ID <const> = "com.flexibits.fantastical2.mac"
 
+local function open(path)
+  u.need(zwei.open("x-fantastical3://" .. path), "Could not open Fantastical")
+end
+
 local PARSE <const> = [[
 on run argv
   tell application id "com.flexibits.fantastical2.mac"
@@ -22,13 +26,13 @@ return {
                                      { "now", "bool", "Add Immediately", default = true } },
       run = function(p) u.osa(PARSE, p.text, p.notes or "", p.calendar or "", tostring(p.now)) end },
     { "draft", "Open Quick Add", params = { { "text", "string", "Sentence", opt = true } },
-      run = function(p) zwei.open("x-fantastical3://parse?s=" .. zwei.url.encode(p.text or "")) end },
+      run = function(p) open("parse?s=" .. zwei.url.encode(p.text or "")) end },
     { "show", "Show Date", params = { { "date", "date", default = "today" }, { "mini", "bool", "In Menu Bar", default = false } },
       run = function(p)
-        zwei.open("x-fantastical3://show/" .. (p.mini and "mini" or "calendar") .. "/" .. os.date("%Y-%m-%d", p.date))
+        open("show/" .. (p.mini and "mini" or "calendar") .. "/" .. os.date("%Y-%m-%d", p.date))
       end },
     { "search", "Search", params = { { "query", "string" } },
-      run = function(p) zwei.open("x-fantastical3://search?query=" .. zwei.url.encode(p.query)) end },
+      run = function(p) open("search?query=" .. zwei.url.encode(p.query)) end },
   },
   sources = {
     { "agenda", "Agenda", summary = "Events from Apple Calendar with links to Fantastical",
@@ -36,10 +40,10 @@ return {
       ttl = 120,
       run = function(p) return require("zwei.kit").get("calendar").events(p.days) end,
       item = function(e)
-        local when = e.allday and "All day" or (zwei.time.stamp(e.start, "time") .. "–" .. zwei.time.stamp(e.stop, "time"))
-        if os.date("%Y-%m-%d", e.start) ~= os.date("%Y-%m-%d") then when = os.date("%a %d %b ", e.start) .. when end
-        return { title = e.title, subtitle = when .. " · " .. e.calendar, icon = "symbol:calendar",
-                 run = function() zwei.open("x-fantastical3://show/calendar/" .. os.date("%Y-%m-%d", e.start)) end }
+        local row = require("zwei.builtin.agenda.event")(e)
+        row.action = "Show Day in Fantastical"
+        row.run = function() zwei.kit.run("fantastical", "show", { date = e.start }) end
+        return row
       end },
   },
 }
