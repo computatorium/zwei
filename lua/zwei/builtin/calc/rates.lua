@@ -1,45 +1,59 @@
--- Exchange rates from the ECB via api.frankfurter.dev: https only, nothing sent but the request; cached 12 hours.
 local U <const> = require "zwei.builtin.calc.units"
 
 local URL <const> = "https://api.frankfurter.dev/v1/latest"
-local TTL <const> = 43200
+local TTL <const> = 12 * 3600
+local KEY <const> = "calc.rates"
 
 local M = {}
+local flight, retry = nil, 0
+
+local function valid(r)
+  if type(r) ~= "table" or type(r.date) ~= "string" or type(r.rates) ~= "table" or not r.rates.USD then return false end
+  for _, v in pairs(r.rates) do
+    if type(v) ~= "number" or not (v > 0 and v < math.huge) then return false end
+  end
+  return true
+end
 
 local function adopt(r)
-  if type(r) == "table" and type(r.rates) == "table" and r ~= M.current then
-    M.current = r
-    U.set_rates(r.rates)
-  end
-  return M.current
+  M.current = r
+  U.set_rates(r.rates)
+  return r
 end
 
----Rates fetched or loaded this session, applied to the unit table. Never touches the network.
-function M.load() return M.current or adopt(zwei.store.peek("calc.rates")) end
-
-function M.fresh()
-  return M.current ~= nil and os.time() - (M.current.at or 0) < TTL
+function M.load()
+  if M.current then return M.current end
+  local r = zwei.store.peek(KEY)
+  if r == nil then return end
+  if valid(r) and r.rates.EUR == 1 and type(r.at) == "number" then return adopt(r) end
+  zwei.store("cache")[KEY] = nil
 end
 
-local failed = -math.huge
+function M.due(force)
+  local now = os.time()
+  return (force or now >= retry) and (not M.current or now - M.current.at >= TTL)
+end
 
 local function fetch()
   local res = zwei.http.get(URL, { timeout = 6 })
   local j = res and res.ok and res:json()
-  if type(j) ~= "table" or type(j.rates) ~= "table" then
-    failed = os.time()
-    return nil
-  end
+  if not valid(j) or j.base ~= "EUR" then return end
   j.rates.EUR = 1
   return { at = os.time(), date = j.date, rates = j.rates }
 end
 
----Cached rates; waits for the network only when there are none at all, otherwise refreshes in the background.
-function M.get()
-  if M.fresh() then return M.current end
-  -- After a failed fetch (offline), wait a minute before trying again instead of fetching per keystroke.
-  if os.time() - failed < 60 then return M.current end
-  return adopt(zwei.store.cache("calc.rates", TTL, fetch, { stale = true }))
+-- One request survives edits, launcher query cancellation and switching pads.
+function M.refresh(force)
+  if not M.due(force) then return end
+  if not flight or flight:done() then
+    retry = 0
+    flight = zwei.go(function()
+      local r = zwei.store.cache(KEY, TTL, fetch)
+      if r then return adopt(r) end
+      retry = os.time() + 60
+    end)
+  end
+  return flight
 end
 
 return M

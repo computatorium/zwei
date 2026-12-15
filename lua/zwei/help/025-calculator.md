@@ -56,7 +56,9 @@ Units combine: `5 km + 300 m`, `100 km / 2 h` (50 km/h), `2 m * 3 m` (6 m²), `1
 
 ## Currencies
 
-`20 usd to eur`, `€15 in gbp`, `$100 in inr`, `10 USD + 5 EUR`. Rates come from api.frankfurter.dev (ECB reference rates), refresh every 12 hours when you convert a currency, and are kept for offline use. The answer shows the date of the rates. Turn this off with **Convert Currencies** (`calc.currency`).
+`20 usd to eur`, `€15 in gbp`, `$100 in inr`, `10 USD + 5 EUR`. The launcher and pad share ECB reference rates from api.frankfurter.dev. Zwei checks for fresh rates when you convert a currency and the saved rates are over 12 hours old. Adding amounts in the same currency works offline.
+
+The pad shows the rate date below your calculations. If a refresh fails, it keeps using saved rates. Choose **Retry** to check again. Totals use the full precision of each conversion. Turn off **Convert Currencies** (`calc.currency`) to disable currency calculations.
 
 ## Functions and constants
 

@@ -127,10 +127,11 @@ local function lex(s, dec, env)
       end
       local w = s:sub(i, j - 1)
       local d = s:match("^%d+", j)
+      local unit = (d == "2" or d == "3") and U.find(w)
       if d and (FUNCS[(w .. d):lower()] or vars[w .. d] ~= nil or funcs[w .. d]) and not s:find("^[%w.]", j + #d) then
         w, j = w .. d, j + #d
         push("id", w)
-      elseif d and (d == "2" or d == "3") and not s:find("^[%w.]", j + 1) and U.find(w) then
+      elseif unit and not unit.cur and not s:find("^[%w.]", j + 1) then
         push("id", w)
         push("op", "^")
         push("num", tonumber(d))
@@ -435,6 +436,7 @@ function primary(p, bare)
     if def and (paren or var(p, t) == nil) then return call(p, t.v, user(p, def)) end
     local v = var(p, t)
     if v ~= nil and not (paren and FUNCS[l]) then
+      if v.rates then error(v, 0) end
       if v.bad then error({ dim = true, title = v.bad }, 0) end
       p.lits, p.vars = p.lits + 1, true
       return Q(v.n, v.u, v.pct)
@@ -583,6 +585,7 @@ local function convert(src, tg)
     return { q = src, radix = tg.radix, places = tg.places, src = src }
   end
   if tg.mixed then
+    if tg.mixed[1].cur then error({ dim = true, title = "Choose one target currency" }, 0) end
     table.sort(tg.mixed, function(a, b) return a.f > b.f end)
     if not src.u then fail() end
     to(src, { { d = tg.mixed[1], p = 1 } })
@@ -650,8 +653,10 @@ local function strip(s)
   return s
 end
 
-local function noise(s)
-  if s:find("^%d%d%d%d[-/.]%d%d?[-/.]%d%d?$") or s:find("^%d%d?[-/.]%d%d?[-/.]%d%d%d?%d?$") then return true end
+local function noise(s, pad)
+  if s:find("^%d%d%d%d[-/.]%d%d?[-/.]%d%d?$") or s:find("^%d%d?[-/.]%d%d?[-/.]%d%d%d%d$") then return true end
+  if pad then return false end
+  if s:find("^%d%d?[-/.]%d%d?[-/.]%d%d%d?$") then return true end
   if s:find("^%d%d%d%d%-%d%d$") or s:find("^%d%d%d%d%-%d%d%d%d$") or s:find("%d/%d+/%d") then return true end
   if s:find("^%+?[%d%-]+$") then
     local groups = {}
@@ -686,10 +691,11 @@ local function ratio(s, o)
     if a then
       if r.swap then a, b = b, a end
       local x, y = value(a, o), value(b, o)
-      local d = si(y)
-      if d == 0 then fail() end
       if dim(x.u) ~= dim(y.u) then mismatch("compare", x.u, y.u) end
-      return { q = Q(si(x) / d, nil, true), p = { ops = 1, lits = 2, units = 0, consts = 0 } }
+      local money = dim(y.u) == U.MONEY
+      local d = money and y.n or si(y)
+      if d == 0 then fail() end
+      return { q = Q((money and to(x, y.u) or si(x)) / d, nil, true), p = { ops = 1, lits = 2, units = 0, consts = 0 } }
     end
   end
   local a, b = slices(l, s, "^(.-)%s+is%s+(.-)%s+of%s+what$")
@@ -733,6 +739,8 @@ local function define(text, o)
   if r and r.q then
     env.vars[name] = r.q
     r.name = name
+  elseif err and err.rates then
+    env.vars[name] = err
   end
   return r, err
 end
@@ -766,7 +774,7 @@ function M.run(text, o)
     or l:find("%f[%a]tau%f[%A]") or l:find("%f[%a]phi%f[%A]") or s:find("%f[%a]e%f[%A]")) then
     return nil
   end
-  if noise(s) then return nil end
+  if noise(s, o.work.pad) then return nil end
   local base = s:match("%s+at%s+(%d+%.?%d*)%s*px$") or s:match("%s*@%s*(%d+%.?%d*)%s*px$")
   if base then
     s = s:gsub("%s+at%s+[%d.]+%s*px$", ""):gsub("%s*@%s*[%d.]+%s*px$", "")

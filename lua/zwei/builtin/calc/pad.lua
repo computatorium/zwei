@@ -19,15 +19,16 @@ local function split(line)
 end
 
 local function total(a, q)
-  if not a or a.bad then return a or q end
+  if not a or a.bad or a.rates then return a or q end
   local ok, v = pcall(X.add, a, q, 1)
-  return ok and v or { n = 0, bad = "Can't add these units" }
+  if ok or type(v) == "table" and v.rates then return v end
+  return { bad = "Can't add these units" }
 end
 
 local function why(r, err, expr, o)
   if type(err) == "table" then
     if err.dim then return err.title end
-    if err.rates then return "No exchange rates yet" end
+    if err.rates then return o.rate_error or "No exchange rates yet" end
   end
   if r then
     local n = r.q and r.q.n
@@ -51,7 +52,7 @@ end
 
 ---Evaluate a pad: { lines = { { kind, text?, plain?, err? } }, spans = { { i, j, kind } } }.
 ---Kinds: blank, heading, comment, prose, result, error, def. Never raises. Lines above the first edited one are reused.
-function M.eval(text, o)
+function M.eval(text, o, rate_error)
   o = o or {}
   text = text or ""
   local limited = #text > MAX_BYTES
@@ -66,13 +67,15 @@ function M.eval(text, o)
   end
   local sig, rates = signature(o)
   local keep = 0
-  if memo.sig == sig and memo.rates == rates then
+  if memo.sig == sig then
     while keep < #src and keep < #memo.text and src[keep + 1] == memo.text[keep + 1] do keep = keep + 1 end
-    if keep == #src and keep == #memo.text and limited == memo.limited then return memo.out end
+    if memo.fx and (memo.rates ~= rates or memo.rate_error ~= rate_error) then keep = math.min(keep, memo.fx - 1) end
+    if keep == #src and keep == #memo.text and limited == memo.limited then return memo.out, memo.fx end
   end
+  local fx = memo.fx and memo.fx <= keep and memo.fx or nil
   local after = memo.after or {}
   local snap = keep > 0 and after[keep] or nil
-  local res, last, sum, count = {}, nil, nil, 0
+  local res, row, sum, count = {}, 0, nil, 0
   local bindings, changes = { vars = {}, funcs = {} }, {}
   local work = { left = MAX_WORK }
   local lines, spans, pos = {}, {}, 1
@@ -80,7 +83,7 @@ function M.eval(text, o)
     table.move(memo.out.lines, 1, keep, 1, lines)
     table.move(memo.out.spans, 1, snap.spans, 1, spans)
     for k = 1, keep do if memo.res[k] then res[k] = memo.res[k] end end
-    last, pos, sum, count = snap.last, snap.pos, snap.sum, snap.count
+    pos, sum, count = snap.pos, snap.sum, snap.count
     work.left = snap.work
     for i = 1, snap.changes do
       local c = memo.changes[i]
@@ -90,11 +93,11 @@ function M.eval(text, o)
     keep, after = 0, {}
   end
   local function special(k)
-    if k == "prev" then return last end
-    local agg = AGG[k]
+    if k == "prev" then return res[row - 1] end
+    local agg = AGG[k:lower()]
     if agg then
       if not sum then return P.Q(0) end
-      return agg == "avg" and not sum.bad and P.Q(sum.n / count, sum.u, sum.pct) or sum
+      return agg == "avg" and sum.n and P.Q(sum.n / count, sum.u, sum.pct) or sum
     end
     local n = k:match("^line(%d+)$")
     return n and res[tonumber(n)] or nil
@@ -113,8 +116,10 @@ function M.eval(text, o)
     })
   end
   local env = { vars = bind("vars", special), funcs = bind("funcs") }
-  local po = setmetatable({ env = env, work = { pad = work } }, { __index = o })
+  local po = setmetatable({ env = env, work = { pad = work }, rate_error = rate_error }, { __index = o })
   for n = keep + 1, #src do
+    row = n
+    local reads = X.rate_reads
     local line, start = src[n], pos
     pos = pos + #line + 1
     local L = { kind = "blank" }
@@ -143,12 +148,13 @@ function M.eval(text, o)
           if rec then
             L.kind, L.text, L.plain = "result", rec.title, rec.plain
             if rec.short ~= rec.title then L.short = rec.short end
-            res[n], last = r.q, r.q
+            res[n] = r.q
             if not AGG[expr:lower():match("^%s*(.-)%s*$")] then sum, count = total(sum, r.q), count + 1 end
           else
             L.kind, L.err = "error", why(r, nil, expr, po)
           end
         else
+          if err and err.rates then res[n], env.vars.ans, sum = err, err, err end
           L.err = why(nil, err, expr, po)
           L.kind = L.err and "error" or "prose"
         end
@@ -158,7 +164,8 @@ function M.eval(text, o)
         end
       end
     end
-    after[n] = { spans = #spans, sum = sum, count = count, last = last, pos = pos,
+    if not fx and X.rate_reads ~= reads then fx = n end
+    after[n] = { spans = #spans, sum = sum, count = count, pos = pos,
                  changes = #changes, work = work.left }
   end
   for k = #src + 1, #after do after[k] = nil end
@@ -166,7 +173,8 @@ function M.eval(text, o)
   local out = { lines = lines, spans = spans }
   memo.text, memo.sig, memo.rates, memo.after, memo.res, memo.out = src, sig, rates, after, res, out
   memo.changes, memo.limited = changes, limited
-  return out
+  memo.fx, memo.rate_error = fx, rate_error
+  return out, fx
 end
 
 return M

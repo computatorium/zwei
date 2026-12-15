@@ -21,7 +21,27 @@ local function row(id, title, subtitle, plain, icon)
            run = copy(plain), actions = { paste(plain) } }
 end
 
-local function others(rec, o)
+local OFFLINE <const> = { title = "Exchange rates are unavailable", subtitle = "Check your internet connection, then try again",
+                          icon = CURRENCY_ICON, disabled = "No exchange rates" }
+local LOADING <const> = { title = "Getting exchange rates…", subtitle = "European Central Bank rates from api.frankfurter.dev",
+                          icon = CURRENCY_ICON, disabled = "Loading" }
+
+local function get_rates(ctx)
+  local task = require("zwei.builtin.calc.rates").refresh()
+  if not task then return end
+  if ctx then ctx.set { LOADING } end
+  return task:join()
+end
+
+local function others(rec, o, ctx)
+  if rec.kind == "currency" then
+    local Rates = require "zwei.builtin.calc.rates"
+    if not rec.q.u[1].d.f then
+      if not get_rates(ctx) or not rec.q.u[1].d.f then return { OFFLINE } end
+    else
+      Rates.refresh()
+    end
+  end
   local _, F = engine()
   local items = {}
   for _, a in ipairs(F.alternatives(rec, o)) do
@@ -65,20 +85,53 @@ local function open_pad(name, line)
     state.text = state.text .. ((state.text == "" or state.text:sub(-1) == "\n") and "" or "\n") .. line
     if write(name, state.text) then unsaved[name] = nil else unsaved[name] = state.text end
   end
-  local function eval() state.r = calc.pad(state.text) end
-  eval()
+  local Pad <const> = require "zwei.builtin.calc.pad"
+  local Rates <const> = require "zwei.builtin.calc.rates"
+  local ui <const> = zwei.ui
+  local function calculate(force)
+    local o = calc.options()
+    state.rates = o.money and Rates.load()
+    local due = o.money and Rates.due(force)
+    state.r, state.fx = Pad.eval(state.text, o, due and "…" or Rates.due(true) and "—" or "Rate unavailable")
+    return state.fx and due
+  end
+  local function update(force)
+    if not calculate(force) or state.waiting then return end
+    state.waiting = true
+    Rates.refresh(force):join()
+    state.waiting = false
+    if not state.closed then calculate() end
+  end
+  local function edit(text)
+    state.text, unsaved[name] = text, text
+    save_soon()
+    update()
+  end
   zwei.push {
     title = name, icon = PAD_ICON, size = { 680, 420 },
-    ui = function()
-      return zwei.ui.pad { value = state.text, answers = state.r.lines, spans = state.r.spans, focus = true, grow = true,
-                           on = function(text)
-                             state.text = text
-                             unsaved[name] = text
-                             save_soon()
-                             eval()
-                           end }
+    load = function(self)
+      state.unwatch = zwei.option.watch("calc", function()
+        update()
+        if not state.closed then self:redraw() end
+      end)
+      update()
     end,
-    close = flush,
+    ui = function()
+      local retry = state.fx and not state.waiting and Rates.due(true)
+      local status = state.rates and ("ECB rates · " .. state.rates.date) or "Getting exchange rates…"
+      if retry then status = state.rates and ("Using saved " .. status) or "Couldn’t get exchange rates" end
+      return ui.col { gap = 0, align = "fill",
+        ui.pad { value = state.text, answers = state.r.lines, spans = state.r.spans, focus = true, grow = true, on = edit },
+        ui.row { hidden = not state.fx, align = "center", pad = { 4, 16, 10, 16 },
+          ui.text { status, style = "caption", color = "dim" }, ui.spacer {},
+          retry and ui.button { "Retry", icon = "symbol:arrow.clockwise", style = "plain", color = "accent",
+                                on = function() update(true) end } or false } }
+    end,
+    close = function()
+      state.closed = true
+      state.unwatch()
+      flush()
+    end,
   }
 end
 
@@ -170,27 +223,26 @@ local function based(rec)
   return it
 end
 
-local OFFLINE <const> = { title = "Exchange rates are unavailable", subtitle = "Check your internet connection, then try again",
-                          icon = CURRENCY_ICON, disabled = "No exchange rates" }
-local LOADING <const> = { title = "Getting exchange rates…", subtitle = "European Central Bank rates from api.frankfurter.dev",
-                          icon = CURRENCY_ICON, disabled = "Loading" }
-
 ---{ record } for text, or a row explaining why there is none, or nothing.
 local function evaluate(text, ctx, o)
   local P, F = engine()
   local Rates = require "zwei.builtin.calc.rates"
+  local X = require "zwei.builtin.calc.qty"
   local rates = o.money and Rates.load()
+  local reads = X.rate_reads
   local ok, r, err = pcall(P.run, text, o)
   if not ok then
     zwei.log.warn("calc: " .. tostring(r))
     return nil
   end
-  if not r and err and err.rates and o.money then
-    if ctx then ctx.set { LOADING } end
-    rates = Rates.get()
+  if o.money and err and err.rates then
+    rates = get_rates(ctx)
     if not rates then return nil, OFFLINE end
     ok, r, err = pcall(P.run, text, o)
     if not ok then return nil end
+    if err and err.rates then return nil, OFFLINE end
+  elseif o.money and reads ~= X.rate_reads then
+    Rates.refresh()
   end
   if not r then
     if err and err.dim then return nil, { title = err.title, subtitle = err.subtitle, icon = ICON, disabled = "Incompatible units" } end
@@ -201,8 +253,6 @@ local function evaluate(text, ctx, o)
     zwei.log.warn("calc: " .. tostring(rec))
     return nil
   end
-  -- Only a currency result refreshes stale rates, so plain sums never touch the network.
-  if rec and rates and uses_money(rec) then Rates.get() end
   return rec, nil, rates
 end
 
@@ -241,7 +291,7 @@ local function conversion_query(text, ctx)
   last.text, last.shown, last.raw = text, rec ~= nil, nil
   if rec and rec.q.u then
     if rec.r.conv or rec.r.mixed then return { item(rec, o, rates) } end
-    local items = others(rec, o)
+    local items = others(rec, o, ctx)
     if #items > 0 then return items end
   end
   return { why or { title = "Enter a value and compatible units", subtitle = EXAMPLES, icon = CONVERT_ICON, disabled = EXAMPLES } }

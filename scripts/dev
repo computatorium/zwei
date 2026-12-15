@@ -103,6 +103,24 @@ smoke() (
   "$cli" eval '
     local lines = zwei.calc.pad("21 + 5\n\n10f in m\n\n10 miles to cm").lines
     assert(lines[1].plain == "26" and lines[3].plain == "3.048" and lines[5].plain == "1609344")
+    local reply, calls = nil, 0
+    zwei.http.get = function()
+      calls = calls + 1
+      return zwei.await(function(done) reply = done end)
+    end
+    zwei.pkg.get("calc").spec.commands[1].run()
+    local function pad(text)
+      local function render() return zwei._rpc["ui.render"] { app = 1 }.tree.c[1] end
+      if text then zwei._rpc["ui.event"] { app = 1, node = render().id, type = "change", value = text } end
+      return render().answers
+    end
+    assert(pad("$2\n$3\ntotal")[3].plain == "5.00" and calls == 0)
+    assert(pad("10 USD to EUR\ntotal")[2].plain == nil)
+    pad("20 USD to EUR\nprev * 2\ntotal")
+    assert(calls == 1)
+    reply({ ok = true, json = function() return { date = "2026-01-02", base = "EUR", rates = { USD = 2 } } end })
+    assert(pad()[3].plain == "30.00" and pad("€3 in USD")[1].plain == "6.00" and calls == 1)
+    zwei.pop()
     assert(zwei.kit.types() == zwei.fs.read("lua/types/kit.lua"), "Regenerate lua/types/kit.lua")
     assert(zwei.flow.types() == zwei.fs.read("lua/types/zwei/flow.lua"), "Regenerate lua/types/zwei/flow.lua")
   '

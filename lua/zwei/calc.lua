@@ -33,7 +33,7 @@ function M.pad(text, opts)
   require("zwei.builtin.calc.rates").load()
   local o = M.options()
   for k, v in pairs(opts or {}) do o[k] = v end
-  return require("zwei.builtin.calc.pad").eval(text, o)
+  return (require("zwei.builtin.calc.pad").eval(text, o))
 end
 
 return M

@@ -39,11 +39,18 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
         self.stage = stage
         let t = Theme.of(stage.window ?? window)
         let font = UI.digits(t.font(max(t.fontSize, 15) + 1))
-        if text.font != font { text.font = font }
+        if text.bodyFont != font {
+            text.bodyFont = font
+            text.font = font
+        }
         text.textColor = t.text
         text.insertionPointColor = t.accent
-        if window?.firstResponder !== text, pending == nil, text.string != n.str("value") { text.replaceSource(n.str("value")) }
         text.theme = t
+        let value = n.str("value")
+        if text.string != value {
+            guard window?.firstResponder !== text, pending == nil else { return }
+            text.replaceSource(value)
+        }
         text.answers = n["answers"] as? [[String: Any]] ?? []
         text.apply(spans: Spans.parse(n["spans"] as? [Any] ?? []))
         text.headings()
@@ -119,6 +126,7 @@ final class PadNode: NSScrollView, Node, NSTextViewDelegate {
 }
 
 final class PadTextView: SpanTextView {
+    var bodyFont: NSFont?
     var answers: [[String: Any]] = [] { didSet {
         hits.removeAll(keepingCapacity: true)
         needsDisplay = true
@@ -179,7 +187,7 @@ final class PadTextView: SpanTextView {
     }
 
     func headings() {
-        guard let storage = textStorage, !hasMarkedText(), let font else { return }
+        guard let storage = textStorage, !hasMarkedText(), let font = bodyFont else { return }
         let bold = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
         let s = string as NSString
         let starts = starts()
@@ -202,7 +210,7 @@ final class PadTextView: SpanTextView {
         super.draw(dirtyRect)
         NSGraphicsContext.restoreGraphicsState()
         hits.removeAll(keepingCapacity: true)
-        guard let lm = layoutManager, let tc = textContainer, let font else { return }
+        guard let lm = layoutManager, let tc = textContainer, let font = bodyFont else { return }
         let starts = starts()
         let n = (string as NSString).length
         let origin = textContainerOrigin
@@ -231,7 +239,7 @@ final class PadTextView: SpanTextView {
             guard line.height > 0 else { continue }
             let width = max(1, reserve - UI.Space.m)
             let style: [NSAttributedString.Key: Any] = [
-                .font: f, .foregroundColor: err.isEmpty ? (flash == i ? theme.text : theme.accent) : theme.faint,
+                .font: f, .foregroundColor: err.isEmpty ? (flash == i ? theme.text : theme.accent) : theme.dim,
             ]
             if err.isEmpty, !a.str("short").isEmpty, (shown as NSString).size(withAttributes: style).width > width {
                 shown = a.str("short")

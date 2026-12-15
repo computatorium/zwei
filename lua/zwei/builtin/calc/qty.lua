@@ -1,7 +1,7 @@
 -- Quantities: values with units, dimensional arithmetic, conversion and functions.
 local U <const> = require "zwei.builtin.calc.units"
 
-local M = {}
+local M = { rate_reads = 0 }
 
 local RATES <const> = { rates = true }
 local function fail() error(false, 0) end
@@ -18,11 +18,16 @@ local function dim(u)
   return U.key(v)
 end
 
+local function scale(d)
+  if d.cur then M.rate_reads = M.rate_reads + 1 end
+  if not d.f then error(RATES, 0) end
+  return d.f
+end
+
 local function factor(u)
   local f = 1
   for _, t in ipairs(u or {}) do
-    if not t.d.f then error(RATES, 0) end
-    f = f * t.d.f ^ t.p
+    f = f * scale(t.d) ^ t.p
   end
   return f
 end
@@ -66,6 +71,7 @@ end
 
 ---Value of q in the units u.
 local function to(q, u, verb)
+  if q.u and u and #q.u == 1 and #u == 1 and q.u[1].d == u[1].d and q.u[1].p == u[1].p then return q.n end
   local a, b = dim(q.u), dim(u)
   if a == b then return from_si(si(q), u) end
   if a == U.ZERO and b == U.ANGLE then return from_si(q.n, u) end
@@ -83,8 +89,8 @@ local function merge(a, b, s)
     end
     if not hit then
       for _, o in ipairs(out) do
-        if o.d.kind == t.d.kind and not o.d.off and not t.d.off and o.d.f and t.d.f then
-          k, hit = k * (t.d.f / o.d.f) ^ p, o
+        if o.d.kind == t.d.kind and not o.d.off and not t.d.off then
+          k, hit = k * (scale(t.d) / scale(o.d)) ^ p, o
           break
         end
       end
