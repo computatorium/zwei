@@ -86,7 +86,11 @@ extension Host {
             Launcher.shared.show(query: a["query"] as? String, keep: a.bool("keep"))
             return nil
         }
-        on("ui.hide") { _ in Launcher.shared.hide(); return nil }
+        on("ui.hide") { a in
+            if a.bool("instant") { _ = Launcher.shared.hideForWindow() }
+            else { Launcher.shared.hide() }
+            return nil
+        }
         on("ui.visible") { _ in Launcher.shared.visible }
         on("ui.toggle") { _ in Launcher.shared.toggle(); return nil }
         on("ui.query") { a in

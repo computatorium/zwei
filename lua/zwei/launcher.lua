@@ -14,9 +14,9 @@ end)
 function zwei.visible() return not zwei.headless and N.host("ui.visible", {}) == true end
 function zwei.show(query) N.host("ui.show", { query = query, keep = N.view_depth() > 0 }) end
 ---Inside a task, waits (up to 0.3 s) until the previous app is frontmost again.
-function zwei.hide()
+function zwei.hide(opts)
   local was = zwei.visible()
-  N.host("ui.hide", {})
+  N.host("ui.hide", { instant = type(opts) == "table" and opts.instant == true })
   if not was or zwei.headless or not task.current() then return end
   local me = zwei.app.self()
   for _ = 1, 15 do

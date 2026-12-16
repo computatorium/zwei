@@ -294,7 +294,8 @@ function zwei.pop(n) end
 ---@param query string?
 function zwei.show(query) end
 ---Inside a task, waits (up to 0.3 s) until the app in front before Zwei is frontmost again.
-function zwei.hide() end
+---@param opts {instant: boolean?}? Skip the closing animation.
+function zwei.hide(opts) end
 ---@return boolean
 function zwei.visible() end
 function zwei.toggle() end
@@ -554,6 +555,7 @@ function zwei.proc.kill(pid, force, expected) end
 function zwei.proc.json(cmd, opts) end
 
 ---@class zwei.fs
+---For changes, use a path without parent (..) components and name the item without a trailing slash.
 zwei.fs = {}
 ---@param opts {max: integer?}? read at most `max` bytes
 ---@return string? data, string? err
@@ -565,7 +567,7 @@ function zwei.fs.write(path, data, opts) end
 function zwei.fs.exists(path) end
 ---@return {size: integer, file: boolean, dir: boolean, link: boolean, mtime: integer}?
 function zwei.fs.stat(path) end
----A path in the temp folder: `name`, or a fresh unique name.
+---A path in the temp folder. Give a single file name or omit it for a generated name.
 ---@param name string?
 ---@return string
 function zwei.fs.tmp(name) end
@@ -576,7 +578,10 @@ function zwei.fs.kind(path) end
 function zwei.fs.list(path, opts) end
 ---@return string[]
 function zwei.fs.glob(pattern) end
+---@return boolean? ok, string? err
 function zwei.fs.mkdir(path) end
+---Remove a file, link or empty folder. Use trash for nonempty folders.
+---@return boolean? ok, string? err
 function zwei.fs.rm(path) end
 ---@param opts {exclusive: boolean?}? fail instead of replacing `b`
 ---@return boolean? ok, string? err, boolean? occupied
@@ -1232,10 +1237,12 @@ zwei.screen = {}
 function zwei.screen.list() end
 function zwei.screen.main() end
 function zwei.screen.at(x, y) end
----Take a screenshot to a file (or the clipboard with `clip`); "region" and "window" are interactive
+---Defaults to native macOS capture. Region opens a picker. Window picks on macOS and captures the focused window with pst.
+---Save to path, a new PNG in dir, or a temporary file. clip copies the image and im opens it through pst.
 ---@async
----@param opts {mode: "screen"|"window"|"region"?, path: string?, clip: boolean?, cursor: boolean?}?
----@return string|boolean|nil path, string? err
+---@param opts {mode: "screen"|"window"|"region"?, backend: "native"|"pst"?, path: string?, dir: string?, clip: boolean?, im: boolean?, cursor: boolean?}?
+---@return string|boolean|nil path File path, true for clipboard or im, nil on cancellation or failure.
+---@return string? err Only on failure.
 function zwei.screen.shot(opts) end
 ---Recognise text in an image with Vision
 ---@async

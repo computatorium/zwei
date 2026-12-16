@@ -16,7 +16,7 @@ local FEATURES <const> = {
 local FAMILY <const> = {}
 for group, names in pairs {
   Search = { "zwei", "help", "apps", "files", "web", "calc", "text", "nl", "clipboard", "emoji", "workspaces" },
-  System = { "windows", "system", "media", "monitor", "caffeine" },
+  System = { "windows", "system", "screenshot", "media", "monitor", "caffeine" },
   ["Time & Tasks"] = { "agenda", "notes", "pomodoro", "countdown", "worldclock", "fantastical", "todoist", "games" },
   ["App Integrations"] = { "kits", "browsers", "passwords", "finder", "preview", "discord" },
   ["Develop & Automate"] = { "develop", "agents", "flows", "iterm", "textmate" },

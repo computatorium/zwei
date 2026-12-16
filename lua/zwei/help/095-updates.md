@@ -13,7 +13,7 @@ Zwei checks for a new version and tells you when one is out. Builtin packages sh
 - **Update Zwei** checks and installs in one step. If you’re on 0.2.1, run this once to get the automatic update fix.
 - In Terminal, run `zwei update`. Use `zwei update --check` to check only or `zwei update --force` to reinstall the latest version.
 
-**Upgrading to 0.3.0 resets your configuration once.** Look for **Zwei Config before 0.3.0** in Trash or your config folder to recover `init.lua` and `init.lua.bak`. Workflows, installed packages and data stay in place. Reapply any custom settings, including automatic installation, in the new configuration.
+**0.3.1 keeps your configuration.** If you upgraded to 0.3.0 and need to recover `init.lua` and `init.lua.bak`, look for **Zwei Config before 0.3.0** in Trash or your config folder. That version reset the configuration once and kept workflows, installed packages and data.
 
 Save open edits before installing. Zwei checks the archive for your Mac against its SHA-256 checksum, verifies the app and helper, then quits and replaces the running app. If the new app doesn’t respond, open it in Finder. Run `zwei update` in Terminal to see detailed errors.
 

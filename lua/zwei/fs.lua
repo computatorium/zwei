@@ -21,9 +21,19 @@ end
 ---Copies a file; `clone` copies a folder or file with `cp -c` (APFS clone, keeps metadata).
 function M.copy(a, b, o)
   if not (o and o.clone) then return N.fs_copy(a, b) end
-  local _, err = zwei.proc.sh { "/bin/cp", "-cpR", N.expand(a), N.expand(b) }
+  local from, why = N.fs_target(a, true)
+  if not from then return nil, why end
+  local to, reason = N.fs_target(b)
+  if not to then return nil, reason end
+  local _, err = zwei.proc.sh { "/bin/cp", "-cpR", from, to }
   if err then return nil, err end
   return true
+end
+
+function M._stage(dir)
+  local path, err, close = N.fs_temp(dir, true)
+  if not path then return nil, err end
+  return setmetatable({ path = path, name = zwei.path.base(path) }, { __close = close })
 end
 
 ---A token that changes whenever the folder's entries change; nil, err when it isn't a folder.
@@ -62,12 +72,17 @@ function M.free(p, ext, tag)
 end
 
 function M.tmp(name)
+  if name and (name:find("[/%z]") or name:match("^%s*$") or name == "." or name == "..") then
+    error("Choose a single temporary file name", 0)
+  end
   return (os.getenv("TMPDIR") or "/tmp/"):gsub("/?$", "/") .. (name or ("zwei-" .. os.time() .. math.random(1e6)))
 end
 
 function M.trash(path)
   if zwei.headless then return nil, "Only available in the Zwei app" end
-  return N.host("fs.trash", { path = N.expand(path) })
+  local item, err = N.fs_target(path, true)
+  if not item then return nil, err end
+  return N.host("fs.trash", { path = item })
 end
 
 ---Ask for a file (or `folder`) in the open panel: `multiple`, `prompt`, `message`, `types` (extensions or UTIs),

@@ -2,6 +2,7 @@
 //! assembled in Lua on top of these (lua/zwei).
 use crate::conv::{bool_field, from_json, num_field, str_field, to_json};
 use crate::options::{OptionDef, Page};
+use crate::paths::edit;
 use crate::state::{State, Timer};
 use crate::text::transform as text_transform;
 use crate::{apps, engine, packages, power, runtime, worker};
@@ -1035,19 +1036,53 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
             Err(e) => fail(lua, e),
         }
     });
+    pure!(
+        "fs_target",
+        |lua, (raw, existing): (String, Option<bool>)| {
+            let result = if existing == Some(true) {
+                edit::item(&raw)
+            } else {
+                edit::target(&raw)
+            };
+            match result.and_then(std::path::absolute) {
+                Ok(p) => Ok((
+                    LV::String(lua.create_string(p.as_os_str().as_encoded_bytes())?),
+                    LV::Nil,
+                )),
+                Err(e) => fail(lua, e),
+            }
+        }
+    );
     pure!("fs_temp", |lua, (dir, folder): (String, Option<bool>)| {
-        let dir = crate::paths::expand(&dir);
-        let result = if folder.unwrap_or(false) {
-            crate::writer::temp_dir(&dir)
-        } else {
-            crate::writer::temp(&dir, 0o600).map(|(path, _)| path)
-        };
+        let result = edit::folder(&dir).and_then(|dir| {
+            if folder == Some(true) {
+                let path = crate::writer::temp_dir(&dir)?;
+                let close = edit::stage_cleanup(&path)?;
+                Ok((path, Some(close)))
+            } else {
+                crate::writer::temp(&dir, 0o600).map(|(path, _)| (path, None))
+            }
+        });
         match result {
-            Ok(p) => Ok((
-                LV::String(lua.create_string(p.as_os_str().as_encoded_bytes())?),
-                LV::Nil,
-            )),
-            Err(e) => fail(lua, e),
+            Ok((p, cleanup)) => {
+                let close = cleanup
+                    .map(|close| {
+                        let mut once = Some(close);
+                        lua.create_function_mut(move |_, ()| {
+                            if let Some(clean) = once.take() {
+                                clean()
+                            }
+                            Ok(())
+                        })
+                    })
+                    .transpose()?;
+                Ok((
+                    Some(lua.create_string(p.as_os_str().as_encoded_bytes())?),
+                    None,
+                    close,
+                ))
+            }
+            Err(e) => Ok((None, Some(e.to_string()), None)),
         }
     });
     pure!("fs_write", |lua,
@@ -1056,7 +1091,10 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
         mlua::LuaString,
         Option<String>
     )| {
-        let path = crate::paths::expand(&p);
+        let path = match edit::target(&p) {
+            Ok(path) => path,
+            Err(e) => return fail(lua, e),
+        };
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -1079,28 +1117,14 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
     ));
     pure!("fs_mkdir", |lua, p: String| done(
         lua,
-        std::fs::create_dir_all(crate::paths::expand(&p))
+        edit::folder(&p).and_then(std::fs::create_dir_all)
     ));
-    pure!("fs_remove", |lua, p: String| {
-        let path = crate::paths::expand(&p);
-        done(
-            lua,
-            match std::fs::symlink_metadata(&path) {
-                Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path),
-                Ok(_) => std::fs::remove_file(&path),
-                Err(e) => Err(e),
-            },
-        )
-    });
+    pure!("fs_remove", |lua, p: String| done(lua, edit::remove(&p)));
     pure!("fs_move", |lua, (a, b): (String, String)| {
-        done(
-            lua,
-            crate::paths::rename(&crate::paths::expand(&a), &crate::paths::expand(&b)),
-        )
+        done(lua, edit::move_item(&a, &b, false))
     });
     pure!("fs_move_exclusive", |lua, (a, b): (String, String)| {
-        let result =
-            crate::paths::move_exclusive(&crate::paths::expand(&a), &crate::paths::expand(&b));
+        let result = edit::move_item(&a, &b, true);
         let collision = result
             .as_ref()
             .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists);
@@ -1108,10 +1132,7 @@ pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Resul
         Ok((ok, error, collision))
     });
     pure!("fs_copy", |lua, (a, b): (String, String)| {
-        done(
-            lua,
-            std::fs::copy(crate::paths::expand(&a), crate::paths::expand(&b)).map(|_| ()),
-        )
+        done(lua, edit::copy(&a, &b))
     });
     pure!("fs_relocate", |_lua,
                           (sources, dest, moving): (

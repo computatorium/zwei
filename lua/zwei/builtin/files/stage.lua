@@ -10,11 +10,7 @@ function M.publish(source, target)
 end
 
 function M.new(dir)
-  local path, err = N.fs_temp(dir, true)
-  if not path then error(err, 0) end
-  return setmetatable({ name = zwei.path.base(path), path = path }, {
-    __close = function(s) if s.path then zwei.fs.rm(s.path) end end,
-  })
+  return assert(zwei.fs._stage(dir))
 end
 
 function M.create(target, write)

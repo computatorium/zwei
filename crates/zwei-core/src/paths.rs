@@ -1,6 +1,7 @@
 //! Filesystem layout. XDG-style, overridable for tests and portable installs.
 use std::path::PathBuf;
 
+pub(crate) mod edit;
 mod migration;
 
 #[derive(Clone, Debug)]
@@ -130,11 +131,11 @@ pub fn relocate(
     if sources.is_empty() {
         return Ok(Vec::new());
     }
-    if destination.is_empty() {
-        return Err(io::Error::other("Choose a destination first"));
-    }
-    let dest = expand(destination);
+    let dest = edit::folder(destination)?;
     let is_dir = dest.is_dir();
+    if !is_dir {
+        edit::target(destination)?;
+    }
     if sources.len() > 1 && !is_dir {
         return Err(io::Error::other(
             "Choose an existing destination folder for multiple files",
@@ -146,7 +147,11 @@ pub fn relocate(
     let mut directories = HashSet::new();
     let mut plan = Vec::with_capacity(sources.len());
     for source in sources {
-        let from = expand(source);
+        let from = if moving {
+            edit::item(source)?
+        } else {
+            edit::target(source)?
+        };
         let invalid = |e| io::Error::other(format!("{}: {e}", from.display()));
         let metadata = if moving {
             fs::symlink_metadata(&from)

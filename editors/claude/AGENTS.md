@@ -96,7 +96,7 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
 
 - **launcher**:
   - `zwei.command(spec) → item`, `zwei.source(spec)`, `zwei.package(spec)`
-  - `zwei.push(view, args?)`, `zwei.pop(n?)`, `zwei.show(query?)`, `zwei.hide()` (in a task, waits until the previous app is in front), `zwei.visible() → bool`, `zwei.toggle()`, `zwei.reload()`, `zwei.refresh(source_or_package?)`, `zwei.query(text?) → string`
+  - `zwei.push(view, args?)`, `zwei.pop(n?)`, `zwei.show(query?)`, `zwei.hide({instant}?)` (skip animation with `instant = true`, waits in a task until the previous app is in front), `zwei.visible() → bool`, `zwei.toggle()`, `zwei.reload()`, `zwei.refresh(source_or_package?)`, `zwei.query(text?) → string`
 - **Async prompts** include `zwei.pick(items, {title, placeholder, icon, preview}) → item?`, `zwei.ask(prompt, {default, placeholder, secret, verbatim}) → string?` and `zwei.confirm(text, {ok, danger, default = "cancel"}) → bool`. With `danger = true`, Cancel is the default. `zwei.form({{"Label", default, type="text"|"number"|"bool"|"hotkey"}}, opts)` returns a table keyed by field key or label, or nil on cancel.
 - **output**: `zwei.toast(text, {icon, kind="ok"|"warn"|"error", secs})`, `zwei.fail(msg)` (stop with a message for the user), `zwei.largetype(text)`, `zwei.notify(str|{title, body, subtitle, sound, click}) → id`, `zwei.notify.clear(id)`
 - **open**: `zwei.open(target, {with, reveal, background})`, `zwei.edit(path, line?)` (the user's editor), `zwei.term(cmd|argv?, {dir, app})` (the user's terminal), `zwei.quicklook(path)`, async `zwei.selection() → payload?, error?`
@@ -113,6 +113,7 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
   - `top(n?)` sorts processes by CPU. Pass the captured entry to `kill(entry.pid, force, entry)` to recheck the start time and executable.
   - `zwei.sh` is `proc.sh`. `cmd` is a string (run by sh) or an argv list.
 - **zwei.fs**:
+  - Give file operations a specific name without `..` components or a trailing slash. `rm` removes a file, link or empty folder. Use `trash` for a nonempty folder. `tmp` accepts a single name.
   - `read(p, {max}) → data?, err`, `write(p, data, {append, atomic})` (atomic unless `atomic = false`), `exists`, `stat → {size, dir, file, link, mtime}`, `list(p, opts) → {name, path, dir}[]`, `glob(pat)`, `stamp(dir)`
   - `mkdir rm trash`, `move(a, b, {exclusive})`, `copy(a, b, {clone})`, `free(p)` (a name like `p` not yet taken), `tmp(name?)`, `watch(p, fn, {recursive}) → {stop}`, async `search(spec)`, async `choose{folder, multiple, prompt, types, at}`
 - **zwei.sql**: `open(path, {readonly, copy}) → db` with `db:query db:one db:exec db:close`, `read(path, sql, params)`
@@ -138,6 +139,7 @@ Signatures are summarised here. `llms.txt` and the types are authoritative. Func
   - A window has `:focus :close :minimize :fullscreen :move(to)`.
   - `to` is `left right top bottom max center top-left … left-third … next-screen` or `{x, y, w, h}`.
 - **zwei.screen**: `list main at(x, y)`. Screens include a display UUID in `id` when available.
+  - Async `shot{mode, backend, path, dir, clip, im, cursor}` returns a file path, true for clipboard or viewer, nil on cancel, or `nil, err` on failure. Modes are `screen`, `region` and `window`. The backend defaults to `native`. Use `backend = "pst"` for pst or `im = true` to open in im through pst.
 - **zwei.key**: `bind(chord, fn, opts) → {off}`, `tap(chord)`, `type(text)`, `paste(text)`, `mods()`, `display(chord) → "⌘⇧K"`
 - **zwei.mouse**: `pos move click scroll`
 - **zwei.auto** (async): `osa(script, {lang, args, fill, timeout, check})` (`fill` passes `{placeholder}` values as script arguments), `jxa(script, opts)`, `tell(app|bundle_id, body, opts)`, `shortcut(name, input)`. They return `nil, err` with a readable message (Automation denials say how to allow them); `check = true` raises. `shortcuts()` and `rows(out, keys)` are not async.

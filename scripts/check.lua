@@ -68,6 +68,112 @@ local steps = { "trim-each-line", "remove-duplicate-lines", "sort-lines" }
 assert(ops.work { text = " B \r\nA\r\nB", steps = steps }.text == "A\r\nB")
 assert(ops.work { text = "!", steps = { "base64-decode" } }.error)
 
+do
+  local commands = {}
+  for _, c in ipairs(zwei.pkg.get("screenshot").spec.commands) do commands[c.id] = c end
+  assert(commands.screen and commands.window and commands.region)
+
+  local sh, which = zwei.sh, zwei.proc.which
+  local shot, path = zwei.screen.shot, root .. "/shot.png"
+  local native, pst = "/usr/sbin/screencapture -x", "/mock/pst"
+  local cmd, failure
+  zwei.proc.which = function(name) assert(name == "pst") return pst end
+  zwei.sh = function(argv)
+    local out = argv[#argv]
+    if out:sub(1, 1) == "/" then
+      assert(zwei.fs.write(out, failure or "image"))
+      argv[#argv] = "file"
+    end
+    cmd = table.concat(argv, " ")
+    return "", failure
+  end
+  assert(shot { path = path } == path and cmd == native .. " -m file")
+  assert(zwei.fs.read(path) == "image")
+  assert(shot { mode = "window", clip = true } and cmd == native .. " -i -w -c")
+  assert(shot { mode = "region", clip = true } and cmd == native .. " -i -c")
+  assert(shot { backend = "pst", cursor = true, clip = true } and cmd == pst .. " -s -c : +")
+  assert(shot { backend = "pst", mode = "window", clip = true } and cmd == pst .. " -s . +")
+  assert(shot { backend = "pst", mode = "region", im = true } and cmd == pst .. " -s @ im")
+  local opts = zwei.opt.screenshot
+  assert(opts.backend == "native" and opts.destination == "file")
+  opts.backend, opts.destination = "pst", "clipboard"
+  commands.window.run()
+  assert(cmd == pst .. " -s . +")
+  opts.backend, opts.destination = "native", "file"
+  local folder = root .. "/Test Shots"
+  local first = assert(shot { dir = folder })
+  local second = assert(shot { dir = folder })
+  assert(first ~= second and zwei.fs.read(first) == "image" and zwei.fs.read(second) == "image")
+  failure = "exit 1"
+  for _, backend in ipairs { "native", "pst" } do
+    local ok, err = shot { backend = backend, mode = "region", path = path }
+    assert(ok == nil and err == nil and zwei.fs.read(path) == "image")
+  end
+  local ok, err = shot { backend = "pst", mode = "window", clip = true }
+  assert(not ok and err == failure)
+  pst = nil
+  ok, err = shot { backend = "pst", clip = true }
+  assert(not ok and err:find("pst"))
+  zwei.sh, zwei.proc.which = sh, which
+end
+
+do
+  local fs, N = zwei.fs, _zwei_native
+  local dir = root .. "/Test Files"
+  local file = dir .. "/Résumé 1.txt"
+  assert(fs.write(file, "keep\0me"))
+  assert(not fs.rm(file:sub(1, #dir)) and not fs.copy(file, file))
+  for _, opts in ipairs { {}, { append = true }, { atomic = false } } do
+    assert(not fs.write(dir .. "/missing/name\0.txt", "", opts) and not fs.exists(dir .. "/missing"))
+  end
+  local invalid = file .. "\0suffix"
+  for _, op in ipairs { fs.move, fs.copy } do
+    assert(not op(file, invalid) and not op(invalid, file))
+  end
+  local ok, err, occupied = fs.move(file, invalid, { exclusive = true })
+  assert(not ok and err and occupied == false)
+  assert(not N.fs_relocate({ file, invalid }, root, true))
+  assert(fs.read(file) == "keep\0me" and not fs.exists(root .. "/Résumé 1.txt"))
+  local host, sh = N.host, zwei.proc.sh
+  local calls = 0
+  local function unexpected() calls = calls + 1 end
+  zwei.headless, N.host, zwei.proc.sh = false, unexpected, unexpected
+  assert(not fs.copy(file, invalid, { clone = true }))
+  assert(not fs.trash(invalid) and not pcall(zwei.files.trash, { file, invalid }))
+  zwei.headless, N.host, zwei.proc.sh = true, host, sh
+  assert(calls == 0 and not pcall(fs.tmp, "../name"))
+  assert(zwei.path.home == root and fs.mkdir(root .. "/Desktop"))
+  for _, p in ipairs { "", " ", ".", "..", "/", "~", "~///", "~/Desktop", root, dir .. "/..", dir .. "/." } do
+    assert(not N.fs_target(p, true))
+  end
+  local leaves = { "", ".", "..", " ", "\t", "\0name", "../name", "x/../name" }
+  local rng = 731
+  for _ = 1, 4096 do
+    rng = (rng * 48271) % 2147483647
+    local name = ("Résumé %d"):format(rng):sub(1, 9 + rng % 5)
+    local prefix = dir .. ("/"):rep(1 + rng % 4) .. name .. "/"
+    assert(not N.fs_target(prefix .. leaves[1 + rng % #leaves]))
+    assert(N.fs_target(prefix .. "report.txt"))
+  end
+  local original, replacement
+  do
+    local stage <close> = assert(fs._stage(dir))
+    original = stage.path
+    assert(fs.write(original .. "/partial", "partial"))
+    stage.path = dir
+  end
+  assert(not fs.exists(original) and fs.read(file) == "keep\0me")
+  do
+    local stage <close> = assert(fs._stage(dir))
+    original, replacement = stage.path, dir .. "/moved"
+    assert(fs.write(original .. "/first", "first"))
+    assert(fs.move(original, replacement))
+    assert(fs.write(original .. "/second", "second"))
+  end
+  assert(fs.read(original .. "/second") == "second" and fs.read(replacement .. "/first") == "first")
+  assert(fs.rm(file))
+end
+
 local original, opened = zwei.open, {}
 zwei.open = function(value, opts)
   opened[#opened + 1] = { value, opts.background }

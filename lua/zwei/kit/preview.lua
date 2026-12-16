@@ -37,16 +37,14 @@ local FORMATS <const> = { "png", "jpeg", "heic", "tiff", "pdf" }
 
 local sibling = u.sibling
 
-local Temp <const> = { __close = function(t) zwei.fs.rm(t.dir) end }
-
 local function publish(out, write)
   if zwei.fs.exists(out) then error("File already exists: " .. out, 0) end
   local dir = zwei.path.dir(out)
   if dir:sub(1, 1) ~= "/" then dir = "./" .. dir end
-  local temp <close> = setmetatable({ dir = assert(_zwei_native.fs_temp(dir, true)) }, Temp)
+  local temp <close> = assert(zwei.fs._stage(dir))
   local ext = zwei.path.ext(out)
-  local stage = zwei.path.join(temp.dir, "output" .. (ext and ("." .. ext) or ""))
-  write(stage, temp.dir)
+  local stage = zwei.path.join(temp.path, "output" .. (ext and ("." .. ext) or ""))
+  write(stage, temp.path)
   local ok, err, collision = zwei.fs.move(stage, out, { exclusive = true })
   if not ok then error(collision and ("File already exists: " .. out) or err, 0) end
   return out

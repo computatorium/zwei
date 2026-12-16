@@ -29,6 +29,12 @@ The first time Zwei reads a browser, macOS asks whether Zwei may control it. If 
 
 Existing package-disable settings still apply. If an older configuration disabled Chrome, run `zwei pkg enable chrome` to clear that restriction. Chrome also needs to be on in Browsers. The same enable command works with `nowplaying`, `clipmenu`, or `flowmenu` to restore the corresponding feature. Its owner and menu bar switch control when it appears.
 
+### Screenshot
+
+Run **Screenshot Region**, **Screenshot Window** or **Screenshot Full Screen**. By default, macOS lets you pick a region or window, or captures the main screen. Zwei saves the PNG to your Desktop. Change these defaults in Settings › Packages › **Screenshot**.
+
+For one capture, press ⌘C to copy, ⌘S to save or ⌘I to open in the `im` viewer via `pst`. The `pst` backend uses its picker for regions, captures the focused window for **Screenshot Window** and includes all screens for **Screenshot Full Screen**. Install `pst` on your PATH and a matching version of `im` if you want the viewer.
+
 ### Workspaces and Emoji
 
 **Workspaces** opens related apps, folders, files and web links as a group. See [Open a workspace](start.md#open-a-workspace). **Search Emoji** works locally. Type `:wave` to try it. See [Find an emoji](search.md#find-an-emoji).

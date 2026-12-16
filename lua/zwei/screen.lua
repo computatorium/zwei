@@ -9,35 +9,67 @@ function M.at(x, y)
   end
 end
 
----Take a screenshot. `mode`: "screen" (default), "window" or "region" (both interactive).
----Saves to `path` (a temp file by default) or, with `clip`, copies it. Returns the path, or nil if cancelled.
-function M.shot(o)
-  o = o or {}
-  if o.mode and o.mode ~= "screen" and o.mode ~= "region" and o.mode ~= "window" then return nil, "Choose screen, region or window" end
-  local argv = { "screencapture", "-x" }
-  if o.mode == "region" then argv[#argv + 1] = "-i" end
-  if o.mode == "window" then argv[#argv + 1], argv[#argv + 2] = "-i", "-w" end
-  if o.cursor then argv[#argv + 1] = "-C" end
-  if o.clip then
-    argv[#argv + 1] = "-c"
-  else
-    local path = N.expand(o.path or (zwei.fs.tmp() .. ".png"))
-    local dir, why = N.fs_temp(zwei.path.dir(path), true)
-    if not dir then return nil, why end
-    local _ <close> = setmetatable({}, { __close = function() zwei.fs.rm(dir) end })
-    local output = zwei.path.join(dir, "capture." .. (zwei.path.ext(path) or "png"))
-    argv[#argv + 1] = output
-    local _, err = zwei.sh(argv, { timeout = 120 })
-    if err then return nil, err end
-    local st = zwei.fs.stat(output)
-    if not st or not st.file or st.size == 0 then return nil end
-    local ok, reason = zwei.fs.move(output, path, { exclusive = not o.path })
-    if not ok then return nil, reason end
-    return path
-  end
+local sources <const> = { screen = ":", window = ".", region = "@" }
+
+local function capture(argv, interactive)
   local _, err = zwei.sh(argv, { timeout = 120 })
+  if interactive and err == "exit 1" then return nil end
   if err then return nil, err end
   return true
+end
+
+---Save to a path, a timestamped PNG in dir, or a temp file. clip and im skip the file.
+function M.shot(o)
+  o = o or {}
+  local mode = o.mode or "screen"
+  if not sources[mode] then return nil, "Choose screen, region or window" end
+  local backend = o.im and "pst" or o.backend or "native"
+  local argv, interactive
+  if backend == "pst" then
+    local pst = zwei.proc.which("pst")
+    if not pst then return nil, "Install pst on your PATH or choose macOS in Screenshot settings" end
+    argv, interactive = { pst, "-s" }, mode == "region"
+    if o.cursor then argv[#argv + 1] = "-c" end
+    if o.im and o.clip then argv[#argv + 1] = "--copy" end
+    argv[#argv + 1] = sources[mode]
+    if o.im or o.clip then argv[#argv + 1] = o.im and "im" or "+" end
+  elseif backend == "native" then
+    argv, interactive = { "/usr/sbin/screencapture", "-x" }, mode ~= "screen"
+    argv[#argv + 1] = interactive and "-i" or "-m"
+    if mode == "window" then argv[#argv + 1] = "-w" end
+    if o.cursor and not interactive then argv[#argv + 1] = "-C" end
+    if o.clip then argv[#argv + 1] = "-c" end
+  else
+    return nil, "Choose macOS or pst"
+  end
+  if o.im or o.clip then return capture(argv, interactive) end
+
+  local path = o.path
+  if path then
+    local target, err = N.fs_target(path)
+    if not target then return nil, err end
+  elseif o.dir then
+    local folder = N.expand(o.dir)
+    if folder:sub(1, 1) ~= "/" then return nil, "Choose a full path for the screenshot folder" end
+    local ok, err = zwei.fs.mkdir(folder)
+    if not ok then return nil, err end
+    path = zwei.path.join(folder, os.date("Screenshot %Y-%m-%d at %H.%M.%S.png"))
+  end
+  path = N.expand(path or (zwei.fs.tmp() .. ".png"))
+  local stage <close>, why = zwei.fs._stage(zwei.path.dir(path))
+  if not stage then return nil, why end
+  local output = zwei.path.join(stage.path, "capture." .. (zwei.path.ext(path) or "png"))
+  -- pst expands strftime codes even in the parent directory.
+  argv[#argv + 1] = backend == "pst" and output:gsub("%%", "%%%%") or output
+  local ok, err = capture(argv, interactive)
+  if not ok then return nil, err end
+  local st = zwei.fs.stat(output)
+  if not st or not st.file or st.size == 0 then return nil end
+  for name in zwei.fs.names(path) do
+    local moved, reason, taken = zwei.fs.move(output, name, { exclusive = not o.path })
+    if moved then return name end
+    if not taken then return nil, reason end
+  end
 end
 
 local OCR <const> = [[

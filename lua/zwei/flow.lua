@@ -1527,12 +1527,14 @@ K("rename", { title = "Rename Files", icon = "pencil", group = "Files", keywords
   run = function(input, cfg, ctx)
     local files, out, seen, sources = paths(input), {}, {}, {}
     for i, p in ipairs(files) do
+      assert(N.fs_target(p, true))
       local parts = { name = zwei.path.base(p), stem = zwei.path.stem(p), ext = zwei.path.ext(p) or "", index = i }
       local name = expand(cfg[1], p, ctx, parts)
       if name == "" or name == "." or name == ".." or name:find("/", 1, true) then
         error(("Rename Files: “%s” is not a file name. Use a name without “/”."):format(name), 0)
       end
       local to = zwei.path.join(zwei.path.dir(p), name)
+      assert(N.fs_target(to))
       if sources[p] then error("Rename Files: repeated input " .. p, 0) end
       sources[p] = true
       if not zwei.fs.exists(p) then error("Rename Files: missing " .. p, 0) end
@@ -1554,7 +1556,9 @@ K("rename", { title = "Rename Files", icon = "pencil", group = "Files", keywords
 K("trash", { title = "Move to Trash", icon = "trash", group = "Files", keywords = "delete remove bin",
   summary = "Moves the input paths to the Trash",
   run = function(input)
-    for _, p in ipairs(paths(input)) do assert(zwei.fs.trash(p)) end
+    local files = paths(input)
+    for _, p in ipairs(files) do assert(N.fs_target(p, true)) end
+    for _, p in ipairs(files) do assert(zwei.fs.trash(p)) end
     return input, "out"
   end })
 K("stat", { title = "File Info", icon = "info.circle", group = "Files", keywords = "stat size date modified metadata",

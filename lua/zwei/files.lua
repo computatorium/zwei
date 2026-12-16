@@ -367,7 +367,6 @@ function M.extract(p, o)
         return Stage.publish(kids[1].path, zwei.path.join(dir, kids[1].name)), plan.tool
       end
       local result = Stage.publish(stage.path, zwei.path.join(dir, stem))
-      stage.path = nil
       return result, plan.tool
     end
     if err == "Cancelled" then error("Cancelled", 0) end
@@ -381,7 +380,9 @@ end
 ---Move `paths` to the Trash. Inside a task, uses the Finder when Zwei may automate it (so Put Back works); otherwise moves them itself and remembers them for `zwei.files.untrash()`.
 function M.trash(paths)
   if zwei.headless then error("Only available in the Zwei app", 0) end
-  paths = zwei.tbl.uniq(paths)
+  local items = {}
+  for i, p in ipairs(paths) do items[i] = assert(N.fs_target(p, true)) end
+  paths = zwei.tbl.uniq(items)
   if #paths == 0 then return 0 end
   if task.current() then
     local r = task.call(function(done) N.host_async("files.finder", { verb = "delete", paths = paths }, done) end)
