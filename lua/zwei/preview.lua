@@ -5,10 +5,6 @@ local by_name, by_ext, by_kind = {}, {}, {}
 
 local function list(v) return type(v) == "table" and v or { v } end
 
----Register a previewer. Match by `name` (file name, case-insensitive), `ext` or `kind` (UTI or prefix such as
----"public.image"). `run(path)` returns a preview (see `zwei.Preview`), or nil to fall through to the next match
----and finally the built-in preview. A result with only `title`, `subtitle`, `icon` or `meta` is merged into the
----built-in preview of the file.
 function M.register(spec)
   local e = { run = zwei._task.bind(spec.run), spec = spec }
   for _, n in ipairs(list(spec.name)) do
@@ -62,9 +58,6 @@ local function candidates(path)
   return out
 end
 
----The preview for a file: the first registered previewer that answers, else the built-in one (`{file = path}`),
----which shows metadata and content for images, media, PDFs, fonts, apps, folders, archives, code and more, and
----falls back to Quick Look.
 function M.file(path)
   path = N.expand(path)
   local extra
@@ -90,7 +83,6 @@ function M.file(path)
   return out
 end
 
----Helpers that build previews.
 function M.text(s, lang, o) return M.with({ text = s, lang = lang }, o) end
 function M.dictionary(word, o) return M.with({ dictionary = word }, o) end
 function M.markdown(s, o) return M.with({ markdown = s }, o) end

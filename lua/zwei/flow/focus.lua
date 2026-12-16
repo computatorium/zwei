@@ -35,7 +35,6 @@ local function set(id, on, shortcut)
   error("Couldn’t verify the change. Check Focus in Control Center.", 0)
 end
 
--- A stop can arrive while the Shortcut is still turning Focus on.
 return function(flow, on, shortcut)
   local id = (flow.path or flow.meta.name or "flow") .. "\n" .. (shortcut or "Set Focus")
   if pending[id] then pending[id].want = on return end

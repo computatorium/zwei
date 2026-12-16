@@ -13,7 +13,6 @@ function M.run(cmd, opts, cb)
   end, cb)
 end
 
----stdout, or nil and the error; `check = true` raises instead.
 function M.sh(cmd, opts, cb)
   if type(opts) == "function" then cb, opts = opts, nil end
   local check = opts and opts.check
@@ -29,7 +28,6 @@ function M.sh(cmd, opts, cb)
   return finish(M.run(cmd, opts))
 end
 
----Decoded JSON stdout (`lines = true`: one value per line); nil, err on failure; `check` raises.
 function M.json(cmd, opts)
   opts = opts or {}
   local out, err = M.sh(cmd, opts)

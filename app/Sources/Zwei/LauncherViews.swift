@@ -124,7 +124,6 @@ final class BarStrip: DrawnView {
     var selected = -1 { didSet { if selected != oldValue { refreshAccessibility(); needsDisplay = true } } }
     var onPick: ((Int) -> Void)?
     var onPage: ((Int) -> Void)?
-    /// A stretch the matches jump over, such as the notch.
     var notch: ClosedRange<CGFloat>? { didSet { if notch != oldValue { needsDisplay = true } } }
     private var first = 0
     private var hits: [(Int, NSRect)] = []

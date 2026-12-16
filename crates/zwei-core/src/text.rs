@@ -1,4 +1,3 @@
-//! Text operations shared by the launcher and background Lua workers.
 use unicode_segmentation::UnicodeSegmentation;
 
 fn format_json_text(s: &str, compact: bool) -> Result<String, &'static str> {
@@ -52,7 +51,6 @@ fn format_json_text(s: &str, compact: bool) -> Result<String, &'static str> {
     Ok(out)
 }
 
-/// One-based Lua byte position in the original text for a precomputed lowercase query.
 pub fn find_folded(text: &str, lower: &str) -> Option<usize> {
     if lower.is_empty() {
         return Some(1);
@@ -166,7 +164,6 @@ pub fn encode(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Accept URL-safe and unpadded input as zwei.str.unb64 has always done.
 pub fn decode(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
     let (mut buffer, mut bits) = (0u16, 0);
@@ -196,7 +193,6 @@ pub fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
     }
     let len = u32::try_from(bytes.len()).ok()?;
     let mut digest = [0; 32];
-    // SAFETY: CommonCrypto reads len bytes and writes one 32-byte SHA-256 digest.
     let p = unsafe { CC_SHA256(bytes.as_ptr(), len, digest.as_mut_ptr()) };
     (!p.is_null()).then_some(digest)
 }

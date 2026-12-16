@@ -162,14 +162,12 @@ zwei.option = setmetatable({
     N.opt_unset(key)
     changed(key)
   end,
-  ---The value, or `default` when the key isn't defined (a package that isn't loaded).
   get = function(key, default)
     if default == nil then return N.opt_get(key) end
     local ok, v = pcall(N.opt_get, key)
     if ok and v ~= nil then return v end
     return default
   end,
-  ---Add `value` to (or remove it from) list option `key`; `on` forces the state. Returns whether it is in.
   toggle = function(key, value, on)
     local list, out, had = N.opt_get(key) or {}, {}, false
     for _, v in ipairs(list) do
@@ -212,7 +210,6 @@ zwei.theme = N.theme
 zwei._rpc["option.changed"] = function(a) changed(a.key) end
 zwei._rpc["types.options"] = function() return require("zwei.types")() end
 
--- The designer loads on its first call; loading it replaces these stubs.
 for _, m in ipairs { "catalog", "read", "write", "preview", "result" } do
   local key <const> = "designer." .. m
   zwei._rpc[key] = function(...)

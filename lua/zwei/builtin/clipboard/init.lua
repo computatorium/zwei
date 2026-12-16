@@ -338,7 +338,6 @@ return {
       end
       trim(h)
     end)
-    -- Enforce retention even if the user never opens the history. Keep decoding off the launch path.
     expiry = zwei.opt.clipboard.keep > 0 and zwei.timer.after(3, history) or nil
     for _, key in ipairs { "limit", "keep", "max_size" } do
       zwei.option.watch("clipboard." .. key, expire)

@@ -57,7 +57,6 @@ local function open(name, dir, project)
   return K.get(t.kit).open { path = dir }
 end
 
----Open `dir` in an editor or tool by name ("Finder", "VS Code", …) or a harness id ("claude", …).
 ---@async
 function M.open(name, dir) return open(name, dir) end
 
@@ -78,8 +77,6 @@ local function editor_menu(dir, prep, project)
   return out
 end
 
----"Open in ▸" items for a folder: Finder, editors, then every agent harness.
----`prep` runs first inside the task, e.g. to create the folder.
 ---@param dir string
 ---@param prep fun()?
 ---@return zwei.Action[]

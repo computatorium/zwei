@@ -4,7 +4,6 @@ final class LauncherPanel: NSPanel {
     var keyable = true
     override var canBecomeKey: Bool { keyable }
     override var canBecomeMain: Bool { false }
-    /// Keeps the glass's active look while the panel fades out without key focus.
     @objc func _hasActiveAppearance() -> Bool { true }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
@@ -172,8 +171,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         applyTheme()
     }
-
-    // MARK: visibility
 
     func toggle() { visible ? hide() : show() }
 
@@ -409,8 +406,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
     }
 
-    // MARK: data
-
     func prewarm() {
         Icons.warm()
         guard !panel.isVisible else { return }
@@ -466,7 +461,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         let nav: CGFloat = animated && visible && depth != oldDepth ? (depth > oldDepth ? 1 : -1) : 0
         let selectedID = selectedItem.map { items[$0].str("id") }
-        // Only a row the user moved to sticks; the default follows the top row as late results arrive.
         if oldViewGen != viewGen || lastText != text { explicitSelection = false; lostSelection = false }
         let stickyID = explicitSelection ? selectedID : nil
         if header.field.stringValue != restoringParent?.text { restoringParent = nil }
@@ -758,7 +752,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         if reply.bool("hide") {
             hide()
         } else if reply.bool("view") {
-            // The config notification is queued. Draw the parent with the committed setting now.
             if view.dict("data")["appearance"] != nil { Theme.reload() }
             syncView()
         } else if visible {
@@ -788,8 +781,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         requery(viewPrepared: true)
         focus()
     }
-
-    // MARK: keys
 
     private func installMonitor() {
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -891,7 +882,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         case "up", "ctrl+p": move(-1)
         case "ctrl+j" where Theme.launcher.keyVim: move(1)
         case "ctrl+k" where Theme.launcher.keyVim:
-            // Kill-line has nothing to cut with the caret at the end, so Control-K moves only there.
             guard caretAtEnd else { return false }
             move(-1)
         case "home": move(-(selectedItem ?? selectableRows.count), wraps: false)
@@ -983,7 +973,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         return true
     }
 
-    /// dmenu: ←/→ step through matches while the caret sits at the end of the query, and edit text otherwise.
     private func atStripEdge(_ event: NSEvent) -> Bool {
         event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty && caretAtEnd
     }
@@ -1040,8 +1029,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             self.requery()
         }
     }
-
-    // MARK: menus
 
     func menu(forRow row: Int) -> NSMenu? {
         guard actionNavigation == nil, row >= 0, row < rows.count, case .item = rows[row] else { return nil }
@@ -1119,8 +1106,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         if visible, !reply.bool("view") { focus() }
     }
 
-    // MARK: table
-
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
@@ -1179,8 +1164,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         if let e = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp, .rightMouseDown].contains(e.type) { scheduleDetail() }
     }
 
-    // MARK: layout
-
     private func setChoice(_ next: AppearanceChoice?) {
         guard choice != next else { return }
         choice = next
@@ -1206,7 +1189,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             if t.preview != "never", !t.singleLine, visible { scheduleDetail() }
         }
         backdrop.apply(t)
-        // Budget for a section above each visible row so typing never resizes the glass.
         let row = t.rowHeight + (t.sections ? t.sectionHeight : 0)
         let list = max(LauncherLayout.minimumPreviewHeight, t.listInset * 2 + CGFloat(t.maxRows) * row)
         backdrop.glassFloor = t.headerHeight + 1 + list + t.footerHeight
@@ -1441,7 +1423,6 @@ final class Launcher: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
     }
 
-    /// One shape for every state, from the seed to fully open: shoulders and corners follow the growth.
     private func outline(_ b: NSRect, _ m: Metrics) {
         guard !m.mode.isEmpty else { backdrop.outline(nil); return }
         var p: CGFloat = 1

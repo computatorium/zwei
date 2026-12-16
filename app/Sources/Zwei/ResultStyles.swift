@@ -35,7 +35,6 @@ enum FileBreadcrumbs {
                 let parts = short.split(separator: "/").reversed()
                 return (rows.map { $0.0 }, parts.isEmpty ? ["/"] : Array(parts))
             }.sorted { $0.1.lexicographicallyPrecedes($1.1) }
-            // A path's nearest neighbors share its longest common suffix.
             var compact: [String: Int] = [:]
             for (i, entry) in paths.enumerated() {
                 let parts = entry.1

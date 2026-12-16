@@ -300,7 +300,6 @@ struct DisplayList {
         return img
     }
 
-    /// Images drawn into a huge device rect make AppKit allocate a bitmap that size and throw NSMallocException.
     static func drawable(_ r: CGRect, _ ctx: CGContext) -> Bool {
         guard r.size.width > 0, r.size.height > 0 else { return false }
         let d = r.applying(ctx.ctm)
@@ -479,8 +478,6 @@ final class CanvasView: NSView {
 
     @objc private func tick() { needsDisplay = true }
 
-    /// Every frame is drawn whole into one bitmap the size of the view. AppKit's `draw(_:)` path kept the
-    /// previous bitmap and redrew only the invalidated strip while the launcher grew, so two sizes showed at once.
     override func updateLayer() {
         guard let layer else { return }
         let size = bounds.size

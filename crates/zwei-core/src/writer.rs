@@ -1,4 +1,3 @@
-//! One background thread for file writes that must land in order; call `sync` before exiting.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -25,7 +24,6 @@ pub fn submit(job: Job) {
             .ok()
             .map(|_| tx)
     });
-    // Keep saves working under thread pressure.
     if let Some(tx) = tx {
         if let Err(e) = tx.send(job) {
             e.0();
@@ -35,7 +33,6 @@ pub fn submit(job: Job) {
     }
 }
 
-/// Wait until everything submitted so far has been written.
 pub fn sync() {
     if !matches!(TX.get(), Some(Some(_))) {
         return;
@@ -59,7 +56,6 @@ pub fn temp_dir(dir: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// A new, empty file in `dir` for staging a write, created with `mode` (less the umask).
 pub fn temp(dir: &Path, mode: u32) -> io::Result<(PathBuf, File)> {
     loop {
         let id = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
@@ -77,13 +73,10 @@ pub fn temp(dir: &Path, mode: u32) -> io::Result<(PathBuf, File)> {
     }
 }
 
-/// Write through a temporary file so readers never see a partial file.
-/// A symlink keeps pointing at its file, and the file keeps its permissions.
 pub fn atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     atomic_mode(path, data, 0o666)
 }
 
-/// `atomic`, creating a missing file with `mode` (less the umask).
 pub fn atomic_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     atomic_with(path, mode, |file| file.write_all(data))
 }
@@ -114,7 +107,6 @@ fn atomic_with(
     })
 }
 
-/// Replace the directory entry itself, leaving linked files alone.
 pub fn replace(
     path: &Path,
     mode: u32,

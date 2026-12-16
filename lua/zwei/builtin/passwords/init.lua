@@ -1,7 +1,6 @@
 local K = require "zwei.kit"
 local C = K.command
 
--- Apple Passwords has no API for reading items, so Zwei only opens it.
 local function apple(query)
   local items = { { title = "Open Passwords", subtitle = "Unlock with Touch ID, then search there",
                     icon = "bundle:com.apple.Passwords", run = function() K.run("passwords", "open") end } }

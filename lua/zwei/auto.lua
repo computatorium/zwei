@@ -2,7 +2,6 @@ local N <const> = _zwei_native
 
 local M = {}
 
--- osascript's error text without its position and number; error -1743 (Automation denied) says how to fix it.
 local function clean(err)
   err = tostring(err or "failed"):gsub("^%d+:%d+: ", ""):gsub("^execution error: ", "")
   if err:find("%-1743") then
@@ -25,7 +24,6 @@ local function argv(o)
   return out
 end
 
--- Copies `s` and swaps each `fill` key outside comments for `ref(n, quote)`; `n` counts from 1 per distinct key.
 local function substitute(s, fill, js, ref)
   local keys, slot, vals = {}, {}, {}
   for k in pairs(fill) do keys[#keys + 1] = k end
@@ -58,7 +56,6 @@ local function substitute(s, fill, js, ref)
   return table.concat(out), vals
 end
 
--- AppleScript: makes argv a global `zwei_argv`, adding a run handler around top-level statements if needed.
 local function as_run(s)
   local lines, top, body, hd = {}, {}, {}, nil
   for l in (s .. "\n"):gmatch("(.-)\r?\n") do lines[#lines + 1] = l end
@@ -101,7 +98,6 @@ local function as_run(s)
   return table.concat(out, "\n")
 end
 
--- Passes `o.fill` values as script arguments in place of their keys, so values never become script code.
 local function bind(script, o)
   if not o.fill or next(o.fill) == nil then return script, o end
   local js, args = o.lang == "js", argv(o)
@@ -126,8 +122,6 @@ local function result(out, err, o)
   return nil, err
 end
 
----Run AppleScript (or JXA with `lang = "js"`); `args` reach `on run argv`. nil, err on failure; `check` raises.
----`fill` maps text in the script, like `{input}`, to values passed as extra arguments.
 function M.osa(script, o, cb)
   if type(o) == "function" then cb, o = o, nil end
   o = opts(o)
@@ -147,7 +141,6 @@ function M.osa(script, o, cb)
   return result(out, err, o)
 end
 
----Run a JXA function body and decode what it returns.
 function M.jxa(script, o, cb)
   if type(o) == "function" then cb, o = o, nil end
   o = opts(o)
@@ -177,14 +170,12 @@ function M.jxa(script, o, cb)
   return decode(M.osa(wrapped, run))
 end
 
----`tell application <app> … end tell`; `app` is a name or bundle id.
 function M.tell(app, body, o, cb)
   if type(o) == "function" then cb, o = o, nil end
   local target = app:find("^[%w-]+%.[%w.-]+$") and ("id " .. zwei.str.applescript(app)) or zwei.str.applescript(app)
   return M.osa("tell application " .. target .. "\n" .. body .. "\nend tell", o, cb)
 end
 
----Split `out` into records on \30 and fields on \31, named by `keys`.
 function M.rows(out, keys)
   local rows = {}
   for rec in (out or ""):gmatch("[^\30]+") do
@@ -200,7 +191,6 @@ function M.rows(out, keys)
   return rows
 end
 
----AppleScript handler `mkdate(s)`; pass it `zwei.time.stamp(t, "applescript")`.
 M.DATE = [[
 on mkdate(s)
   set w to words of s
@@ -226,7 +216,6 @@ function M.shortcut(name, input, cb)
   return zwei.proc.sh(argv, { stdin = stdin, timeout = 120 }, cb)
 end
 
----The front (or named) browser's current tab: `{url, title, app}`. `app` is a name or bundle id.
 function M.tab(app)
   local B <const> = require "zwei.kit.browser"
   local scripted = B.scripting()
@@ -247,7 +236,6 @@ function M.tab(app)
 end
 
 local names, listing
----Shortcut names; the first call (and one after `refresh`) lists them in the background and returns what it has.
 function M.shortcuts(refresh)
   if not listing and (names == nil or refresh) then
     listing, names = true, names or {}

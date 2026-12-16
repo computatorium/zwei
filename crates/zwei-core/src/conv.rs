@@ -13,14 +13,12 @@ pub fn to_json(v: &LV) -> JV {
     Walk::new(false).value(v).unwrap_or(JV::Null)
 }
 
-/// A malformed value must never turn a successful save into a partial one.
 pub fn checked(v: &LV) -> Result<JV> {
     Walk::new(true).value(v)
 }
 
 pub fn persistent(v: &LV) -> Result<JV> {
     Walk {
-        // Clipboard history can hold 256 MiB, in addition to pinned entries.
         bytes: 512 << 20,
         ..Walk::new(true)
     }

@@ -31,7 +31,6 @@ final class Spec {
     var meta: [(String, String)] = []
     var body = Body.none
     var file: String?
-    /// Slow extras, run off the preview queue; stop when `live` turns false.
     var later: ((_ live: @escaping () -> Bool) -> [(String, String)])?
     var header = true
 
@@ -135,7 +134,6 @@ enum FileInfo {
         read(url.path, max).flatMap { text($0.0) }
     }
 
-    /// At most `max` bytes of a regular file; FIFOs and devices are refused so the preview queue never blocks.
     static func read(_ path: String, _ max: Int = codeLimit, tail: Bool = false) -> (Data, Bool)? {
         let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
@@ -157,7 +155,6 @@ enum FileInfo {
               info.st_size <= structuredLimit else { return nil }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         var data = Data()
-        // Read at most one extra byte in case the file grows after fstat.
         do {
             while data.count <= structuredLimit {
                 guard let chunk = try file.read(upToCount: structuredLimit + 1 - data.count), !chunk.isEmpty else { return data }
@@ -187,8 +184,6 @@ enum FileInfo {
         let lines = s.reduce(into: 1) { if $1.isNewline { $0 += 1 } }
         return .code(Syntax.highlight(s, lang: lang, size: size, ink: theme.text), lines: lines, end: end)
     }
-
-    // MARK: entry
 
     static func revision(_ path: String) -> String? {
         var info = stat()
@@ -349,8 +344,6 @@ enum FileInfo {
         s.add("Created by", get(kMDItemCreator) as? String)
     }
 
-    // MARK: text
-
     private static func source(_ s: Spec, _ url: URL, lang: String?) {
         let tail = lang == "log" || url.pathExtension == "log"
         guard let (d, more) = read(url.path, codeLimit, tail: tail) else { return }
@@ -467,8 +460,6 @@ enum FileInfo {
             source(s, url, lang: "markup")
         }
     }
-
-    // MARK: media
 
     private static func thumbnail(_ src: CGImageSource, _ url: URL, frames: Int, pixels: Double) -> NSImage? {
         if (2...120).contains(frames), pixels > 0, pixels * Double(frames) <= 8_000_000,
@@ -688,8 +679,6 @@ enum FileInfo {
         s.body = .prose(out)
     }
 
-    // MARK: bundles
-
     private static func codesign(_ url: URL) -> (String?, String?) {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return (nil, nil) }
@@ -786,8 +775,6 @@ enum FileInfo {
         s.body = shown.isEmpty ? .none : .list(shown)
     }
 
-    // MARK: archives
-
     static func archiveRows(_ url: URL, _ ext: String) -> (rows: [(String, Int64)], tool: String)? {
         let path = url.path
         if ["gz", "bz2", "xz", "zst", "lz", "lzma", "lz4"].contains(ext) && !path.contains(".tar.") {
@@ -851,8 +838,6 @@ enum FileInfo {
         s.add("Extracts to", tops.count == 1 && rows.count > 1 ? "“\(tops.first!)”" : "“\(name)”")
         s.body = .table(["Name", "Size"], rows.prefix(1000).map { [$0.0, $0.1 < 0 ? "" : $0.0.hasSuffix("/") ? "—" : bytes($0.1)] })
     }
-
-    // MARK: Apple formats
 
     @discardableResult
     static func tree(_ v: Any, _ indent: String = "", _ out: inout String, depth: Int = 0) -> Bool {
@@ -1143,8 +1128,6 @@ enum FileInfo {
         }
     }
 
-    // MARK: small formats
-
     private static func link(_ s: Spec, _ url: URL, _ ext: String) {
         var target: String?
         if ext == "url" {
@@ -1189,7 +1172,6 @@ enum FileInfo {
         return f.date(from: raw)
     }
 
-    /// An integer for display from a file-supplied value that may be NaN, infinite or huge.
     static func whole(_ d: Double) -> Int { d.isFinite ? Int(max(-1e15, min(1e15, d.rounded()))) : 0 }
 
     private static let exifDate: DateFormatter = {

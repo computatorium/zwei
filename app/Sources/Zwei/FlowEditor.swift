@@ -50,7 +50,6 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     var path: String?
     private var undo: [(graph: Graph, source: String)] = []
     private var redo: [(graph: Graph, source: String)] = []
-    /// The Lua the graph was last parsed from or rendered to; the start of the next text-edit undo step.
     private var committed = ""
     private var saveWork: DispatchWorkItem?
     private var parseWork: DispatchWorkItem?
@@ -126,8 +125,6 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
         window.title = "Workflows"
-        // The native title starts after the sidebar, over a pane docked left of the canvas; the canvas shows
-        // the name in its own corner instead. `title` and `subtitle` still feed the Window menu and VoiceOver.
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
@@ -166,7 +163,6 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let side = NSSplitViewItem(sidebarWithViewController: vc(list.view))
         side.minimumThickness = 220
         side.maximumThickness = 340
-        // Keeps the sidebar's own 260: above the canvas, below a divider drag, so the divider moves.
         stage.frame = workspace.bounds
         workspace.addSubview(stage)
         stage.autoresizingMask = [.width, .height]
@@ -260,8 +256,6 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         if showCode { codeItem.isCollapsed = false }
         mainItem.isCollapsed = !showMain
         codeItem.isCollapsed = !showCode
-        // Only the Graph and Lua buttons collapse these: a divider drag past the minimum used to collapse the
-        // shown ones too, and with both gone the window shrank to the toolbox.
         mainItem.canCollapse = !showMain
         codeItem.canCollapse = !showCode
         updatePanes()
@@ -1222,7 +1216,6 @@ final class FlowEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
 extension FlowEditor: NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        // Items before the tracking separator only get the sidebar's width, so they overflow once it collapses.
         [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, .init("new"), .init("layout"), .init("fit"), .init("panes"), .init("mode"), .init("run")]
     }
 
@@ -1369,7 +1362,6 @@ enum FlowPrefs {
 final class FlowCanvas: DrawnView {
     weak var editor: FlowEditor?
     var selected: Selection = .none { didSet { if selected != oldValue { refresh() } } }
-    /// Every selected node, in selection order; the last is the one the inspector shows.
     var group: [String] = [] { didSet { if group != oldValue { refresh() } } }
     var selection: [String] {
         var out = group
@@ -1395,7 +1387,6 @@ final class FlowCanvas: DrawnView {
     private var wirePreview: (index: Int, original: FWire, wire: FWire)?
     private var menuKinds: [[Int]: Entry] = [:]
     private var menuPick: ((Entry) -> Void)?
-    /// Hit-test geometry in view space as last drawn: ports front to back, wire paths, and their stroked outlines once tested.
     private struct Geo {
         var ports: [(CGPoint, Hover)] = []
         var wires: [(index: Int, path: CGPath, bounds: CGRect)] = []
@@ -1673,8 +1664,6 @@ final class FlowCanvas: DrawnView {
         return p
     }
 
-    /// A wire into a block to the left: out to the right, along the gap between the rows (or under both
-    /// blocks on one row), and in from the left, with rounded corners scaled to the distance.
     private static func back(_ p: CGMutablePath, _ a: CGPoint, _ b: CGPoint, _ h: CGFloat, _ block: CGFloat) -> CGPath {
         let gap = max(block, 24)
         let y = abs(b.y - a.y) > gap ? (a.y + b.y) / 2 : max(a.y, b.y) + gap
@@ -2589,7 +2578,6 @@ final class NodeView: NSView {
 
     private var flashes = 0
 
-    /// Errors and running nodes keep their ring; other states fade after a moment unless a newer one replaced them.
     func flash(state: String, value: String) {
         body.state = state
         toolTip = value.isEmpty ? nil : value

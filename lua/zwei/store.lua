@@ -83,7 +83,6 @@ function M.save(proxy)
   end
 end
 
----Writes every open namespace that changed, nested changes included.
 function M.flush(final)
   flush(true)
   if final then
@@ -106,7 +105,6 @@ local function reset(ns, keep, stamp)
   end
 end
 
----Empty a namespace, keeping a copy of the old file as `<ns>.json.bak`.
 function M.clear(ns)
   ns = namespace(ns)
   N.store_sync()
@@ -211,14 +209,11 @@ local function refill(box, policy, key, ttl, fn, on_refresh)
   return v, err
 end
 
----What `cache` holds for `key` (expired or not) and when it was stored; never calls anything.
 function M.peek(key, o)
   local e = (o and o.mem and mem or get("cache"))[key]
   if type(e) == "table" then return e.value, e.at end
 end
 
----`fn()`'s value, cached for `ttl` seconds. Concurrent callers share one call. `stale` returns an expired value
----at once and refreshes it in the background; `mem` keeps it out of the disk cache. Errors return nil, err.
 function M.cache(key, ttl, fn, o)
   o = o or {}
   if not o.mem and type(key) ~= "string" then return nil, "Disk cache keys must be strings" end
@@ -243,7 +238,6 @@ end
 
 local function quoted(s) return '"' .. s:gsub('[\\"]', "\\%0") .. '"' end
 
--- In a task the CLI waits on `security` without blocking; elsewhere it has to block.
 local function security(argv, o)
   if task.current() then return zwei.proc.run(argv, o) end
   return N.proc_run_sync(argv, o)
@@ -268,9 +262,6 @@ end
 
 local secrets <const> = {}
 
--- The secret never goes on a command line: the app uses the Security framework, the CLI pipes to `security -i`.
----Read (no value) or save a Keychain secret for this package, or for `o.ns` (`"kit"` is shared by kits).
----Found secrets are cached for the session, so the Keychain is asked (and may prompt) once.
 function M.secret(key, value, o)
   local service = "zwei." .. (o and o.ns or N.owner() or "user")
   local id = service .. "\0" .. key

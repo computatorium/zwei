@@ -1,4 +1,3 @@
--- Help text for each block kind, shown in the workflow editor's block cards. Kinds without an entry use their `help` field or summary.
 return {
   start = "Starts the workflow when you press Run. It takes no input and has no fields. It sends nothing on to the next block, so the following blocks start with no value.",
   hotkey = "Press the recorded shortcut to start. Choose an app to register the shortcut only there, or turn on Except this app to register it everywhere else. Input can send the front app’s name or bundle ID to the next block. Leave the shortcut empty to disable it.",

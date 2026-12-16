@@ -1,5 +1,3 @@
-//! C ABI for the Swift app. Main thread only; the host callback may be
-//! invoked with `wake` from any thread.
 use crate::state::HostFn;
 use crate::{Client, Core, Out};
 use serde_json::{json, Value as JV};
@@ -31,11 +29,8 @@ fn out(s: String) -> *mut c_char {
         .unwrap_or(std::ptr::null_mut())
 }
 
-/// 0 started · 1 another instance is running · 2 could not start · 3 no reply.
 #[no_mangle]
 pub extern "C" fn zwei_init(host: Option<HostFn>) -> i32 {
-    // SAFETY: ignoring SIGPIPE is process-wide and what every GUI app wants;
-    // a child closing its stdin must not kill us.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     let log = crate::paths::Paths::discover().log;
     std::panic::set_hook(Box::new(move |info| {
@@ -49,7 +44,6 @@ pub extern "C" fn zwei_init(host: Option<HostFn>) -> i32 {
     }));
     catch_unwind(|| {
         use crate::ipc::{self, ServeError};
-        // A second copy stops here, before it rotates the log or rescans apps.
         let paths = crate::paths::Paths::discover();
         let lock = match ipc::lock(&paths) {
             Ok(lock) => lock,
@@ -76,8 +70,7 @@ pub extern "C" fn zwei_init(host: Option<HostFn>) -> i32 {
     .unwrap_or(2)
 }
 
-/// # Safety
-/// `method` and `args` must be NUL-terminated UTF-8 or NULL.
+#[doc = include_str!("../../../lua/zwei/help/17-native.md")]
 #[no_mangle]
 pub unsafe extern "C" fn zwei_call(method: *const c_char, args: *const c_char) -> *mut c_char {
     let Some(core) = core() else {
@@ -110,8 +103,7 @@ pub unsafe extern "C" fn zwei_call(method: *const c_char, args: *const c_char) -
     })
 }
 
-/// # Safety
-/// `p` must come from `zwei_call`.
+#[doc = include_str!("../../../lua/zwei/help/17-native.md")]
 #[no_mangle]
 pub unsafe extern "C" fn zwei_free(p: *mut c_char) {
     if !p.is_null() {
@@ -123,13 +115,11 @@ pub unsafe extern "C" fn zwei_free(p: *mut c_char) {
 pub extern "C" fn zwei_pump() {
     if let Some(core) = core() {
         if catch_unwind(AssertUnwindSafe(|| core.pump())).is_err() {
-            // The jobs behind the failed one still need a turn.
             core.st.spawner.wake();
         }
     }
 }
 
-/// Run quit handlers and wait for pending writes; call once before the app exits.
 #[no_mangle]
 pub extern "C" fn zwei_shutdown() {
     if let Some(core) = core() {
@@ -137,10 +127,7 @@ pub extern "C" fn zwei_shutdown() {
     }
 }
 
-/// Draw `target` and return its display list, valid until the next call.
-///
-/// # Safety
-/// `target` must be NUL-terminated UTF-8; `len` and `more` valid pointers.
+#[doc = include_str!("../../../lua/zwei/help/17-native.md")]
 #[no_mangle]
 pub unsafe extern "C" fn zwei_draw(
     target: *const c_char,

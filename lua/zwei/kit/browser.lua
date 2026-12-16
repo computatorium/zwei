@@ -1,22 +1,18 @@
--- Shared builders for browser kits (not a kit itself).
 local K = require "zwei.kit"
 local u = K.util
 
 local M = { revision = 0 }
 
--- Bundle id → { kit = name, family = "chrome" | "arc" | "safari" | nil } for every loaded browser kit.
 local apps, loaded = {}, false
 
 local function home(p) return zwei.path.expand("~/Library/Application Support/" .. p) end
 
----Rows from a snapshot of another app's database; `{}` when it doesn't exist. Raises on a bad query.
 function M.sql(db, sql, params)
   local rows, err = zwei.sql.read(db, sql, params)
   if not rows then error("Can't read " .. zwei.path.base(db) .. ": " .. tostring(err), 0) end
   return rows
 end
 
----A LIKE pattern (with `ESCAPE '\'`) matching text that contains `q`, for a bound parameter.
 function M.contains(q) return q and "%" .. q:gsub("[\\%%_]", "\\%0") .. "%" end
 
 function M.page(row)
@@ -27,7 +23,6 @@ function M.page(row)
   }
 end
 
----Running bundle ids, most recently used first.
 function M.recent()
   local out, seen = {}, {}
   for _, list in ipairs { zwei.win.switcher.mru(), zwei.app.running() } do
@@ -38,7 +33,6 @@ function M.recent()
   return out
 end
 
----The variant to act on: the most recently used running one, else the first installed.
 function M.pick(ids)
   for _, id in ipairs(M.recent()) do
     if zwei.tbl.index(ids, id) then return id end
@@ -59,10 +53,8 @@ local function load()
   return apps
 end
 
----`{kit, family}` for a browser's bundle id; family is set when its tabs are scriptable.
 function M.find(id) return load()[id] end
 
----Bundle id → scripting family ("chrome", "arc" or "safari") for every tab-scriptable browser.
 function M.scripting()
   local out = {}
   for id, a in pairs(load()) do out[id] = a.family end
@@ -91,7 +83,6 @@ tell application id "APP"
   activate
 end tell]]
 
----Runs an AppleScript body against one app; "APP" in it stands for the bundle id.
 function M.tell(id, body, ...)
   assert(type(id) == "string" and id:match("^[%w.-]+$"), "not a bundle id: " .. tostring(id))
   return u.osa("on run argv\n" .. body:gsub("APP", function() return id end) .. "\nend run", ...)
@@ -99,10 +90,8 @@ end
 
 local function family(id) return (M.find(id) or {}).family end
 
----A running browser's front tab: `{title, url}`, or nil with no window.
 function M.front(id) return u.jxa(FRONT, id, family(id)) end
 
----Open tabs of a running browser: `{title, url, window, window_title, index, active, incognito, app}`.
 function M.tabs(id)
   local rows = u.jxa(scripts().list, id, family(id), tostring(zwei.option.get("browsers.private_tabs", false))) or {}
   if rows == "stale" then zwei.fail("Tabs changed during search. Try again.") end
@@ -132,7 +121,6 @@ end
 function M.focus(t) select_tab(t, false) end
 function M.close(t) select_tab(t, true) end
 
----A launcher item for a tab row: Return switches to it.
 function M.tab(t)
   if t.incognito and not zwei.option.get("browsers.private_tabs", false) then return end
   local it = M.page(t)
@@ -148,7 +136,6 @@ end
 
 local AUTOMATION <const> = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
 
----Gives a failed row (`disabled`) a fix when the cause is the Automation permission.
 function M.fixable(it)
   if it.disabled and it.disabled:find("Automation", 1, true) then
     it.action, it.fix = "Open Automation Settings", function() zwei.open(AUTOMATION) end
@@ -203,7 +190,6 @@ local AT_TAB <const> = { { "window", "number" }, { "index", "number" },
                          { "app", "string", opt = true, hint = "bundle id; the running one when empty" },
                          { "tab_id", "string", "Tab ID", opt = true, hint = "identify the tab if its position changes" } }
 
--- The kit shared by every browser whose tabs are scriptable.
 local function scripted(o, ids, fam)
   for _, id in ipairs(ids) do apps[id] = { kit = o.name, family = fam } end
   local function front() return M.front(M.pick(ids)) or {} end
@@ -246,7 +232,6 @@ end
 
 local PROFILE <const> = { "profile", "string", opt = true, hint = "folder or name; the last used when empty" }
 
----Chromium-family kit: `apps` lists `{bundle id, data folder under Application Support}`, stable build first.
 function M.chromium(o)
   local ids, dirs = {}, {}
   for i, a in ipairs(o.apps) do ids[i], dirs[a[1]] = a[1], home(a[2]) end
@@ -301,13 +286,11 @@ function M.chromium(o)
   return k
 end
 
----Safari-like kit (Safari's scripting dictionary): `apps` lists bundle ids, stable build first.
 function M.webkit(o)
   o.summary = o.summary or "Open URLs and switch tabs"
   return scripted(o, o.apps, "safari")
 end
 
----Gecko-family kit (no tab scripting): `apps` lists bundle ids, `dir` the folder holding `Profiles`.
 function M.gecko(o)
   local ids, dir = o.apps, home(o.dir)
   for _, id in ipairs(ids) do apps[id] = { kit = o.name } end

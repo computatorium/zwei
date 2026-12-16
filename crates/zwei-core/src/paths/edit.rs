@@ -1,4 +1,3 @@
-//! Paths supplied to Lua file operations.
 use super::{expand, home, parent_dir, Paths};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -40,7 +39,6 @@ pub(crate) fn target(raw: &str) -> io::Result<PathBuf> {
     }
 }
 
-// Only check real directories. Moving or removing a link acts on the link itself.
 pub(crate) fn item(raw: &str) -> io::Result<PathBuf> {
     let path = target(raw)?;
     let meta = fs::symlink_metadata(&path)?;

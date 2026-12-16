@@ -1,4 +1,3 @@
-//! Filesystem layout. XDG-style, overridable for tests and portable installs.
 use std::path::PathBuf;
 
 pub(crate) mod edit;
@@ -17,7 +16,6 @@ pub struct Paths {
     pub log: PathBuf,
 }
 
-/// `$HOME`, or the account's home folder when it is unset or not absolute.
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -28,7 +26,6 @@ fn home() -> PathBuf {
 
 fn account_home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    // SAFETY: getpwuid returns a pointer into static storage or NULL; it is read at once.
     unsafe {
         let pw = libc::getpwuid(libc::getuid());
         if pw.is_null() || (*pw).pw_dir.is_null() {
@@ -110,7 +107,6 @@ pub fn which(name: &str) -> Option<PathBuf> {
         .find(runnable)
 }
 
-/// Expand a leading `~` to the home directory.
 pub fn expand(p: &str) -> PathBuf {
     if p == "~" {
         home()
@@ -312,17 +308,14 @@ fn transfer(from: &std::path::Path, to: &std::path::Path, moving: bool) -> std::
 type Place = fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
 
 pub fn exited(pid: libc::pid_t) -> bool {
-    // SAFETY: signal 0 only checks whether the process exists.
     let gone = unsafe { libc::kill(pid, 0) != 0 };
     gone && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
-/// Rename without replacing; across volumes, copy then delete the source.
 pub fn move_exclusive(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     moved(from, to, rename_excl, true)
 }
 
-/// `fs::rename`, falling back to copy and delete across volumes.
 pub fn rename(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     moved(from, to, |a, b| std::fs::rename(a, b), false)
 }

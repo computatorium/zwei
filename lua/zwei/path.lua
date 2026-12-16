@@ -17,7 +17,6 @@ function M.ext(p) return M.base(p):match("%.([^.]+)$") end
 function M.stem(p) return (M.base(p):gsub("%.[^.]+$", "")) end
 M.expand = N.expand
 
----A file name's stem and extension; `.tar.gz` and its kin count as one extension.
 function M.split(name)
   name = M.base(name)
   local lower = name:lower()

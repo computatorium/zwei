@@ -146,8 +146,6 @@ final class WorkflowPane: NSObject, NSWindowDelegate {
             p.orderFront(nil)
         case .left, .right:
             let i = NSSplitViewItem(viewController: controller)
-            // Above the canvas (250), so the canvas gives up space first, but below a divider drag (490), which
-            // a higher holding priority pins in place.
             i.minimumThickness = Self.minWidth
             i.maximumThickness = maxWidth
             i.holdingPriority = .init(255)

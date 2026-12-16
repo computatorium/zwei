@@ -26,8 +26,6 @@ local function clock()
   return type(t) == "number" and t or os.time()
 end
 
--- state --------------------------------------------------------------------
-
 local function resolve(it)
   local v = {}
   for k, x in pairs(it.cur) do v[k] = x end
@@ -194,8 +192,6 @@ arm = function(e)
   end)
 end
 
--- items --------------------------------------------------------------------
-
 function Item:set(t)
   for k, v in pairs(t) do self.cur[k] = v end
   mark(self)
@@ -271,7 +267,6 @@ end
 
 function M.get(id) return items[id] end
 
----Redraw bar item `id`; nothing when it isn't there.
 function M.update(id)
   local it = items[id]
   if it then it:update() end
@@ -298,7 +293,6 @@ function M.battery() return N.host("bar", { op = "battery" }) end
 function M.focus() return N.host("bar", { op = "focus" }) or {} end
 function M.zones(ids) return N.host("bar", { op = "zones", ids = ids }) or {} end
 
----Publish a transient status item, e.g. from a workflow. `nil` removes it.
 function M.status(id, t)
   local sid = "status." .. id
   local it = items[sid]
@@ -323,8 +317,6 @@ function M.status(id, t)
   mark(it)
   return it
 end
-
--- menus --------------------------------------------------------------------
 
 local function wrap(it, V)
   if type(V) == "function" then

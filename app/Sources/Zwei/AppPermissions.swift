@@ -2,14 +2,12 @@ import AppKit
 import ApplicationServices
 
 enum AppPermissions {
-    /// Shows the system prompt the first time, then opens the pane where it's granted, so only one UI appears.
     static func requestAccessibility() {
         guard !AXIsProcessTrusted() else { return }
         guard firstAsk("zwei.accessibilityAsked") else { return openPrivacyPane("Privacy_Accessibility") }
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
     }
 
-    /// Asks once, as macOS shows its prompt only once; after that opens the pane where it's granted.
     static func requestScreenRecording() {
         guard !CGPreflightScreenCaptureAccess() else { return }
         guard firstAsk("zwei.screenRecordingAsked") else { return openScreenRecordingSettings() }

@@ -89,7 +89,6 @@ check = function(manual, install)
     if manual then zwei.toast("Zwei " .. zwei.version .. " is up to date") end
     return
   end
-  -- JSON null is a truthy userdata in Lua.
   local why = type(info.unavailable) == "string" and info.unavailable ~= "" and info.unavailable
   if info.brew == true then why = "Run brew upgrade --cask zwei to update." end
   seen.blocked = why or nil
@@ -98,7 +97,6 @@ check = function(manual, install)
     if checking or installing then return zwei.toast(update_state()) end
     if seen.latest ~= info.latest or seen.blocked or feed ~= zwei.opt.updates.feed then return zwei.toast("Check for updates again.") end
     installing = info.latest
-    -- Detached so the installer can quit and reopen the app.
     local started, reason = pcall(zwei.proc.spawn, { bin, "update", "--report", "--expect", info.latest },
       { detach = true, on_exit = function(code)
         installing = nil
@@ -164,7 +162,6 @@ local function shown(ok, v)
   return s, zwei.str.truncate((s:gsub("%s+", " ")), 160)
 end
 
--- A `launcher.keywords` word the engine kept as text, because the whole query names an item: its expansion as one row.
 local function keyword(text)
   local word, rest = text:match("^(%S+)%s+(.-)%s*$")
   local to = word and rest ~= "" and zwei.opt.launcher.keywords[word:lower()]

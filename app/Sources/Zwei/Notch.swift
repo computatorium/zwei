@@ -6,8 +6,6 @@ struct TopEdge {
     let notch: NSRect?
     let scale: CGFloat
 
-    /// Above the menu bar, status items and menu bar managers' bars and tints (Ice, Bartender sit at status levels),
-    /// below pop-up menus so the launcher's own menus still open over it.
     static let level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 1)
 
     static let managers: [(id: String, note: String)] = [
@@ -31,7 +29,6 @@ struct TopEdge {
         let px = { [scale] (v: CGFloat) in (v * scale).rounded(.up) / scale }
         let reserved = frame.maxY - s.visibleFrame.maxY
         let inset = s.safeAreaInsets.top
-        // The menu bar can be a point taller than the housing: the strip covers both, so no sliver shows.
         let system = max(NSStatusBar.system.thickness, NSApp.mainMenu?.menuBarHeight ?? 0)
         if inset > 0, let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea {
             let x0 = px(frame.minX + l.width), x1 = frame.maxX - px(r.width)
@@ -39,14 +36,12 @@ struct TopEdge {
             bar = px(max(inset, reserved, l.height, r.height))
         } else {
             notch = nil
-            // An auto-hidden menu bar reserves nothing; it is as tall as the system bar when it shows.
             bar = px(reserved > 0 ? reserved : system)
         }
     }
 
     func px(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
     var shoulder: CGFloat { px(bar / 5) }
-    /// Corner of the housing, from its height: macOS doesn't report it.
     var housing: CGFloat { px((notch?.height ?? bar) * 0.3) }
     var seed: NSRect {
         let w = notch?.width ?? px(bar * 5)
@@ -55,7 +50,6 @@ struct TopEdge {
 }
 
 enum TopShape {
-    /// Hangs from the top edge: concave shoulders `s` flare into it, the lower corners round by `r`.
     static func path(_ size: CGSize, shoulder s: CGFloat, radius r: CGFloat) -> CGPath {
         let w = size.width, h = size.height
         let s = max(0, min(s, w / 4, h / 2))
@@ -74,9 +68,6 @@ enum TopShape {
         return p
     }
 
-    /// The island: a column the notch's width fills the housing down to the menu bar line `band`; the body
-    /// hangs from that line, its fillets tangent to the column's sides and shoulders `s` flaring into the line.
-    /// Without a column (no notch) the body hangs from the line alone.
     static func island(_ size: CGSize, column x0: CGFloat, _ c: CGFloat, band: CGFloat, fillet f: CGFloat, shoulder s: CGFloat,
                        radius r: CGFloat) -> CGPath {
         let w = size.width, h = size.height, yb = h - band
@@ -116,8 +107,6 @@ extension Theme {
     static let topModes: Set = ["menubar", "island", "wings"]
     var topMode: String { Self.topModes.contains(layout) ? layout : "" }
 
-    /// The launcher in a notch layout: true black, so it joins the housing without a seam. The theme keeps its
-    /// type, accent and selection; colours that wouldn't read on black fall back to the system's.
     var joinedNotch: Theme {
         func reads(_ c: NSColor, _ k: CGFloat) -> Bool { Self.contrast(c.over(.black), .black) >= k }
         var t = self

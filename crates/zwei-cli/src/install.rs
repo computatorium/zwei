@@ -1,4 +1,3 @@
-//! Installing, updating and removing the Zwei app and this CLI.
 use serde_json::{json, Value as JV};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -35,7 +34,6 @@ impl Release {
         }
     }
 
-    /// Why this Mac can't install the release, when it can't.
     pub fn unavailable(&self) -> Option<&str> {
         match &self.asset {
             ReleaseAsset::Missing(why) => Some(why),
@@ -80,7 +78,6 @@ struct Version<'a> {
     pre: Vec<Identifier<'a>>,
 }
 
-// Compare decimal identifiers by length first, without integer overflow. Build metadata has no precedence.
 fn version_key(value: &str) -> Option<Version<'_>> {
     fn parts(s: &str, build: bool) -> Option<Vec<Identifier<'_>>> {
         s.split('.')
@@ -144,7 +141,6 @@ fn sh(cmd: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// Fetches over https only, giving up on a stalled transfer rather than a slow one.
 fn curl(url: &str, args: &[&str]) -> Result<String, String> {
     if !url.starts_with("https://") {
         return Err("Update URLs must use HTTPS.".into());
@@ -539,7 +535,6 @@ fn link_cli_at(path: &Path, helper: &Path, admitted: &[PathBuf], create: bool) -
         && std::fs::rename(staged_link, path).is_ok()
 }
 
-/// Completion files where shells already look; rc files are never edited.
 fn completion_paths(home: &Path) -> Vec<(&'static str, PathBuf)> {
     let first = |dirs: Vec<PathBuf>| dirs.into_iter().find(|d| d.is_dir());
     let mut out = Vec::new();
@@ -688,7 +683,6 @@ fn serving(status: &JV, executable: &Path, version: &str) -> bool {
         return false;
     };
     let mut path = [0u8; 4096];
-    // SAFETY: proc_pidpath writes at most the size of this live buffer.
     let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
     let len = path.iter().position(|b| *b == 0).unwrap_or(path.len());
     n > 0
@@ -862,7 +856,6 @@ fn writable(dir: &Path) -> bool {
     Stage::in_dir(dir).is_ok()
 }
 
-/// Moving a folder to another folder rewrites its `..`, which needs write access to the folder itself.
 fn can_write(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     std::ffi::CString::new(path.as_os_str().as_bytes())
@@ -933,7 +926,6 @@ fn executable_on(path: &Path, architecture: &str) -> bool {
 }
 
 fn verify_executable(path: &Path, component: &str) -> Result<(), String> {
-    // Verify the running CLI architecture, including Intel builds under Rosetta.
     if executable_on(path, arch()) {
         Ok(())
     } else {
@@ -1082,7 +1074,6 @@ fn verify_bundle(app: &Path, advertised: &str) -> Result<(), String> {
     verify_code(app, &format!("identifier \"{BUNDLE_ID}\""), true)
 }
 
-/// Where a failed update leaves its reason for the app, which shows it and removes the file.
 pub const UPDATE_ERROR: &str = "update-error";
 
 pub fn report_update_error(paths: &Paths, error: &str) {
@@ -1136,7 +1127,6 @@ pub fn update(paths: &Paths, rel: &Release, relaunch: bool, report: bool) -> Res
     })
 }
 
-/// Holds an exclusive lock on `path` until the returned file closes.
 fn lock(path: &Path) -> Result<std::fs::File, String> {
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -1509,7 +1499,6 @@ fn install_bundle(
     })
 }
 
-/// A name in `bin` that nothing uses yet.
 fn trash_name(bin: &Path, stamp: u64, app: bool) -> PathBuf {
     let extension = if app { ".app" } else { "" };
     (0..)
@@ -1524,7 +1513,6 @@ fn trash_name(bin: &Path, stamp: u64, app: bool) -> PathBuf {
         .unwrap()
 }
 
-/// Moves an app to the Trash. Never deletes it.
 fn trash(app: &Path, home: Option<&Path>) -> Result<(), String> {
     let fail = |e: String| {
         format!(

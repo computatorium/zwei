@@ -14,7 +14,6 @@ end
 
 local last = -math.huge
 
--- One history step per interval, however often the item redraws.
 local function sample()
   local t = zwei.time.now()
   if t - last < zwei.opt.monitor.interval * 0.8 then return end

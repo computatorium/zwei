@@ -155,7 +155,6 @@ private struct AboutZweiArtwork {
         return mask
     }
 
-    // A distance field gives the edge a consistent bevel, even around the smaller bulbs.
     private static func depths(_ mask: [UInt8], w: Int, h: Int) -> [Float] {
         let diagonal: Float = 1.41421356
         var d = mask.map { $0 == 4 ? Float(1e4) : Float($0) / 4 }
@@ -196,7 +195,6 @@ private struct AboutZweiArtwork {
         return result
     }
 
-    // Marching squares gives the compositor a closed lens contour, including the satellite bulbs.
     private static func contour(_ mask: [UInt8], w: Int, scale: Int) -> Path {
         let stride = 2 * width
         var next = [Int: Int]()
@@ -267,8 +265,6 @@ private struct AboutZweiArtwork {
                 let x = (Double(col) / Double(w) - 0.5) * 2
                 let y = (Double(row) / Double(h) - 0.5) * 2
 
-                // A rolled edge reflects two opposing area lights. The narrow interior caustic
-                // separates from the rim as the surface turns away from the light.
                 let bevel = exp(-depth / 9)
                 let normal = max(0.30, hypot(nx, ny))
                 let facing = (nx * 0.58 + ny * 0.81) / normal

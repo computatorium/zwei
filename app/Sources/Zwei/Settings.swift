@@ -639,7 +639,6 @@ final class InitSource: ObservableObject {
         Settings.shared.markSourceEdited(value)
     }
 
-    /// The file written: init.lua, or what a symlinked init.lua points at.
     private var target: URL { URL(fileURLWithPath: path).resolvingSymlinksInPath() }
 
     func owns(_ file: String) -> Bool {
@@ -687,7 +686,6 @@ final class InitSource: ObservableObject {
         }
     }
 
-    /// After a reload: pick up the file unless there are unsaved edits.
     func refresh() {
         load()
     }
@@ -1748,7 +1746,6 @@ struct ColorRow: View {
     var empty = "Automatic"
     let commit: (String) -> Void
 
-    /// Colours that may be see-through, written as #rrggbbaa.
     static let translucent: Set<String> = ["appearance.tint", "appearance.background", "appearance.accent",
                                            "appearance.separator", "appearance.selection_color"]
 
@@ -2099,7 +2096,6 @@ struct MapTable: View {
             : k.trimmingCharacters(in: .whitespaces)
     }
 
-    /// Keys used by more than one row; nothing saves until they are unique.
     private var duplicates: [String] {
         var seen = Set<String>(), out: [String] = []
         for r in rows {

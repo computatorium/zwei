@@ -201,7 +201,6 @@ private struct TapState {
     var searching = false
 }
 
-/// One drill level: an app's windows, or one window's tabs.
 private struct Level {
     var pid: pid_t
     var wid: CGWindowID = 0
@@ -231,11 +230,9 @@ final class Switcher: NSObject, ObservableObject {
     private let lock = NSLock()
     private var tcfg = TapCfg()
     private var tstate = TapState()
-    // A consumed key-down outlives its overlay. Only its owning session can act on repeats.
     private var consumedKeys: [Int: Int] = [:]
     private var frontNames: [String] = []
     private var captureFrontPID: pid_t = 0
-    /// The app a commit is bringing forward; its activation is not a foreign focus change.
     private var expectedFront: (pid: pid_t, until: Date) = (0, .distantPast)
     private var frontPID: pid_t = 0
     private var captureSuspended = false
@@ -337,8 +334,6 @@ final class Switcher: NSObject, ObservableObject {
 
     var mode: String { override.mode ?? cfg.mode }
     var layoutKind: String { override.layout ?? cfg.layout }
-
-    // MARK: lifecycle
 
     private var currentTap: CFMachPort? {
         lock.lock()
@@ -510,7 +505,6 @@ final class Switcher: NSObject, ObservableObject {
         }
     }
 
-    // Called with the tap lock held. Pending input is discarded before the main-thread retry.
     private func interruptCaptureLocked() {
         guard !captureInterrupted else { return }
         captureInterrupted = true
@@ -639,8 +633,6 @@ final class Switcher: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
     }
 
-    // MARK: snapshot (work queue)
-
     static func axApp(_ pid: pid_t) -> AXUIElement { AX.app(pid, timeout: 0.15) }
 
     static func zorder() -> [(pid_t, CGWindowID)] {
@@ -730,8 +722,6 @@ final class Switcher: NSObject, ObservableObject {
             if !mine.isEmpty { readable.insert(pid) }
             gate.unlock()
         }
-        // Windows Accessibility doesn't list: other Spaces, or apps it can't read. Apps it can read list every window on
-        // this Space, so their other on-screen windows are helpers such as Chrome's omnibox popup. Untitled ones are too.
         let named = CGPreflightScreenCaptureAccess()
         let remaining = info.filter {
             !seen.contains($0.key) && $0.value.frame.width >= 120 && $0.value.frame.height >= 80 && (!named || !$0.value.name.isEmpty)
@@ -760,8 +750,6 @@ final class Switcher: NSObject, ObservableObject {
         }
         return out
     }
-
-    // MARK: building
 
     private func included(_ app: NSRunningApplication) -> Bool {
         app.activationPolicy == .regular && app.processIdentifier != getpid() && (cfg.hidden || !app.isHidden)
@@ -892,7 +880,6 @@ final class Switcher: NSObject, ObservableObject {
 
     private var filtersWindows: Bool { cfg.scope != "all" || cfg.display != "all" || !cfg.minimized }
 
-    /// The front tab previews its window. Other tabs show their last capture.
     private func tabItems(_ a: NSRunningApplication, depth: Int, _ wins: [WinRec], only: CGWindowID = 0) -> [SwitchItem] {
         let ts = tabs[a.processIdentifier] ?? []
         let ids = Self.scripted(ts, snap.filter { $0.pid == a.processIdentifier })
@@ -1014,8 +1001,6 @@ final class Switcher: NSObject, ObservableObject {
         }.min { rec(list[$0]) < rec(list[$1]) } ?? 1
     }
 
-    // MARK: tap thread
-
     private static let modifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
     private static let actionKeys: Set<String> = ["q", "h", "w", "m", "n", "f"]
 
@@ -1093,7 +1078,6 @@ final class Switcher: NSObject, ObservableObject {
         return true
     }
 
-    // A revocation can arrive between periodic checks. Check only candidate events.
     private func canConsume() -> Bool {
         if isTrusted() { return true }
         interruptCaptureLocked()
@@ -1132,8 +1116,6 @@ final class Switcher: NSObject, ObservableObject {
         lock.unlock()
         if release && checkForeground(foreground) { commit() }
     }
-
-    // MARK: main thread
 
     func show(mode m: String? = nil, layout l: String? = nil, search: Bool = false, query q: String = "", back: Bool = false) {
         if active { finish() }
@@ -1414,7 +1396,6 @@ final class Switcher: NSObject, ObservableObject {
         select(min(items.count - 1, row * cols + index % cols))
     }
 
-    /// Goes one level deeper from the selected item: an app's windows, then a window's tabs.
     @discardableResult private func deeper(_ direction: Int = 1) -> Bool {
         guard items.indices.contains(index), !items[index].unavailable, let app = items[index].app, !app.isTerminated else { return false }
         let it = items[index]
@@ -1426,7 +1407,6 @@ final class Switcher: NSObject, ObservableObject {
         return true
     }
 
-    /// False when the window has nothing to open, so the key keeps its plain meaning.
     private func tabsOf(_ it: SwitchItem, _ app: NSRunningApplication) -> Bool {
         let wid = it.kind == .window ? it.wid : it.previewWindow
         guard wid != 0 else { return false }
@@ -1469,7 +1449,6 @@ final class Switcher: NSObject, ObservableObject {
         Motion.slide(view.layer, -1)
     }
 
-    /// The active tab in a tab level, else the first item.
     private static func front(_ list: [SwitchItem]) -> Int {
         list.firstIndex { $0.kind == .tab && $0.previewWindow != 0 } ?? 0
     }
@@ -1490,7 +1469,6 @@ final class Switcher: NSObject, ObservableObject {
         nativeTabGeneration += 1
     }
 
-    /// Reads the window's tab bar off the main thread; pushes a level only if it has tabs.
     private func nativeTabs(_ it: SwitchItem, _ app: NSRunningApplication, _ wid: CGWindowID, ax: AXUIElement?, _ crumb: String, _ privateCrumb: String) {
         cancelNativeTabRequest()
         let generation = nativeTabGeneration
@@ -1925,7 +1903,6 @@ final class Switcher: NSObject, ObservableObject {
         guard let app = it.app else { return }
         let owner = session
         let current = { [weak self] in self?.session == owner && self?.active == false }
-        // Native tabs can replace the window number when pressed. Resolve the new focused window.
         let id = it.nativeTab != nil ? 0 : it.kind == .tab ? it.tabWindow : it.previewID
         WindowFocus(app, window: id, cached: it.ax, appOnly: it.kind == .app || id == 0, current: current) { [self] ok in
             guard current() else { return }
@@ -1939,9 +1916,6 @@ final class Switcher: NSObject, ObservableObject {
         }.start()
     }
 
-    // MARK: Lua
-
-    /// Regular apps' pids when `describe` needs a new window snapshot first.
     private func stale(fresh: Bool) -> [pid_t]? {
         if active { return nil }
         if !cfgLoaded { reload() }
@@ -1955,7 +1929,6 @@ final class Switcher: NSObject, ObservableObject {
         snapshotAt = Date()
     }
 
-    /// Items for Lua; snapshots windows on the AX queue and replies later when called with `host_async`.
     func describe(_ a: [String: Any]) -> Any? {
         let pids = stale(fresh: a.bool("fresh")), m = a["mode"] as? String
         guard a["_reply"] != nil else {
@@ -2060,8 +2033,6 @@ final class Switcher: NSObject, ObservableObject {
     }
 }
 
-// MARK: helpers
-
 enum Fuzzy {
     static func score(_ q: [Character], _ s: String) -> Int? {
         guard !q.isEmpty else { return 0 }
@@ -2101,7 +2072,6 @@ enum SLS {
     private static let post = sym("SLPSPostEventRecordTo", Post.self)
     private static let psn = sym("GetProcessForPID", PSN.self)
 
-    /// Windows on a Space that no display shows now. Closed windows an app keeps stay on the current Space, so they're left out.
     static func elsewhere(_ ids: [CGWindowID]) -> Set<CGWindowID>? {
         guard let spacesFor, let managed, conn != 0,
               let displays = managed(conn)?.takeRetainedValue() as? [[String: Any]] else { return nil }
@@ -2133,8 +2103,6 @@ enum SLS {
         return true
     }
 }
-
-// MARK: view
 
 private final class SwitchAXItem: NSAccessibilityElement {
     var pick: (() -> Bool)?
@@ -2174,7 +2142,6 @@ final class SwitcherView: DrawnView {
     private var armed = false
     private var lastMouse = NSPoint.zero
 
-    /// Gap around the body: the launcher's list inset for rows, a grid gutter for tiles.
     private var pad: CGFloat { kind == "list" ? Theme.current.listInset : UI.Space.m }
     private static let crumbHeight: CGFloat = 36
     private var head: CGFloat { searching ? Theme.current.headerHeight : crumb.isEmpty ? 0 : Self.crumbHeight }
@@ -2273,7 +2240,6 @@ final class SwitcherView: DrawnView {
         return max(1, min(max(rows.count, 1), Int((width - UI.Space.m * 2) / cell)))
     }
 
-    /// Grid tiles widen for long titles, up to two icons.
     private func cellWidth(_ rows: [SwitchItem], layout: String, size: CGFloat, thumb: CGFloat,
                            titles: Bool, style: PreviewStyle) -> CGFloat {
         let base = (layout == "previews" ? thumb : size) + UI.Space.m * 2
@@ -2401,7 +2367,6 @@ final class SwitcherView: DrawnView {
         UI.text(s, in: r, font: font, color: color, align: center ? .center : .left)
     }
 
-    /// The Dock's badge, red as macOS draws it.
     @discardableResult
     private func badge(_ s: String, at p: NSPoint, right: Bool = false) -> NSRect {
         guard !s.isEmpty else { return NSRect(origin: p, size: .zero) }
@@ -2410,7 +2375,6 @@ final class SwitcherView: DrawnView {
                        anchor: right ? .right : .center)
     }
 
-    /// A quiet count on items that drill: an app's windows, a window's tabs.
     private func chip(_ it: SwitchItem, at p: NSPoint, right: Bool) {
         guard it.count > 1, it.kind == .app || it.kind == .window else { return }
         let t = Theme.current
@@ -2422,7 +2386,6 @@ final class SwitcherView: DrawnView {
         Theme.current.paintSelection(snap(r), dark: effectiveAppearance.isDark)
     }
 
-    /// Title ink: the accent's ink on an accent selection, dimmed for hidden and minimised items.
     private func ink(_ it: SwitchItem, _ sel: Bool) -> (NSColor, NSColor) {
         let t = Theme.current, (primary, secondary) = UI.ink(t, selected: sel)
         return (it.dim && !(sel && accentSel) ? t.dim : primary, secondary)
@@ -2444,7 +2407,6 @@ final class SwitcherView: DrawnView {
         UI.hairline(NSRect(x: 0, y: head - px, width: bounds.width, height: 0), in: self)
     }
 
-    /// The level's path in a capsule, as the launcher shows a view's crumb; clicking it goes back.
     private var crumbRect: NSRect {
         let t = Theme.current, h: CGFloat = 24
         let w = ceil((crumb as NSString).size(withAttributes: [.font: t.font(UI.Size.footnote, .medium)]).width) + 40
@@ -2574,7 +2536,6 @@ final class SwitcherView: DrawnView {
         }
     }
 
-    /// The launcher's row: icon, title with the subtitle inline, number and badge at the trailing edge.
     private func drawRow(_ i: Int, _ r: NSRect) {
         let it = items[i], t = Theme.current, m = RowMetrics(t)
         let sel = i == selected

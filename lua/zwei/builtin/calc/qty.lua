@@ -1,12 +1,9 @@
--- Quantities: values with units, dimensional arithmetic, conversion and functions.
 local U <const> = require "zwei.builtin.calc.units"
 
 local M = { rate_reads = 0 }
 
 local function fail() error(false, 0) end
 
--- Quantities: n in the units u (a list of { d = unit, p = power }), pct for percentages.
--- Values are floats, so integer results (floor, gcd, bitwise…) can't wrap around in later arithmetic.
 local function Q(n, u, pct) return { n = math.type(n) == "integer" and n + 0.0 or n, u = u, pct = pct or nil } end
 
 local function dim(u)
@@ -78,7 +75,6 @@ local function interval(u)
   return { { d = delta, p = 1 } }
 end
 
----Value of q in the units u.
 local function to(q, u, verb)
   if q.u and u and #q.u == 1 and #u == 1 and q.u[1].d == u[1].d and q.u[1].p == u[1].p then return q.n end
   local a, b = dim(q.u), dim(u)
@@ -129,7 +125,6 @@ local function merge(a, b, s)
   return #u > 0 and u or nil, k
 end
 
--- Products of derived units read better in one named unit: 3 kWh / 2 h is 1.5 kW.
 local function tidy(q)
   if not q.u or (#q.u == 1 and q.u[1].p == 1) then return q end
   local kind = U.kind(dim(q.u))
@@ -350,7 +345,6 @@ FUNCS.factorial, FUNCS.arcsin, FUNCS.arccos, FUNCS.arctan, FUNCS.atan2 = fact, F
   FUNCS.atan
 FUNCS.mean, FUNCS.average, FUNCS.choose, FUNCS.lg = FUNCS.avg, FUNCS.avg, FUNCS.ncr, FUNCS.log10
 FUNCS.perm, FUNCS.comb, FUNCS.rand = FUNCS.npr, FUNCS.ncr, FUNCS.random
--- Functions that need parentheses, so "mode 2" or "count 5" in a search stays a search.
 M.PAREN = { median = true, mode = true, stdev = true, stdevp = true, var = true, varp = true, range = true, count = true,
             product = true, clamp = true, random = true, rand = true, randint = true, npr = true, ncr = true, perm = true,
             comb = true }

@@ -50,7 +50,6 @@ enum Markdown {
         return cells.count <= 64 ? cells : nil
     }
 
-    /// Consume the full table, including when its rectangular layout would be too large.
     static func table(_ lines: [String], from i: inout Int) -> [[String]]? {
         var rows: [[String]] = []
         var columns = 0, overflow = false

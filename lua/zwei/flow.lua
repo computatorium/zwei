@@ -60,8 +60,6 @@ function Flow:wire(...)
   return self
 end
 
--- values
-
 local function list(v)
   if type(v) == "table" then return v end
   if v == nil then return {} end
@@ -115,8 +113,6 @@ local function decoded(text)
 end
 
 local function truthy(v) return v ~= nil and v ~= false and v ~= "" and v ~= 0 end
-
--- templates: {input}, {input.path}, {var.name}, {count}, {clip}, {date}, {time}, {now}, a setting, |filters
 
 local FILTERS <const> = {
   url = function(s) return zwei.url.encode(s) end, upper = string.upper, lower = string.lower,
@@ -175,8 +171,6 @@ local function value(s, input, ctx, cfg)
   return expand(s, input, ctx, cfg)
 end
 
--- expressions: `input > 3`, `#input`, `num * 2`, `vars.x`, any variable by name, math functions
-
 local exprs <const> = setmetatable({}, { __mode = "v" })
 
 local function compile(src)
@@ -226,8 +220,6 @@ local function message(err)
   end
   return "Workflow step failed"
 end
-
--- running
 
 local privacy <const> = setmetatable({}, { __mode = "k" })
 
@@ -306,7 +298,6 @@ local function context(f, node, input, vars)
   local ctx = setmetatable({ vars = vars, flow = f, node = node, input = input, cfg = cfg }, Ctx)
   ctx.text = function(v, x) return expand(v, fallback(x, input), ctx, cfg) end
   ctx.value = function(v, x) return value(v, fallback(x, input), ctx, cfg) end
-  -- Known placeholders in `s` and their expanded text, for blocks that pass values instead of splicing them in.
   ctx.fill = function(s)
     local out = {}
     for whole, k in tostring(s or ""):gmatch("({([%w_.*-]+)[|%w_]*})") do
@@ -475,7 +466,6 @@ local function entries(f)
   return #starts > 0 and starts or all
 end
 
--- A manual run starts at the Start blocks, else at every trigger.
 function Flow:_run(v, job)
   local starts = entries(self)
   if #starts == 0 then error("Add a trigger before running this workflow", 0) end
@@ -484,7 +474,6 @@ end
 
 local depths <const> = setmetatable({}, { __mode = "k" })
 
----Run the flow to completion in the current task and return its result.
 function Flow:_call(v, vars, entry)
   vars = vars or {}
   if (depths[vars] or 0) > 16 then error({ msg = "workflows call each other too deeply" }, 0) end
@@ -496,8 +485,6 @@ function Flow:_call(v, vars, entry)
   end
   return last
 end
-
--- catalogue
 
 local G <const> = {}
 for i, g in ipairs(M.groups) do G[g[1]] = i end
@@ -546,8 +533,6 @@ local function toggle(mode, fn)
 end
 
 local ONOFF <const> = { "toggle", "on", "off", "status" }
-
--- Triggers
 
 K("start", { title = "Run Manually", icon = "play", group = "Triggers", trigger = true, keywords = "manual button test",
   summary = "Starts when you press Run", fields = {} })
@@ -643,8 +628,6 @@ K("watch", { title = "Folder Changed", icon = "folder.badge.gearshape", group = 
 K("link", { title = "Link", icon = "link", group = "Triggers", trigger = true, keywords = "url scheme zwei:// deep link",
   summary = "Starts from a zwei://route?input=… link", fields = { { "route", "my-flow" } },
   start = function(cfg, emit) return zwei.url.handle(cfg[1], function(q) emit(q.input or q.q) end) end })
-
--- Input
 
 K("selection", { title = "Selection", icon = "selection.pin.in.out", group = "Input", keywords = "selected text finder files",
   summary = "The selected text, files or URL in the front app",
@@ -748,8 +731,6 @@ K("choosefile", { title = "Choose File", icon = "doc.badge.plus", group = "Input
     return zwei.fs.choose { prompt = (cfg[1] or "") ~= "" and ctx.text(cfg[1]) or nil, folder = cfg.folder,
                             multiple = cfg.multiple, types = cfg.types }
   end })
-
--- Logic
 
 K("when", { title = "If", icon = "arrow.triangle.branch", group = "Logic", ports = { "out", "no" },
   labels = { out = "then", no = "else" }, keywords = "condition test check compare if then else",
@@ -992,8 +973,6 @@ K("frame", { title = "Group", icon = "rectangle.dashed", group = "Logic", passiv
   summary = "A labelled frame behind blocks",
   fields = { { "title", "Group" }, { "w", 600, key = "w", type = "number" }, { "h", 300, key = "h", type = "number" } } })
 
--- Lists
-
 K("list", { title = "List", icon = "list.bullet", group = "Lists", keywords = "array items literal values",
   summary = "A fixed list of values", fields = { { "items", { "one", "two", "three" }, key = "items", type = "list" } },
   run = function(_, cfg, ctx)
@@ -1179,8 +1158,6 @@ K("groupby", { title = "Group By", icon = "square.grid.3x1.below.line.grid.1x2",
   fields = { { "by", "kind" } },
   run = function(input, cfg) return zwei.tbl.group(list(input), cfg[1]) end })
 
--- Text
-
 K("text", { title = "Text", icon = "text.cursor", group = "Text", keywords = "template format string compose write",
   summary = "Text with {input}, {var.name}, {input.field|url} and more filled in",
   fields = { { "text", "{input}", type = "text" } },
@@ -1294,8 +1271,6 @@ K("extract", { title = "Extract", icon = "text.magnifyingglass", group = "Text",
   fields = { { "what", "urls", choices = { "urls", "emails", "numbers", "hashtags", "mentions", "words" } } },
   presets = { { title = "Extract URLs", icon = "link", args = { "urls" } }, { title = "Extract Emails", icon = "at", args = { "emails" } } },
   run = function(input, cfg) return zwei.str.extract(show(input), cfg[1]) end })
-
--- Data
 
 K("json", { title = "JSON", icon = "curlybraces", group = "Data", keywords = "parse decode encode serialize",
   summary = "Parses JSON text, or writes a value as JSON",
@@ -1451,8 +1426,6 @@ K("secret", { title = "Secret", icon = "key.horizontal", group = "Data", keyword
     end
     return zwei.store.secret(cfg[1]) or error("no secret named " .. tostring(cfg[1]) .. " in the Keychain", 0)
   end })
-
--- Files
 
 local function target(input, cfg, ctx)
   local v = cfg[1]
@@ -1612,8 +1585,6 @@ K("reveal", { title = "Reveal in Finder", icon = "folder", group = "Files", keyw
   summary = "Shows the input path in Finder",
   run = pass(function(input) zwei.open(zwei.path.expand(show(one(input))), { reveal = true }) end) })
 
--- Apps
-
 K("open", { title = "Open", icon = "arrow.up.forward.square", group = "Apps", keywords = "launch url file browser with",
   summary = "Opens files, URLs or apps, optionally with a specific app",
   fields = { { "target", "{input}" }, { "with", "", key = "with", type = "app", suggest = "apps" } },
@@ -1678,7 +1649,6 @@ K("window", { title = "Move Window", icon = "macwindow", group = "Apps", keyword
               { title = "Window to Next Screen", icon = "display.2", args = { "next-screen" }, keywords = "monitor display" } },
   run = pass(function(_, cfg)
     local name, w = cfg.app or "", nil
-    -- A just-opened app takes a moment to show its first window.
     for _ = 1, name ~= "" and 30 or 1 do
       if name ~= "" then
         local a = zwei.app.find(name)
@@ -1780,8 +1750,6 @@ K("run", { title = "Run Command", icon = "return", group = "Apps", keywords = "z
   summary = "Runs a Zwei command by name", fields = { { "command", "" } },
   run = pass(function(_, cfg, ctx) assert(require("zwei.pkg")._run_wait(cfg[1], nil, ctx)) end) })
 
--- App actions from zwei.kit
-
 local function kitlib()
   local ok, k = pcall(require, "zwei.kit")
   return ok and k or nil
@@ -1815,8 +1783,6 @@ K("action", { title = "App Action", icon = "square.stack.3d.up", group = "Apps",
     if r == nil then return input, "out" end
     return r
   end })
-
--- System
 
 K("shell", { title = "Shell", icon = "terminal", group = "System", keywords = "bash zsh command line terminal script",
   summary = "Runs a shell command; {input|sh} quotes safely",
@@ -1943,8 +1909,6 @@ K("ocr", { title = "Recognize Text", icon = "text.viewfinder", group = "System",
     return out
   end })
 
--- Web
-
 K("http", { title = "HTTP Request", icon = "network", group = "Web", keywords = "api rest fetch get post json curl request",
   summary = "Sends a request; JSON parses the response. Fails on 4xx/5xx",
   fields = { { "url", "https://", type = "string" }, { "method", "GET", key = "method", choices = { "GET", "POST", "PUT", "PATCH", "DELETE" } },
@@ -2002,8 +1966,6 @@ K("tab", { title = "Browser Tab", icon = "safari", group = "Web", keywords = "ur
   end })
 K("urlparse", { title = "Parse URL", icon = "link.circle", group = "Web", keywords = "query host path scheme params",
   summary = "{scheme, host, path, query, fragment?}", run = function(input) return (zwei.url.parse(show(input))) end })
-
--- Output
 
 K("notify", { title = "Notification", icon = "bell", group = "Output", ports = { "out", "click" }, dynamic = "actions",
   keywords = "alert banner notification center actions buttons",
@@ -2100,8 +2062,6 @@ K("log", { title = "Log", icon = "text.alignleft", group = "Output", keywords = 
   summary = "Writes to the Zwei log", fields = { { "text", "{input}" } },
   run = pass(function(_, cfg, ctx) zwei.log(ctx.text(cfg[1] or "{input}")) end) })
 
--- loading
-
 local function workflow_chunk(path, source)
   local text = source:gsub("^\239\187\191", ""):gsub("^#![^\n]*", "")
   return load(text, "@" .. path, "t")
@@ -2131,8 +2091,6 @@ function M.boot(entries)
   end
 end
 
--- checking
-
 local function ports_of(k, cfg)
   local out = { err = true }
   for _, p in ipairs(k.ports or { "out" }) do out[p] = true end
@@ -2144,7 +2102,6 @@ local function ports_of(k, cfg)
   return out
 end
 
----Problems in a flow: unknown blocks, bad arguments, wires from missing outputs.
 function M.check(f)
   local out = {}
   local form
@@ -2258,7 +2215,6 @@ function M._save(path, source, draft, publish)
   local function restore()
     if old and not old.meta.disabled then
       old:_start(false, true)
-      -- Restoring a registration is not a new trigger event.
       old:_release_emits(false)
     end
   end
@@ -2303,8 +2259,6 @@ function M._run_saved(path, source, input, job)
   if not job then M.results[path], run_errors[path] = nil, nil end
   f:_run(input, job)
 end
-
--- catalogue for the editor
 
 local function fieldinfo(fd)
   return { name = fd[1], default = fd[2], key = fd.key, type = fd.type, choices = fd.choices, hint = fd.hint,
@@ -2433,10 +2387,9 @@ local LT <const> = {
   action = "fun(p: table?): any",
 }
 
----LuaLS annotations for every block, as the text of a ---@meta file.
 function M.types()
   local out = {
-    "---@meta", "-- Generated by require(\"zwei.flow\").types()", "",
+    "---@meta", "",
     "---@class zwei.FlowNode", "---@field [string] zwei.FlowPort an output such as `node.no`, `node.done`, `node.err`", "",
     "---@class zwei.FlowPort", "",
     "---@class zwei.FlowCtx", "---@field vars table<string, any> variables of this run", "---@field flow zwei.Flow",
@@ -2451,14 +2404,8 @@ function M.types()
     "---Chains blocks left to right; `node.no`, `node.done`, `node.err`… pick another output",
     "---@param ... zwei.FlowNode|zwei.FlowPort", "---@return zwei.Flow", "function Flow:wire(...) end", "",
   }
-  local group
   for _, e in ipairs(catalog()) do
     local k = M.kinds[e.kind]
-    if k.group ~= group then
-      group = k.group
-      out[#out + 1] = "-- " .. group
-      out[#out + 1] = ""
-    end
     local shape, pos = {}, 0
     local required = e.kind == "lua" or e.kind == "action"
     for _, fd in ipairs(k.fields or {}) do
@@ -2557,7 +2504,6 @@ zwei._rpc["flow.reload"] = function(a)
   local _, err = M.load(a.path)
   return { error = err and tostring(err):match("^[^\n]*") or nil }
 end
----Run the workflow file at `path` with optional `input`.
 function M.run(path, input)
   if type(path) ~= "string" or path == "" then error("Choose a workflow file", 0) end
   M._run_saved(path, nil, input)
@@ -2602,7 +2548,6 @@ zwei._rpc["flow.trace"] = function(a)
   M.tracing = a.on and true or false
   tracing = M.tracing and { path = a.path, source = a.source } or nil
 end
----Workflow files in the workflows folder: `{path, name, icon, disabled, broken}`.
 function M.list()
   local out = {}
   for _, e in ipairs(zwei.fs.list(M.dir())) do
@@ -2617,7 +2562,6 @@ function M.list()
 end
 zwei._rpc["flow.list"] = M.list
 
----Stop every loaded workflow's triggers.
 function M.stop_all()
   for path, f in pairs(M.flows) do
     f:_stop()

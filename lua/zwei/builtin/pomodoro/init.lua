@@ -245,8 +245,6 @@ local function toggle_title()
   return paused() and "Resume" or "Start " .. PHASES[S.phase]
 end
 
--- menu bar -----------------------------------------------------------------
-
 local function glyph(s, cx, cy)
   if not s.active then
     gfx.poly("fill", cx - 1.6, cy - 3, cx + 3, cy, cx - 1.6, cy + 3)
@@ -312,8 +310,6 @@ local function menu()
     { "Pomodoro Settings…", icon = "symbol:gearshape", run = function() zwei.settings.open("pomodoro") end },
   }
 end
-
--- panel --------------------------------------------------------------------
 
 local Panel = { title = "Pomodoro", icon = "symbol:timer", size = { 340, nil } }
 

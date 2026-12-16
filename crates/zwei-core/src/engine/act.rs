@@ -621,7 +621,6 @@ fn run_action(st: &State, item: &LV, run: Function, input: Option<&str>) -> Resu
     }
 }
 
-/// In the launcher an action's error is a toast; other clients get it as the reply's error.
 fn failed(client: Client, err: String) -> Result<JV, String> {
     if client == Client::Ui {
         Ok(json!({ "hide": false, "toast": err }))

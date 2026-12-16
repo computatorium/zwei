@@ -1,4 +1,3 @@
-//! Shared metrics and drawing for Zwei-drawn surfaces: spacing, radii, type, pixel snapping, rows, headers, chips.
 import AppKit
 
 enum UI {
@@ -10,12 +9,10 @@ enum UI {
         static let chip: CGFloat = 5, control: CGFloat = 8, tile: CGFloat = 10, card: CGFloat = 12, block: CGFloat = 14, hud: CGFloat = 23
     }
 
-    /// Type ramp in points; draw through `Theme.font` so the theme's face and mono apply.
     enum Size {
         static let caption: CGFloat = 11, footnote: CGFloat = 12, body: CGFloat = 13, callout: CGFloat = 14, title: CGFloat = 17
     }
 
-    /// The backing scale a view draws at; the deepest attached screen before it has a window.
     static func scale(_ v: NSView?) -> CGFloat {
         v?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
     }
@@ -47,7 +44,6 @@ enum UI {
         }
     }
 
-    /// A plugin view's named text style, shared by drawing and `text.measure` so layouts match what's drawn.
     static func textStyle(_ style: String, size: CGFloat = 0, weight: String = "", design: String = "",
                           theme t: Theme = .current) -> (font: NSFont, color: NSColor) {
         let weights: [String: NSFont.Weight] = ["light": .light, "medium": .medium, "semibold": .semibold, "bold": .bold, "heavy": .heavy]
@@ -65,7 +61,6 @@ enum UI {
         return (style == "digits" ? digits(f) : f, style == "label" || style == "caption" ? t.dim : t.text)
     }
 
-    /// Snaps the edges, so neither side blurs.
     static func snap(_ r: NSRect, _ scale: CGFloat) -> NSRect {
         let x = snap(r.minX, scale), y = snap(r.minY, scale)
         return NSRect(x: x, y: y, width: snap(r.maxX, scale) - x, height: snap(r.maxY, scale) - y)
@@ -89,7 +84,6 @@ enum UI {
              font: font, color: color, align: align, truncate: truncate)
     }
 
-    /// A separator one device pixel thick, starting at `r`'s origin along its long side, in the theme's hairline colour.
     static func hairline(_ r: NSRect, in v: NSView, theme t: Theme = .current) {
         let s = scale(v)
         let rule = r.width >= r.height
@@ -172,7 +166,6 @@ struct HeaderMetrics {
     }
 }
 
-/// A custom-drawn view that repaints whole when its size changes, so a growing panel never shows a stale strip.
 class DrawnView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)

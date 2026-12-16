@@ -1,4 +1,3 @@
--- Calculator pad: evaluate a document line by line with shared variables, line references and block totals.
 local P <const> = require "zwei.builtin.calc.parse"
 local F <const> = require "zwei.builtin.calc.format"
 local X <const> = require "zwei.builtin.calc.qty"
@@ -8,7 +7,6 @@ local M = {}
 local AGG <const> = { sum = "sum", total = "sum", average = "avg", avg = "avg" }
 local MAX_BYTES <const>, MAX_LINES <const>, MAX_WORK <const> = 512 * 1024, 5000, 150000
 
--- Heading, or a label, an expression and a comment, with the expression's byte offset in the line.
 local function split(line)
   if line:find("^%s*#") then return { heading = true } end
   local c = line:find("//", 1, true)
@@ -43,7 +41,6 @@ local function why(r, err, expr, o)
   end
 end
 
--- The last pad: its lines, options and the state after each line, so an edit re-evaluates from the first change.
 local memo = { text = {} }
 
 local function signature(o)
@@ -54,8 +51,6 @@ local function signature(o)
   return table.concat(keys, ";"), R and R.current
 end
 
----Evaluate a pad: { lines = { { kind, text?, plain?, err? } }, spans = { { i, j, kind } } }.
----Kinds: blank, heading, comment, prose, result, error, def. Never raises. Lines above the first edited one are reused.
 function M.eval(text, o, rate_error)
   o = o or {}
   text = text or ""

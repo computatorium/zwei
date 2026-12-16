@@ -10,15 +10,11 @@ local function page(id, title, icon, order)
   N.opt_page { id = id, title = title, icon = icon, group = "Zwei", order = order }
 end
 
--- Packages keep their own page unless a core page has the same id.
 local define_page = N.opt_page
 N.opt_page = function(p)
   if p.group == "Zwei" or not core[p.id] then define_page(p) end
 end
 
--- Where options land in Settings, by key or key prefix ending in "."; the longest match wins.
--- A rule is a table of fields or a function of the option returning one. `group` replaces
--- the option's own; page, tab, subgroup and order only fill what the option leaves unset.
 local rules = {}
 local function place(match, where) rules[match] = where end
 
@@ -335,7 +331,6 @@ place("agents.ax_flags", { group = "Agent Tricks" })
 place("agents.ax_install", { group = "Agent Tricks" })
 place("develop.", { group = "Projects" })
 
--- `tokens = "style #number #unit #function #variable #date #entity"` sets query highlighting.
 local TOKENS <const> = { "token_style", "token_number", "token_unit", "token_function", "token_variable", "token_date",
                          "token_entity" }
 
@@ -353,7 +348,6 @@ local function theme(name, t)
   N.theme(name, o)
 end
 
--- Glass and other materials over the desktop.
 theme("glass", { title = "Liquid Glass", opacity = 0.15, selection = "tinted",
   tokens = "chip #3b82f6 #10a37f #8b5cf6 #e07b20 #d9467a #0ea5b7" })
 theme("fjord", {
@@ -422,7 +416,6 @@ theme("zen", {
   tokens = "chip #6b8afd #5bbf9a #a78bfa #f0a35e #f07ca0 #5ab8d4",
 })
 
--- Solid surfaces.
 theme("graphite", {
   material = "solid", scheme = "dark", background = "#1c1c1e", text = "#e5e5e7", text_secondary = "#98989d",
   separator = "#38383a", accent = "#6e6e73", selection = "accent", selection_text = "#ffffff",
@@ -458,7 +451,6 @@ theme("high_contrast", {
   tokens = "underline #ffd60a #32d74b #66d4ff #ff9f0a #ff6482 #5ac8fa",
 })
 
--- Editor palettes, light before dark.
 theme("catppuccin_latte", {
   material = "solid", scheme = "light", background = "#eff1f5", text = "#4c4f69", text_secondary = "#5c5f77",
   separator = "#4c4f6938", accent = "#8839ef",
@@ -570,7 +562,6 @@ theme("kanagawa", {
   tokens = "underline #d27e99 #98bb6c #7e9cd8 #ffa066 #e6c384 #7fb4ca",
 })
 
--- At the top edge: black where they join the notch, with type and accent from the theme.
 theme("island", { title = "Island", layout = "island", selection = "subtle", corner_radius = 22, selection_radius = 10,
   tokens = "chip #0a84ff #30b158 #af52de #ff9500 #ff375f #32ade6" })
 theme("wings", { title = "Wings", layout = "wings", selection = "subtle", corner_radius = 18, selection_radius = 8,
@@ -580,7 +571,6 @@ theme("menu_bar", {
   tokens = "color #007aff #34c759 #af52de #ff9500 #ff2d55 #5ac8fa",
 })
 
--- Classic launchers.
 theme("rofi", {
   title = "rofi",
   material = "solid", scheme = "light", background = "#fdf6e3", text = "#002b36", text_secondary = "#586875",

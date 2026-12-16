@@ -1,5 +1,3 @@
-//! `zwei.worker`: run a pure-Lua module on a background thread in its own
-//! interpreter. Arguments and results cross as plain data.
 use crate::conv::{checked, plain};
 use crate::paths::Paths;
 use mlua::{HookTriggers, Lua, Value as LV, VmState};
@@ -25,7 +23,6 @@ static JOBS: Mutex<Queue> = Mutex::new(Queue {
     pending: VecDeque::new(),
 });
 
-/// Bound the number of live interpreters during bursts. Idle threads exit.
 pub fn submit(
     paths: Paths,
     module: String,
@@ -82,7 +79,6 @@ fn run(paths: &Paths, module: &str, args: &JV, cancel: Arc<AtomicBool>) -> JV {
     if cancel.load(Ordering::Relaxed) {
         return json!({ "ok": false, "error": "cancelled" });
     }
-    // SAFETY: scripts are trusted and get the full standard library.
     let lua = unsafe { Lua::unsafe_new() };
     let res: mlua::Result<Option<JV>> = (|| {
         crate::runtime::install(&lua, paths)?;

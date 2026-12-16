@@ -80,7 +80,7 @@ lint() {
   luac=$(command -v luac5.4 || echo "$(brew --prefix lua@5.4 2>/dev/null)/bin/luac")
   [ -x "$luac" ] || luac=$(command -v luac) || fail "Install Lua 5.4: brew install lua@5.4"
   case "$("$luac" -v 2>&1)" in "Lua 5.4."*) ;; *) fail "Zwei embeds Lua 5.4, but $luac is $("$luac" -v 2>&1). Run: brew install lua@5.4" ;; esac
-  find lua scripts -name '*.lua' -exec "$luac" -p {} +
+  find lua scripts \( -name '*.lua' -o -path 'lua/zwei/help/types/*.luadoc' \) -exec "$luac" -p {} +
   for f in scripts/dev scripts/bundle.sh site/install.sh; do sh -n "$f"; done
 }
 

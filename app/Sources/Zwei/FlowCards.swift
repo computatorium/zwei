@@ -1,4 +1,3 @@
-//! Canvas extras: the block info card shown on hover, and read-only cards for Lua the graph cannot show.
 import AppKit
 
 struct BlockInfo: Equatable {
@@ -19,7 +18,6 @@ struct BlockInfo: Equatable {
     }
 }
 
-/// The block info card: icon tile, name and category, then the description and ports. Never key, never in the way.
 final class BlockTip {
     static let shared = BlockTip()
 
@@ -44,7 +42,6 @@ final class BlockTip {
         return ms > 0 ? ms / 1000 : 0.75
     }
 
-    /// Shows `info` beside `rect` (screen coordinates) after the hover delay, or at once when a card is already up.
     func show(_ info: BlockInfo, beside rect: NSRect, from view: NSView) {
         if info == shown, panel.isVisible, panel.parent === view.window { return reposition(rect) }
         work?.cancel()
@@ -152,7 +149,6 @@ private final class TipCard: DrawnView {
     }
 }
 
-/// Lua the graph cannot show, as a read-only card; a click opens the Lua tab at its first line.
 final class CodeCard: DrawnView {
     static let width: CGFloat = 260
     static let lines = 6

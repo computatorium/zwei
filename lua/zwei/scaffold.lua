@@ -1,4 +1,3 @@
--- Edit "Hello", save, then run Reload Config and the Say Hello command.
 local name <const> = "{name}"
 local title <const> = "{title}" ~= "" and "{title}" or name
 

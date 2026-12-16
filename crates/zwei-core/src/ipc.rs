@@ -1,4 +1,3 @@
-//! Control socket: newline-delimited JSON over a Unix socket.
 use crate::paths::Paths;
 use crate::state::Spawner;
 use serde_json::{json, Value as JV};
@@ -19,7 +18,6 @@ pub enum ServeError {
 }
 
 fn flock(file: &std::fs::File, op: libc::c_int) -> io::Result<()> {
-    // SAFETY: file owns the descriptor for the duration of the call.
     if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
         Ok(())
     } else {
@@ -27,7 +25,6 @@ fn flock(file: &std::fs::File, op: libc::c_int) -> io::Result<()> {
     }
 }
 
-/// The single-instance lock; take it before anything touches shared files.
 pub fn lock(paths: &Paths) -> Result<std::fs::File, ServeError> {
     paths.ensure();
     let lock = std::fs::OpenOptions::new()
@@ -47,9 +44,6 @@ pub fn lock(paths: &Paths) -> Result<std::fs::File, ServeError> {
     Ok(lock)
 }
 
-/// Listen on the socket, keeping `lock` open for the life of the process.
-/// Connecting needs write access, which the default umask never grants others;
-/// the 0700 data dir and the peer check keep other users out as well.
 pub fn serve(paths: &Paths, lock: std::fs::File, spawner: Spawner) -> io::Result<()> {
     let _ = std::fs::remove_file(&paths.socket);
     let listener = UnixListener::bind(&paths.socket)?;
@@ -102,7 +96,6 @@ impl Drop for Slot {
 #[cfg(target_os = "macos")]
 fn same_user(stream: &UnixStream) -> bool {
     let (mut uid, mut gid) = (0, 0);
-    // SAFETY: getpeereid writes two ids for a live socket.
     unsafe {
         libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid()
     }
@@ -113,11 +106,9 @@ fn same_user(_stream: &UnixStream) -> bool {
     true
 }
 
-/// Whether the client closed its end. A client that only shut down writing still wants its reply.
 fn gone(stream: &UnixStream) -> bool {
     let fd = stream.as_raw_fd();
     #[cfg(target_vendor = "apple")]
-    // SAFETY: sets an int option on this live socket, so the probe below can't raise SIGPIPE.
     unsafe {
         let on: libc::c_int = 1;
         libc::setsockopt(
@@ -132,7 +123,6 @@ fn gone(stream: &UnixStream) -> bool {
     let flags = libc::MSG_DONTWAIT;
     #[cfg(not(target_vendor = "apple"))]
     let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
-    // SAFETY: an empty send on this live socket only reports whether the peer can still receive.
     let sent = unsafe { libc::send(fd, [0u8; 0].as_ptr().cast(), 0, flags) };
     sent < 0
         && matches!(
@@ -155,9 +145,7 @@ fn handle(stream: UnixStream, spawner: Spawner) {
     let Ok(watch) = stream.try_clone() else {
         return;
     };
-    // An idle client gives its slot back.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
-    // A client that stops reading must not hold its slot forever.
     let _ = writer.set_write_timeout(Some(Duration::from_secs(30)));
     let mut reader = BufReader::new(stream);
     loop {
@@ -213,7 +201,6 @@ fn handle(stream: UnixStream, spawner: Spawner) {
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) if gone(&watch) => {
                             left.store(true, Ordering::Release);
-                            // Jobs run in order, so the id is stored by the time this runs.
                             spawner.post(Box::new(move |core| {
                                 core.cancel_reply(pending.load(Ordering::Acquire))
                             }));
@@ -248,8 +235,6 @@ fn starting(paths: &Paths) -> io::Result<bool> {
     }
 }
 
-/// `Ok(None)` when no app is listening. `wait` bounds how long to wait for
-/// the answer; interactive requests pass `None`.
 pub fn request(
     paths: &Paths,
     method: &str,
@@ -364,7 +349,6 @@ mod tests {
         let closed = request(&paths, "test", JV::Null, Some(Duration::from_secs(3)));
         assert!(closed.unwrap_err().contains("before replying"));
         thread.join().unwrap();
-        // Concurrent forks can briefly hold duplicates of both descriptors.
         std::fs::remove_file(&paths.socket)?;
         flock(&lock, libc::LOCK_UN)?;
         assert_eq!(probe().unwrap(), None);

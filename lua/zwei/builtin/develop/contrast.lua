@@ -31,7 +31,6 @@ local function ratio(a, b)
   return (math.max(a.lum, b.lum) + 0.05) / (math.min(a.lum, b.lum) + 0.05)
 end
 
--- Search the two sRGB ramps for the smallest mix that passes after rounding each channel.
 local function adjust(fg, bg, goal)
   local best, distance
   for _, endValue in ipairs { 0, 255 } do

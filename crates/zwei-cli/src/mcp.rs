@@ -1,4 +1,3 @@
-//! `zwei mcp`: a Model Context Protocol server on stdio.
 use crate::engine::Engine;
 use serde_json::{json, Map, Value as JV};
 use std::io::{BufRead, Read, Write};
@@ -142,7 +141,6 @@ impl Srv {
         }
     }
 
-    /// Run Lua that returns a JSON string.
     fn lua_json(&mut self, code: &str) -> R {
         match self.call("eval", json!({ "code": code }))? {
             JV::String(s) => serde_json::from_str(&s).map_err(|e| format!("bad reply: {e}")),
@@ -282,7 +280,6 @@ fn tool(name: &str, title: &str, desc: &str, props: JV, req: &[&str], ro: bool, 
     })
 }
 
-/// Checks tool arguments against the tool's input schema; a null counts as absent.
 fn check_args(schema: &JV, a: &JV) -> Result<(), String> {
     let a = a.as_object().ok_or("arguments must be an object")?;
     let props = &schema["properties"];
@@ -473,7 +470,6 @@ impl Srv {
                     "packages.disable"
                 };
                 let r = self.call(m, json!({ "name": need(a, "name")? }))?;
-                // The app reloads before it answers the next request; headless restarts.
                 if !self.live() {
                     self.close();
                 }
@@ -989,7 +985,6 @@ impl Srv {
         self.begin_request();
         let id = m.get("id").cloned();
         let Some(method) = m.get("method").and_then(JV::as_str) else {
-            // A reply from the client carries `result` or `error` and needs no answer.
             let reply = m.get("result").is_some() || m.get("error").is_some();
             return id
                 .filter(|_| !reply)
@@ -1085,26 +1080,22 @@ impl Srv {
     }
 }
 
-/// Reserve the wire before Lua and its children can read stdin or write stdout.
 fn wire() -> std::io::Result<(std::fs::File, std::fs::File)> {
     use std::os::fd::{AsRawFd, FromRawFd};
     let null = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/null")?;
-    let redirect = |fd| {
-        // SAFETY: fcntl returns a new descriptor owned by the File. dup2 keeps null open.
-        unsafe {
-            let copy = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3);
-            if copy < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let file = std::fs::File::from_raw_fd(copy);
-            if libc::dup2(null.as_raw_fd(), fd) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(file)
+    let redirect = |fd| unsafe {
+        let copy = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3);
+        if copy < 0 {
+            return Err(std::io::Error::last_os_error());
         }
+        let file = std::fs::File::from_raw_fd(copy);
+        if libc::dup2(null.as_raw_fd(), fd) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(file)
     };
     Ok((redirect(0)?, redirect(1)?))
 }

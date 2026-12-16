@@ -50,7 +50,6 @@ enum Core {
 
 }
 
-/// Host-side warnings, appended to the engine's zwei.log so release builds keep them.
 enum Log {
     private static let fd = open(Core.logPath, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
 
@@ -71,7 +70,6 @@ enum JSON {
         return String(data: data, encoding: .utf8)
     }
 
-    /// The caller owns this UTF-8 buffer through synchronous deserialization.
     static func parse(_ bytes: UnsafePointer<CChar>, count: Int) -> Any? {
         let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes), count: count, deallocator: .none)
         return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])

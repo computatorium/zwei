@@ -772,7 +772,6 @@ private struct DesignerPropertyField: View {
             .onSubmit { finish() }
     }
 
-    /// Shows the stored value afterwards, so a clamped or rejected entry doesn't linger.
     private func finish() {
         if text != value { _ = commit(text) }
         text = value
@@ -782,8 +781,6 @@ private struct DesignerPropertyField: View {
 private struct DesignerComponentPreview: View {
     let node: DesignNode
     @ObservedObject var model: DesignerModel
-    /// How the parent stretches this node, as the rendered form does: a filling column widens every
-    /// child, and `grow` (always on for spacers) takes the spare room along the parent's axis.
     var parent: Axis? = nil
     var fill = false
 

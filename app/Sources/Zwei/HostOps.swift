@@ -53,7 +53,6 @@ extension Host {
         Core.call("host.reply", ["id": id, "value": value ?? NSNull()])
     }
 
-    /// Runs `work` on `q` and replies on the main thread when Lua called with `host_async`; inline otherwise.
     static func off(_ a: [String: Any], _ q: DispatchQueue = AX.q, _ work: @escaping () -> Any?) -> Any? {
         guard a["_reply"] != nil else { return work() }
         q.async {
@@ -76,8 +75,6 @@ extension Host {
         Switcher.install()
         installLib()
     }
-
-    // MARK: UI
 
     private static func installUI() {
         on("ui.secret") { a in SecretPrompt.show(a); return nil }
@@ -184,7 +181,6 @@ extension Host {
         }
     }
 
-    /// A command on PATH or in the usual install folders, which a GUI app's PATH leaves out.
     static func which(_ name: String) -> String? {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         return (path.split(separator: ":").map(String.init) + ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.local/bin"])
@@ -199,8 +195,6 @@ extension Host {
         }
         return kr == KERN_SUCCESS ? info.resident_size : 0
     }
-
-    // MARK: apps
 
     static func describe(_ app: NSRunningApplication) -> [String: Any] {
         var d: [String: Any] = ["pid": Int(app.processIdentifier), "name": app.localizedName ?? "",
@@ -380,8 +374,6 @@ extension Host {
         }
     }
 
-    // MARK: windows
-
     private static func installWindows() {
         on("win.list") { a in off(a) {
             AX.windows(pid: (a["pid"] as? NSNumber).map { pid_t($0.intValue) }, layout: a.bool("layout"))
@@ -443,8 +435,6 @@ extension Host {
             }
         }
     }
-
-    // MARK: input
 
     @discardableResult
     static func post(_ code: Int, _ flags: CGEventFlags, pid: pid_t? = nil) -> Bool {
@@ -568,8 +558,6 @@ extension Host {
         }
     }
 
-    // MARK: system
-
     private static func installSystem() {
         on("os.version") { _ in
             let v = ProcessInfo.processInfo.operatingSystemVersion
@@ -648,8 +636,6 @@ extension Host {
         }
     }
 
-    // MARK: files
-
     private static func installFiles() {
         on("fs.trash") { a in
             do {
@@ -705,7 +691,6 @@ enum AX {
         return e
     }
 
-    /// An attribute value that is an element, without a forced cast.
     static func element(_ v: AnyObject?) -> AXUIElement? {
         guard let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
         return (v as! AXUIElement)
@@ -716,7 +701,6 @@ enum AX {
         return (v as! AXValue)
     }
 
-    /// An app's windows, each bounded by the app's timeout so a hung app can't stall the caller.
     static func windows(of pid: pid_t, timeout: Float = 0.3) -> [AXUIElement] {
         let ws = (attr(app(pid, timeout: timeout), kAXWindowsAttribute) as? [AXUIElement]) ?? []
         ws.forEach { AXUIElementSetMessagingTimeout($0, timeout) }
@@ -734,7 +718,6 @@ enum AX {
         return d
     }
 
-    /// Windows as the switcher finds them, front to back, so the launcher and switcher list the same ones.
     static func windows(pid: pid_t?, layout: Bool = false) -> [[String: Any]] {
         let me = getpid()
         let apps = NSWorkspace.shared.runningApplications.filter {
@@ -842,7 +825,6 @@ enum AX {
         return moved && resized
     }
 
-    /// Visible screen frames in top-left coordinates; read on the main thread.
     static func screens() -> [CGRect] {
         let main = NSScreen.screens.first?.frame.height ?? 0
         return NSScreen.screens.map { s in
@@ -981,7 +963,6 @@ enum AX {
     }
 }
 
-/// Menu bar items per app, walked off the main thread and reused until the app changes focus or 10 s pass. Main thread only.
 enum MenuCache {
     typealias Done = ([[String: Any]]) -> Void
     private static let queue = DispatchQueue(label: "zwei.menus", qos: .userInitiated)
@@ -989,7 +970,6 @@ enum MenuCache {
     private static var waiters: [pid_t: [Done]] = [:]
     private static var observers: [NSObjectProtocol] = []
 
-    /// Calls `done` at once with cached (or stale while refreshing) items, else once the walk ends.
     static func get(_ pid: pid_t, _ done: @escaping Done) {
         if observers.isEmpty {
             let nc = NSWorkspace.shared.notificationCenter
@@ -1045,14 +1025,12 @@ enum Notifier {
     private static var current: Delivery?
     private(set) static var permission = "unknown"
 
-    /// Routes clicks on notifications from earlier runs and reads the current permission, at launch.
     static func start() {
         guard let c = center else { return }
         c.delegate = delegate
         Task { @MainActor in _ = await allowed(c, ask: false) }
     }
 
-    /// The notification center; nil in an unbundled dev run, where asking for it throws.
     private static var center: UNUserNotificationCenter? { Bundle.main.bundleIdentifier == nil ? nil : .current() }
 
     @MainActor private static func allowed(_ c: UNUserNotificationCenter, ask: Bool) async -> Bool {
@@ -1206,7 +1184,6 @@ enum Watchers {
     private static var next = 1
     private static let queue = DispatchQueue(label: "zwei.fsevents", qos: .utility)
 
-    /// Filters a stream's events off the main thread, so only paths the caller wants cross into the engine.
     final class Watch {
         let id: Int
         let root: String
@@ -1221,7 +1198,6 @@ enum Watchers {
 
         init(_ id: Int, _ a: [String: Any]) {
             self.id = id
-            // realpath, not resolvingSymlinksInPath: FSEvents reports /private/tmp, which the latter strips to /tmp.
             let raw = (a.str("path") as NSString).expandingTildeInPath
             index = a.bool("index")
             root = index ? raw : (realpath(raw, nil).map { p in defer { free(p) }; return String(cString: p) } ?? raw)

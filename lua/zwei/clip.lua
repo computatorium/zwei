@@ -53,8 +53,6 @@ function M.paste(value, o)
   return zwei.win._host("clip.paste", { change = M.count() }) == true
 end
 
----Copy `value` and say so: `toast` names what was copied (false for none), `paste` pastes it into the front app,
----`concealed` keeps it out of clipboard history, `clear` empties the clipboard after that many seconds.
 function M.copy(value, o)
   o = o or {}
   if o.paste and zwei.headless then return false end

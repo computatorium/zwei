@@ -21,8 +21,6 @@ local function sibling(p, suffix, e) return fs.free(p, e, suffix) end
 
 local function read(p, max) return (fs.read(p, { max = max or 10 * 1024 * 1024 })) end
 
--- MARK: universal
-
 local function apps(p)
   local out, counts, list = {}, {}, F.apps(p)
   for _, a in ipairs(list) do counts[a.name] = (counts[a.name] or 0) + 1 end
@@ -158,8 +156,6 @@ function M.menu(p, dir)
   return list
 end
 
--- MARK: images
-
 for _, f in ipairs { { "PNG", "png" }, { "JPEG", "jpeg" }, { "HEIC", "heic" } } do
   F.action { "Convert to " .. f[1], types = { "image" }, group = "Image", icon = "symbol:photo",
              when = function(p) local e = (path.ext(p) or ""):lower() return e ~= f[2] and not (f[2] == "jpeg" and e == "jpg") end,
@@ -189,8 +185,6 @@ F.action { "Remove Background", types = { "image" }, group = "Image", icon = "sy
              done(r.path)
            end }
 
--- MARK: PDF
-
 F.action { "Combine with…", types = { "pdf" }, group = "PDF", icon = "symbol:doc.on.doc", needs = "host", run = function(p)
   local more = zwei.fs.choose { multiple = true, prompt = "Combine", message = "Choose PDFs or images to append", at = path.dir(p) }
   if not more then return end
@@ -209,8 +203,6 @@ F.action { "Compress", types = { "pdf" }, group = "PDF", icon = "symbol:arrow.do
   local r = native("files.pdf", { op = "compress", paths = { p } })
   zwei.toast(string.format("Saved %s · %d%% smaller", path.base(r.path), math.floor((1 - r.after / r.before) * 100)), { icon = "file:" .. r.path })
 end }
-
--- MARK: video and audio
 
 local function duration(p)
   local probe = zwei.proc.which("ffprobe")
@@ -292,8 +284,6 @@ for _, a in ipairs(AUDIO) do
              when = function(p) return (path.ext(p) or ""):lower() ~= a.ext or a.suffix ~= nil end, run = convert(a) }
 end
 
--- MARK: text, JSON, code
-
 local function minify(s)
   local out, i, n = {}, 1, #s
   while i <= n do
@@ -334,8 +324,6 @@ F.action { "Open at Line…", types = { "code", "text" }, icon = "symbol:text.li
   local line = zwei.ask("Line", { title = "Open " .. path.base(p) .. " at line", placeholder = "Line number", ok = "Open" })
   if line and tonumber(line) then zwei.edit(p, math.floor(tonumber(line))) end
 end }
-
--- MARK: apps, folders, fonts, disk images, installers
 
 F.action { "Show Package Contents", types = { "bundle" }, group = "App", icon = "symbol:shippingbox",
            run = function(p) zwei.open(fs.exists(p .. "/Contents") and (p .. "/Contents") or p, { reveal = true }) end }
@@ -428,8 +416,6 @@ F.action { "Expand to Folder", types = { "pkg" }, group = "Installer", icon = "s
   done(dest)
 end }
 
--- MARK: archives
-
 F.action { "Extract", types = { "archive" }, group = "Archive", icon = "symbol:arrow.up.bin", key = "cmd+shift+x", run = function(p)
   local dest, tool = F.extract(p)
   if dest then zwei.toast("Extracted " .. path.base(dest) .. (tool and (" with " .. tool) or ""), { icon = "file:" .. dest }) end
@@ -454,8 +440,6 @@ F.action { "Browse Contents", types = { "archive" }, group = "Archive", icon = "
   zwei.push { title = path.base(p), placeholder = "Search " .. (#items == 5000 and "the first 5000" or #items) .. " items", icon = "file:" .. p, items = items }
   return false
 end }
-
--- MARK: previews
 
 zwei.preview.register { name = "package.json", run = function(p)
   local ok, t = pcall(zwei.json.decode, read(p) or "")

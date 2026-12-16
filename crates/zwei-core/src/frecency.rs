@@ -27,7 +27,6 @@ pub struct Frecency {
     dirty: bool,
     failed: Arc<AtomicBool>,
     pub read_error: Option<String>,
-    /// Bumped whenever a score can change other than by time passing.
     pub gen: u64,
 }
 
@@ -89,7 +88,6 @@ impl History {
     }
 
     fn prune(&mut self) {
-        // Leave room for a run of new picks before scanning history again.
         if self.items.len() >= MAX_ITEMS {
             trim(&mut self.items, MAX_ITEMS * 7 / 8, |e| (e.t, e.n));
         }
@@ -142,7 +140,6 @@ impl Frecency {
         }
     }
 
-    /// Current time in minutes, for caches of scores.
     pub fn minute(&self) -> u64 {
         self.now / 60
     }
@@ -172,7 +169,6 @@ impl Frecency {
     }
 
     pub fn reset(&mut self) -> std::io::Result<()> {
-        // A queued flush must not bring the file back.
         crate::writer::sync();
         for path in [&self.path.with_extension("json.corrupt"), &self.path] {
             if let Err(e) = std::fs::remove_file(path) {
@@ -209,7 +205,6 @@ impl Frecency {
         self.dirty = false;
     }
 
-    /// Called after the writer has drained at shutdown.
     pub fn retry(&mut self) {
         if self.failed.load(Ordering::Acquire) {
             self.flush();
@@ -232,7 +227,6 @@ impl Frecency {
         (12.0 * (1.0 + e.n as f32).ln()).min(45.0) * decay
     }
 
-    /// Bonus tables for every stored query that `text` extends, weighted by how much of it they cover.
     pub fn learned_for(&self, text: &str) -> Vec<Learned<'_>> {
         let q = text.trim().to_lowercase();
         let total = q.chars().count().max(1) as f32;

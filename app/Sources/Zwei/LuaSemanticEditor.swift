@@ -60,7 +60,6 @@ class LuaSemanticTextView: NSTextView {
         didSet { if luaTypes != oldValue { updateLuaAnalysis() } }
     }
 
-    /// One worker and type index for every editor; its state is only touched on its queue.
     private static let shared = LuaSemanticWorker()
     private var worker: LuaSemanticWorker { Self.shared }
     private(set) var analysis: LuaSemantic?
@@ -108,7 +107,6 @@ class LuaSemanticTextView: NSTextView {
         worker.queue.asyncAfter(deadline: .now() + 0.11, execute: work)
     }
 
-    /// Called on the main thread whenever fresh analysis lands.
     func analysisDidChange() {}
 
     func presentCompletions(_ analysis: LuaSemantic, range: NSRange, automatic: Bool) {

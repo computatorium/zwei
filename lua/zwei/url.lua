@@ -7,7 +7,6 @@ end
 
 local function pct(s) return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)) end
 
----Form decoding: `+` is a space. `unescape` decodes `%XX` only, for paths and `file://` URLs.
 function M.decode(s) return pct((s:gsub("%+", " "))) end
 M.unescape = pct
 
@@ -23,7 +22,6 @@ function M.build(base, query)
   return body .. sep .. table.concat(parts, "&") .. fragment
 end
 
----A `file://` URL for a path, each segment percent-encoded.
 function M.file(path)
   return "file://" .. zwei.path.expand(path):gsub("[^/]+", M.encode)
 end
@@ -61,8 +59,6 @@ function M.is(s)
   return host ~= nil and (rest ~= "" or host:find("^www%.") ~= nil or not FILES[tld])
 end
 
----`s` as a full URL: bare domains get https://, other schemes pass; nil when not a URL.
----With `loose`, a domain that looks like a file name (`docs.rs`) counts too.
 function M.full(s, loose)
   if s:find("^%a[%w+.-]*://") then return s end
   if M.is(s) or (loose and domain(s)) then return "https://" .. s end
@@ -88,14 +84,12 @@ function M.handle(route, fn)
   end
 end
 
--- Characters that hide, reorder or break lines of text: never shown from a link.
 local INVISIBLE <const> = { "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}", "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
   "\u{202D}", "\u{202E}", "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}", "\u{061C}", "\u{FEFF}", "\u{2028}", "\u{2029}",
   "\u{00AD}", "\u{034F}", "\u{115F}", "\u{1160}", "\u{180E}", "\u{2060}", "\u{2061}", "\u{2062}", "\u{2063}", "\u{2064}",
   "\u{3164}", "\u{FFA0}", "\239\184[\128-\143]", "\243\160[\128\129][\128-\191]" }
 local BUDGET <const> = 240
 
---- `s` as one plain line of at most `max` characters, saying how long it really was when cut.
 local function clean(s, max)
   s = tostring(s)
   local n = utf8.len(s) or #s
@@ -112,8 +106,6 @@ local function quote(s)
   return '"' .. s:gsub('"', '\\"') .. '"'
 end
 
---- What a link hands over: extra path, then sorted `key=value` pairs, as one line that says how many
---- values didn't fit.
 local function payload(extra, query)
   local parts = {}
   if extra ~= "" then parts[1] = quote(extra) end
@@ -134,8 +126,6 @@ end
 local pending, warned, since = false, false, 0
 local STALE <const> = 120
 
--- Links come from any app or web page, so nothing they trigger runs without a yes from the user,
--- who sees what the link passes along. One link prompt at a time; Cancel is the default.
 local function allowed(from, what, ok, data)
   if pending and os.time() - since < STALE then
     if not warned then zwei.toast("Blocked a zwei:// link from " .. from .. " while another one waits", { kind = "warn" }) end

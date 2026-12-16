@@ -43,7 +43,6 @@ local function ext(p)
   return e and e:lower() or ""
 end
 
----Type tags for a path: its extension, `file`/`folder`/`app`, kind groups (image, video, audio, pdf, archive, font, json, markdown, code, text, dmg, pkg) and `any`.
 function M.types(p, dir)
   local t, e = { any = true }, ext(p)
   if dir == nil then
@@ -63,8 +62,6 @@ function M.types(p, dir)
   return t
 end
 
----Register an action for files of some types. `types` lists tags from `zwei.files.types` (default `{"any"}`);
----`group` nests it under a submenu; `needs` greys it out with a reason; `when(path)` hides it; `run(path, paths)` does the work.
 function M.action(spec)
   spec.title = spec[1] or spec.title
   spec.types = spec.types or { "any" }
@@ -99,7 +96,6 @@ local function entry(a, p, paths)
   return out
 end
 
----Registered actions that apply to `p`, as an action list with `group`s nested into submenus.
 function M.typed(p, dir, paths)
   local types = M.types(p, dir)
   local out, groups = {}, {}
@@ -122,12 +118,9 @@ function M.typed(p, dir, paths)
   return out
 end
 
--- MARK: progress
-
 local seq = 0
 local cancels = {}
 
----Show a progress HUD. Returns `{set(value, detail), done(), cancelled}`; `value` 0…1 or nil for indeterminate.
 function M.progress(text, on_cancel)
   seq = seq + 1
   local id = "files" .. seq
@@ -160,7 +153,6 @@ zwei.on("progress.cancel", function(e)
   if f then f() end
 end)
 
----Run `argv`, counting output lines toward `total` for progress. Returns ok, err.
 function M.run(argv, o)
   o = o or {}
   local proc
@@ -197,18 +189,13 @@ function M.run(argv, o)
   return true
 end
 
--- MARK: names
-
 local split <const> = zwei.path.split
 
 local Stage <const> = require "zwei.builtin.files.stage"
 
--- MARK: archives
-
 local function which(name) return zwei.proc.which(name) end
 local function keka() return zwei.has("app:com.aone.keka") end
 
----Installed archive tools.
 function M.tools()
   return { ditto = true, bsdtar = true, zip = true, sevenzip = which("7zz") or which("7z"), unar = which("unar"),
            zstd = which("zstd"), keka = keka() }
@@ -232,7 +219,6 @@ M.formats = {
   { id = "keka", title = "Keka", needs = "app:com.aone.keka" },
 }
 
----Compress `paths` (same folder) into `format` (`zip`, `tar.gz`, `tar.zst`, `tar.xz`, `7z`, `keka`). Returns the archive path.
 function M.compress(paths, format)
   format = format or "zip"
   if #paths == 0 then error("Choose a file or folder to compress", 0) end
@@ -294,7 +280,6 @@ end
 local SINGLE <const> = { gz = { "/usr/bin/gzip", "-dc" }, bz2 = { "/usr/bin/bzip2", "-dc" }, xz = { "xz", "-dc" },
                          zst = { "zstd", "-dc" }, lzma = { "xz", "-dc", "--format=lzma" }, lz = { "lzip", "-dc" } }
 
----Extraction plans for `p`, best first: `{tool, argv(dest), percent?}`.
 function M.extractors(p)
   local name = zwei.path.base(p):lower()
   local e = ext(p)
@@ -342,7 +327,6 @@ local function entries(p)
   return n
 end
 
----Extract `p` next to itself without overwriting anything or nesting a lone folder twice. Returns the new path.
 function M.extract(p, o)
   o = o or {}
   local plans = M.extractors(p)
@@ -375,9 +359,6 @@ function M.extract(p, o)
   error(last or "Couldn't extract", 0)
 end
 
--- MARK: file operations
-
----Move `paths` to the Trash. Inside a task, uses the Finder when Zwei may automate it (so Put Back works); otherwise moves them itself and remembers them for `zwei.files.untrash()`.
 function M.trash(paths)
   if zwei.headless then error("Only available in the Zwei app", 0) end
   local items = {}
@@ -387,7 +368,6 @@ function M.trash(paths)
   if task.current() then
     local r = task.call(function(done) N.host_async("files.finder", { verb = "delete", paths = paths }, done) end)
     if r == true then trashed = nil return #paths end
-    -- Finder may have moved some files before returning an error.
     if type(r) ~= "table" or r.error ~= "denied" then
       error(type(r) == "table" and r.error or "Finder couldn't move the files to Trash", 0)
     end
@@ -407,7 +387,6 @@ end
 
 function M.can_untrash() return trashed ~= nil and trashed.moved ~= nil and #trashed.moved > 0 end
 
----Put back what the last `trash` moved.
 function M.untrash()
   if not M.can_untrash() then return 0 end
   local n, remaining, problem = 0, {}, nil
@@ -424,7 +403,6 @@ function M.untrash()
   return n, problem
 end
 
----Apps that open `p`, default first: `{name, path, default}`.
 function M.apps(p)
   if zwei.headless then return {} end
   return N.host("files.apps", { path = N.expand(p) }) or {}
@@ -439,11 +417,8 @@ local function native(op, args)
 end
 M.native = native
 
--- MARK: buffer
-
 local buffer = {}
 
----Files collected with ⌥↑ to act on together.
 function M.buffer() return buffer end
 
 function M.buffer_add(p)

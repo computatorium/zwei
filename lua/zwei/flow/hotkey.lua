@@ -20,7 +20,6 @@ local function bind(key)
   end
 end
 
--- Release the old app's shortcuts before registering the same keys for a new app.
 local function refresh()
   local app = zwei.app.front()
   for _, key in ipairs(scoped) do

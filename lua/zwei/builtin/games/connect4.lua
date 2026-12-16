@@ -32,7 +32,6 @@ function C.moves(s)
   return m
 end
 
---- Row a disc dropped in `col` lands on, or nil when the column is full.
 function C.landing(s, col)
   for row = ROWS, 1, -1 do
     if at(s.cells, col, row) == 0 then return row end
@@ -76,7 +75,6 @@ function C.winner(s)
   if full then return 0 end
 end
 
--- Bitboard engine: column c uses bits c*7 .. c*7+5 (bottom up) plus a sentinel bit.
 local H1 <const> = ROWS + 1
 local BOTTOM, CENTER, NEAR, COLMASK = 0, 0, 0, {}
 for c = 0, COLS - 1 do
@@ -220,7 +218,6 @@ local function think(cur, mask, moves, o)
   return best, { depth = reached, score = score, nodes = nodes, secs = os.clock() - start }
 end
 
---- Worker entry: the best column for `a.state`.
 function C.work(a)
   local s = a.state
   local cur, mask, moves = 0, 0, 0

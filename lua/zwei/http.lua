@@ -56,7 +56,6 @@ local function send(req, cb, download, exclusive)
       staging = tmp
       argv[#argv + 1], argv[#argv + 2] = "-o", staging
     end
-    -- Keep tokens out of argv. The body, if any, needs stdin for itself.
     if #lines > 0 then
       local headers = table.concat(lines, "\n") .. "\n"
       if body then

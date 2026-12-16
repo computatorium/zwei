@@ -19,14 +19,12 @@ local function lower(s)
   return s:lower()
 end
 
--- Folders match regardless of case, as on a default Mac volume and in the file index.
 local function within(p, dir)
   if p == dir or dir == "/" then return true end
   p, dir = lower(p), lower(dir)
   return p == dir or p:sub(1, #dir + 1) == dir .. "/"
 end
 
---- `dir` (inside `root`) spelled as it is on disk, or nil when it isn't there.
 local function ondisk(dir, root)
   local real, skip = root, select(2, root:gsub("[^/]+", ""))
   for part in dir:gmatch("[^/]+") do
@@ -58,7 +56,6 @@ local function allowed(p, root, rules, folder, stats)
   end
   if p == root then return folder and stat(root, stats) end
   local prefix = root == "/" and "" or root
-  -- The scanner reads the root at depth zero and still emits children at its final depth.
   local limit = rules.depth + (folder and 0 or 1)
   local depth, info, bundle = 0
   for part in p:sub(#prefix + 1):gmatch("[^/]+") do
@@ -73,7 +70,6 @@ local function allowed(p, root, rules, folder, stats)
   return (not folder or not bundle) and info
 end
 
--- Project absolute skips onto the configured spelling of a symlinked root.
 local function resolve(a)
   local aliases, skip = {}, {}
   for _, s in ipairs(a.skip) do

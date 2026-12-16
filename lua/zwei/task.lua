@@ -4,7 +4,6 @@ local M = { resumes = 0 }
 local Task = {}
 Task.__index = Task
 
--- Detached work still owns cleanup handlers until it finishes or the runtime closes.
 local tasks <const>, callbacks <const> = {}, {}
 local stopping = false
 
@@ -91,7 +90,6 @@ end
 function M.go(fn, ...) return launch(nil, false, fn, ...) end
 function M.child(fn, ...) return launch(M.current(), false, fn, ...) end
 
----The message of an error without `file:line:` positions, and whether it had one (a bug, not a `zwei.fail`).
 function M.plain(err)
   local s = message(err)
   s = s:match("^(.-)\nstack traceback:") or s
@@ -108,7 +106,6 @@ function M.fail(owner, err, trace)
   if select(2, M.plain(err)) then N.report(owner, trace) end
 end
 
----Runs an action: an error shows as a toast, and only bugs go to problems.
 function M.act(fn, ...)
   local t = launch(nil, true, fn, ...)
   if t.trace then M.fail(t.owner, t.err, t.trace) t.trace = nil end
@@ -195,7 +192,6 @@ function M.wait(secs)
   end)
 end
 
----Calls `fn(..., done)` and yields until `done(...)`; a function `fn` returns is called if the task is cancelled.
 function M.await(fn, ...)
   local args = table.pack(...)
   return M.suspend(function(done)
@@ -314,7 +310,6 @@ end
 
 local AUTOMATION <const> = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
 
----A source's error as one disabled row; Automation errors offer to open the setting.
 function M.error_row(err, owner)
   local msg, bug = M.plain(err)
   if bug then N.report(owner or "source", message(err)) end

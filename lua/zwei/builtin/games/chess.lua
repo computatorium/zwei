@@ -16,7 +16,6 @@ local Ch = game.new {
   },
 }
 
--- UI moves are promo * 10000 + from * 100 + to, with 1-based cells (a8 = 1).
 local function ui(m)
   return ((m >> 14) & 7) * 10000 + core.cell(m & 127) * 100 + core.cell((m >> 7) & 127)
 end
@@ -134,7 +133,6 @@ function Ch.targets(s, sel)
   return out
 end
 
---- Worker entry: search the position in `a.state` and return a UI move.
 function Ch.work(a)
   local s = a.state
   local pos = core.load(s.fen)

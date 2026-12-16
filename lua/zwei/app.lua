@@ -31,7 +31,6 @@ function M.list(refresh)
   return installed
 end
 
----Running regular apps; with a bundle id, whether that app runs.
 function M.running(id)
   if id then return N.host("app.running.one", { id = id }) ~= nil end
   local out = {}
@@ -42,7 +41,6 @@ end
 function M.front() return wrap(N.host("app.front", {})) end
 
 local me
----Zwei's own bundle path; nil without the app.
 function M.self()
   if me == nil then me = not zwei.headless and N.host("app.bundle", {}) or false end
   return me or nil
@@ -55,7 +53,6 @@ if not zwei.headless then
   end)
 end
 
----The app that was frontmost before Zwei showed.
 function M.prev() return prev and wrap(zwei.tbl.copy(prev)) or nil end
 
 function M.find(q)
@@ -70,7 +67,6 @@ function M.find(q)
   if path then return wrap { name = zwei.path.stem(path), path = path, id = q } end
 end
 
--- Polls `ok()` every 50 ms for up to `secs`; true once it holds.
 local function until_(secs, ok)
   for _ = 1, math.ceil(secs / 0.05) do
     if ok() then return true end
@@ -85,7 +81,6 @@ local function focused(a)
     and (not a.id or a.id == f.id) and (not a._started or a._started == f._started)
 end
 
----`wait = secs` resumes once the app is running and frontmost (not with `hide`).
 function M.open(target, o, cb)
   if type(o) == "function" then cb, o = o, nil end
   o = o or {}
@@ -108,7 +103,6 @@ function M.open(target, o, cb)
   return a, err
 end
 
----Focus `id`, press `chord`, then return to the app that was in front.
 function M.keys(id, chord, o)
   local back = (not o or o.restore ~= false) and M.front()
   local a, err = M.open(id, { wait = 2 })
@@ -131,7 +125,6 @@ local function op(name)
   end
 end
 
----`{force = true}` kills it; `{wait = secs}` resumes once it has exited. True when it is gone (or asked to quit).
 function App.quit(a, o)
   if type(o) ~= "table" then o = { force = o == true } end
   local args = identity(a)
@@ -141,7 +134,6 @@ function App.quit(a, o)
   return until_(o.wait, function() return N.host("app.running.one", identity(a)) == nil end)
 end
 
----Quit, wait for it to exit, and open it again.
 function App.restart(a, o)
   o = o or {}
   if not a:quit { wait = o.wait or 5, force = o.force } then return nil, a.name .. " didn't quit" end

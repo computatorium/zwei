@@ -48,7 +48,6 @@ local function fetch()
   return { at = os.time(), date = j.date, rates = j.rates }
 end
 
--- One request survives edits, launcher query cancellation and switching pads.
 function M.refresh(force)
   if not force and not M.due() then return end
   if not flight or flight:done() then

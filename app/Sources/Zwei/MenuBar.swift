@@ -32,8 +32,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
 
     static var fontSize: CGFloat { NSFont.menuBarFont(ofSize: 0).pointSize }
 
-    // MARK: items
-
     func add(_ a: [String: Any]) {
         let id = a.str("id")
         specs[id] = a
@@ -142,8 +140,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         b.imagePosition = text.isEmpty ? .imageOnly : img ? .imageLeading : .noImage
     }
 
-    // MARK: drawing
-
     func redraw(_ id: String) { draw(id, frame: nil) }
 
     private func fps(_ s: [String: Any]) -> Double {
@@ -250,8 +246,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         b.image = img
     }
 
-    // MARK: clicks
-
     @objc private func clicked(_ sender: NSStatusBarButton) {
         guard let id = sender.identifier?.rawValue else { return }
         let e = NSApp.currentEvent
@@ -280,8 +274,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             pop(id, app)
         }
     }
-
-    // MARK: menus
 
     private func show(_ id: String, _ list: [[String: Any]], session: String) {
         guard let item = items[id], item.isVisible else {
@@ -418,8 +410,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
         return it
     }
 
-    // MARK: popover
-
     private func pop(_ id: String, _ app: Int) {
         guard let b = items[id]?.button else { return }
         let st = StageView(frame: .zero)
@@ -458,7 +448,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             popID = ""
         }
         if popID != id { items[id]?.button?.highlight(false) }
-        // A newer panel for the same item replaced this one; closing it would unmount the new panel.
         if p !== popover, popID == id { return }
         closed = (id, CACurrentMediaTime())
         Core.call("bar.closed", ["id": id, "panel": true])
@@ -471,8 +460,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSPopoverDelegate {
             if p.contentSize != size { p.contentSize = size }
         }
     }
-
-    // MARK: ops
 
     func op(_ a: [String: Any]) -> Any? {
         switch a.str("op") {

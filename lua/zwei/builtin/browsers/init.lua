@@ -76,7 +76,6 @@ local function rebuild(apps_changed)
   zwei.refresh("kits:commands")
 end
 
--- Items from one source of several browsers, run side by side; a browser that fails gives one row.
 local function gather(list, src, params)
   local rows, errors = zwei.all(zwei.tbl.map(list, function(p) return function() return K.items(p.name, src, params) end end))
   local out = {}
@@ -118,8 +117,6 @@ local function bookmarks()
   return working(gather(with("bookmarks"), "bookmarks", { profile = profile() }))
 end
 
--- The last history rows. A longer query that contains the last one filters them instead of reading the
--- databases again, while that read was complete (under the row limit) and less than 30 seconds old.
 local last = {}
 
 local function history(text)
@@ -202,7 +199,6 @@ local function tabs_default()
   local st <const> = zwei.store "browsers"
   if st.tabs_default == nil then
     local old = zwei.fs.read(zwei.paths.store .. "/browsers-tabs-default")
-    -- Existing disabled App Kits also disabled the combined tab search.
     if old == "on" or old == "off" then st.tabs_default = old == "on" else st.tabs_default = pkg.feature_enabled("kits") end
   end
   return st.tabs_default

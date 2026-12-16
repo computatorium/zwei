@@ -4,7 +4,6 @@ enum Spans {
     static let kinds = ["number", "operator", "unit", "function", "variable", "keyword", "date", "entity", "prefix", "comment"]
     static let chips: Set<String> = ["prefix", "entity", "date", "unit", "variable"]
 
-    /// `[loc, len, "kind", …]` in UTF-16 offsets, from the engine or a `ui.pad` node.
     static func parse(_ flat: [Any]) -> [(NSRange, String)] {
         var out: [(NSRange, String)] = []
         var i = 0
@@ -52,8 +51,6 @@ extension Theme {
     }
 }
 
-/// A text view that draws spans with temporary attributes and, in the chip style, rounded fills behind them.
-/// It never changes the text storage, the selection, undo or marked text.
 class SpanTextView: NSTextView {
     private(set) var spans: [(NSRange, String)] = []
     private var spannedText = ""
@@ -67,7 +64,6 @@ class SpanTextView: NSTextView {
             restyle()
         }
     }
-    /// Keys handled before the text view: return true to swallow the event.
     var onKey: ((NSEvent) -> Bool)?
 
     func apply(spans new: [(NSRange, String)]) {
@@ -84,7 +80,6 @@ class SpanTextView: NSTextView {
         restyle()
     }
 
-    /// Spans belong to the text they came with: a swapped-in or edited text shows none until fresh ones arrive.
     private var live: Bool { spannedText == string }
 
     private func restyle() {

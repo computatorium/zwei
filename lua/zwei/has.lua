@@ -52,7 +52,6 @@ function probes.app(v)
   return installed(v), title(v) .. " isn't installed"
 end
 
--- Homebrew names for CLIs whose formula differs from the command.
 local BREW <const> = { op = "--cask 1password-cli", rg = "ripgrep" }
 
 function probes.cli(v)
@@ -132,7 +131,6 @@ local function one(req)
   if not probe then return false, "Unknown requirement " .. req end
   local ok, reason, fix = probe(value)
   ok = ok and true or false
-  -- A missing CLI is rechecked, so a fresh install shows up without a reload.
   if not UNCACHED[kind] and (ok or kind ~= "cli") then cache[req] = { ok, not ok and reason or nil, not ok and fix or nil } end
   return ok, not ok and reason or nil, not ok and fix or nil
 end

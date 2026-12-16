@@ -4,7 +4,6 @@ local DIR <const> = { "dir", "file", "Repository", dir = true }
 
 local ENV <const> = { GIT_TERMINAL_PROMPT = "0", LC_ALL = "C" }
 
--- stdout only, for parsing
 local function git(dir, args, timeout)
   table.insert(args, 1, "git")
   return u.sh(args, { cwd = dir, timeout = timeout or 30, env = ENV })
@@ -17,7 +16,6 @@ local function raw(dir, args)
   return r.stdout
 end
 
--- stdout and stderr, for messages (push and fetch report on stderr)
 local function say(dir, args, timeout)
   table.insert(args, 1, "git")
   return u.exec(args, { cwd = dir, timeout = timeout or 30, env = ENV })

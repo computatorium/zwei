@@ -1,5 +1,3 @@
-//! Embed the Lua runtime (library, builtin packages, type definitions) so the
-//! app and the CLI are each a single self-contained binary.
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
@@ -14,26 +12,22 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
         };
         if kind.is_dir() {
             walk(&p, root, out);
-        } else if kind.is_file()
-            && matches!(
-                p.extension().and_then(|e| e.to_str()),
-                Some("lua" | "json" | "md" | "js")
-            )
-        {
-            let rel = p
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+        } else if kind.is_file() {
+            let path = p.strip_prefix(root).unwrap();
+            let ext = path.extension().and_then(|e| e.to_str());
+            let rel = match (ext, path.strip_prefix("zwei/help/types")) {
+                (Some("luadoc"), Ok(name)) => Path::new("types").join(name).with_extension("lua"),
+                (Some("lua" | "luadoc" | "json" | "md" | "js"), _) => path.to_owned(),
+                _ => continue,
+            };
             out.push((
-                rel,
+                rel.to_string_lossy().replace('\\', "/"),
                 p.canonicalize().unwrap().to_string_lossy().into_owned(),
             ));
         }
     }
 }
 
-/// Precompile runtime modules so boot loads bytecode instead of parsing.
 fn compile(files: &[(String, String)], out: &Path, code: &mut String) {
     let lua = mlua::Lua::new();
     let dir = out.join("bytecode");

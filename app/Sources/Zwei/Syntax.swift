@@ -421,8 +421,6 @@ enum Syntax {
 
     static func title(_ lang: String?) -> String { lang.flatMap { titles[$0] } ?? "Plain Text" }
 
-    // MARK: palette
-
     private static func dyn(_ light: String, _ dark: String, _ alpha: CGFloat = 1) -> NSColor {
         let gray = NSColor(srgbRed: 0.557, green: 0.557, blue: 0.576, alpha: 1)
         let l = (NSColor(hex: light)!.blended(withFraction: 0.06, of: gray) ?? NSColor(hex: light)!).withAlphaComponent(alpha)
@@ -459,9 +457,6 @@ enum Syntax {
         return .monospacedSystemFont(ofSize: size, weight: weight)
     }
 
-    // MARK: highlight
-
-    /// `ink` replaces the system label colour for plain text, so previews follow the theme.
     static func highlight(_ code: String, lang name: String?, size: CGFloat = 12, ink: NSColor = .labelColor) -> NSAttributedString {
         let regular = font(size), heavy = font(size, .semibold)
         let italic = NSFontManager.shared.convert(regular, toHaveTrait: .italicFontMask)
@@ -497,8 +492,6 @@ enum Syntax {
         return lx.spans
     }
 }
-
-// MARK: lexer
 
 final class Lexer {
     let u: [UInt16]
@@ -598,8 +591,6 @@ final class Lexer {
             if let l = Syntax.langs[name] { code(l, s, e) }
         }
     }
-
-    // MARK: generic
 
     func escape(_ i: Int, _ e: Int) -> Int {
         let c = at(i + 1)
@@ -1254,8 +1245,6 @@ final class Lexer {
         }
     }
 
-    // MARK: data formats
-
     func json(_ s: Int, _ e: Int) {
         var i = s
         while i < e {
@@ -1553,8 +1542,6 @@ final class Lexer {
         }
     }
 
-    // MARK: markup
-
     func markup(_ s: Int, _ e: Int, html: Bool) {
         var i = s
         var lastTag = ""
@@ -1660,8 +1647,6 @@ final class Lexer {
         }
     }
 
-    // MARK: css
-
     func css(_ s: Int, _ e: Int) {
         var i = s, depth = 0, inValue = false, boundary = s
         while i < e {
@@ -1766,11 +1751,8 @@ final class Lexer {
         }
     }
 
-    // MARK: prose
-
     func inline(_ a: Int, _ b: Int) {
         var i = a
-        // Bound rescans on lines full of nested or unclosed brackets.
         var lookahead = (b - a) * 12, tags = true
         while i < b {
             let c = u[i]
@@ -1943,8 +1925,6 @@ final class Lexer {
             if let lang = Syntax.canonical(f.2) { run(lang, f.3, e) } else { put(f.3, e, .code) }
         }
     }
-
-    // MARK: line formats
 
     func diff(_ s: Int, _ e: Int) {
         var i = s

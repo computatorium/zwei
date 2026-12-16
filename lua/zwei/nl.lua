@@ -4,8 +4,6 @@ local task <const> = zwei._task
 local M = {}
 local floor <const> = math.floor
 
--- words
-
 local function opt(key, def) return zwei.option.get("nl." .. key, def) end
 M.opt = opt
 
@@ -91,8 +89,6 @@ local function tokens(text)
 end
 M.tokens = function(text) return select(2, tokens(text)) end
 
--- durations
-
 local UNIT <const> = {
   s = 1, sec = 1, secs = 1, second = 1, seconds = 1, m = 60, min = 60, mins = 60, minute = 60, minutes = 60, mn = 60,
   h = 3600, hr = 3600, hrs = 3600, hour = 3600, hours = 3600, d = 86400, day = 86400, days = 86400, w = 604800,
@@ -144,13 +140,10 @@ local function duration(s, bare)
   end
 end
 
----Seconds from "10m", "1h30", "2 hours", "an hour and a half", "half an hour". A bare number is minutes.
 function M.duration(text)
   if type(text) == "number" then return text >= 0 and text <= 3.2e9 and text or nil end
   return text and duration(low(tostring(text)), true)
 end
-
--- dates
 
 local WEEK <const> = { sun = 1, sunday = 1, mon = 2, monday = 2, tue = 3, tues = 3, tuesday = 3, wed = 4, weds = 4,
                        wednesday = 4, thu = 5, thur = 5, thurs = 5, thursday = 5, fri = 6, friday = 6, sat = 7,
@@ -179,7 +172,6 @@ end
 
 local function clock(t, nx)
   local h, sep, m, ap = t:match("^(%d%d?)([:.])(%d%d)([ap]?)%.?m?%.?$")
-  -- "3.50" is a price or a version unless am/pm says it's a time.
   if sep == "." and ap == "" then h = nil end
   local used = 1
   if not h then
@@ -253,7 +245,6 @@ local function civil(t)
   return math.floor((at + zwei.time.zone.here(at)) / 86400)
 end
 
--- A local clock can name zero or two instants on transition days.
 local function instant(y, mo, d, h, m, sec, offset)
   local wall = civil { year = y, month = mo, day = d } * 86400 + h * 3600 + m * 60 + (sec or 0)
   if offset then return wall - offset end
@@ -745,7 +736,6 @@ local ORD <const> = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "F
 local FREQ <const> = { day = "Every day", weekday = "Every weekday", weekend = "Every weekend", week = "Every week",
                        month = "Every month", year = "Every year" }
 
--- The Mac's 12 or 24 hour clock.
 local function clock12(t) return zwei.time.stamp(t, "time") end
 M.clock = clock12
 
@@ -762,7 +752,6 @@ local function dayname(t, now)
   return s
 end
 
----A short label: "Tomorrow at 9:00 AM", "Fri, Dec 25", "Every weekday at 8:00 AM".
 function M.label(d)
   if type(d) == "number" then d = { t = d, time = true } end
   if not d then return "" end
@@ -795,8 +784,6 @@ local function native_date(text)
   if type(r) == "table" and r[1] then return r end
 end
 
----Parse a whole phrase as a date: "tomorrow 9am", "next fri at 3", "in 2 hours", "dec 25", "every weekday at 8".
----Returns `{t, time, allday, finish?, recur?, rel?}` or nil. Falls back to NSDataDetector in the app.
 function M.date(text, o)
   if text == nil then return nil end
   if type(text) == "number" then
@@ -819,7 +806,6 @@ function M.date(text, o)
   end
 end
 
----Find a date inside text: returns the date, the text without it, and the matched words.
 function M.extract(text, o)
   if #text > 16384 then return nil, text end
   local _, w, _, at = tokens(text)
@@ -858,7 +844,6 @@ function M.extract(text, o)
   return d, zwei.str.trim(rest), text:sub(a, b)
 end
 
----A time range from "today", "yesterday", "this week", "last week", "past 3 days", "this month", "since monday".
 function M.period(text)
   local _, w = tokens(type(text) == "string" and text or "")
   return M._period(w, 1, #w)
@@ -912,8 +897,6 @@ function M._period(w, i, j)
   end
 end
 
--- apps
-
 local apps, appgen
 local ALIAS <const> = { vscode = "Visual Studio Code", code = "Visual Studio Code", chrome = "Google Chrome",
                         iterm = "iTerm", iterm2 = "iTerm", word = "Microsoft Word", excel = "Microsoft Excel",
@@ -944,15 +927,12 @@ local function appindex()
   return apps
 end
 
----An installed app by name or alias ("chrome", "vscode", "iterm"), or nil.
 function M.app(name)
   if not name or name == "" then return nil end
   local k = low(name):gsub("%.app$", "")
   local idx = appindex()
   return idx[k] or idx[(k:gsub("[%s%-]", ""))]
 end
-
--- folders and kinds
 
 local HOME <const> = os.getenv("HOME") or "~"
 local FOLDERS <const> = {
@@ -1022,13 +1002,9 @@ function M._languages()
   return list
 end
 
--- slot types
-
 local SLOTS = {}
 M.slots = SLOTS
 
----Register a slot type: `fn(low, orig, words, i, j)` returns a value or nil. `o.max` caps its words; `o.free` marks
----free text, which scores lower; `o.lazy` tries the shortest span first.
 function M.slot(name, fn, o)
   o = o or {}
   assert(type(name) == "string" and name:match("^%S+$") and type(fn) == "function", "Expected a slot name and parser")
@@ -1119,8 +1095,6 @@ M.slot("lang", function(l)
   local code = LANGS[l]
   if code then return { name = language_name(l), code = code } end
 end, { max = 2, fmt = function(x) return x.name end })
-
--- patterns
 
 local function lex(p)
   local out, i = {}, 1
@@ -1225,7 +1199,6 @@ local function required(node, out)
   return out
 end
 
--- Fewest words a match takes: every literal and slot takes at least one.
 local function least(node, after, last)
   if node.lit then return 1 end
   if node.kind then
@@ -1376,7 +1349,6 @@ local function try(pat, C)
   end
 end
 
----Match one pattern against text. Returns the slots and their source words, or nil.
 function M.match(pattern, text)
   local pat = type(pattern) == "table" and pattern or compile(pattern)
   local C = context(text)
@@ -1388,13 +1360,9 @@ function M.match(pattern, text)
   return S, R
 end
 
--- intents
-
 local intents, byid = {}, {}
 M._intents = intents
 
----Declare an intent: `{ "focus for {duration}", "focus {duration}", id =, title =, run = fn(slots, match) }`.
----Patterns use literal words, `[optional]`, `(a|b)`, and slots `{name}`, `{name:type}` or `{name:on/enable|off}`.
 function M.define(spec, owner)
   owner = owner or spec.owner or N.owner() or "user"
   local pats = {}
@@ -1483,7 +1451,6 @@ local function finish(it, S, score, text, R, W)
   return m
 end
 
----Every intent that matches text, best first. `o.limit`, `o.owner` filter, `o.later` only schedulable ones.
 function M.parse(text, o)
   o = o or {}
   if type(text) ~= "string" or #text > 16384 then return {} end
@@ -1526,7 +1493,6 @@ local DATE <const> = { date = true, time = true, walltime = true, duration = tru
 local ENTITY <const> = { app = true, apps = true, file = true, folder = true, contact = true, kind = true, venue = true, lang = true, recipient = true }
 local NUMBER <const> = { number = true, pct = true }
 
----Highlight spans for the best shown intent of text, reusing the last parse of the same text.
 function M.spans(text)
   local lead = #text:match("^%s*")
   local s = text:sub(lead + 1)
@@ -1550,7 +1516,6 @@ function M.spans(text)
   return out
 end
 
----The best intent for text, or nil: `{id, title, subtitle, slots, score, plan?}`.
 function M.intent(text, o)
   local list = M.parse(text, { limit = 1, owner = o and o.owner })
   return list[1]
@@ -1568,7 +1533,6 @@ local function exec(plan)
 end
 M.exec = exec
 
----Run a match from `parse` or `intent`.
 function M.run(m)
   if type(m) == "string" then m = M.intent(m) end
   if not m then return nil, "no intent" end
@@ -1576,8 +1540,6 @@ function M.run(m)
   if m.spec.run then return m.spec.run(m.slots, m) end
   return exec(m.plan)
 end
-
--- schedule
 
 local armed = {}
 local function sched() return zwei.store("nl") end
@@ -1718,7 +1680,6 @@ function M._later(text, when, intent, replace)
   return zwei.tbl.copy(e, true)
 end
 
----Run an intent phrase later: `zwei.nl.later("dark mode on", "at sunset")`. Persists across restarts.
 function M.later(text, when) return M._later(text, when) end
 
 function M.scheduled()
@@ -1764,8 +1725,6 @@ function M.rearm()
     zwei.notify { title = "Scheduled actions skipped", body = skipped .. " missed · Review in Scheduled Actions" }
   end
 end
-
--- semantic
 
 local CONCEPTS <const> = [[
 shutdown: shut down|shutdown|power off|power down|turn off computer|turn off the computer|turn off mac|switch off|turn off the mac
@@ -1837,7 +1796,6 @@ for line in CONCEPTS:gmatch("[^\n]+") do
   end
 end
 
----Concept and stem units of text: phrases like "power off" map to one concept, other words to stems.
 function M.units(text)
   local _, w, st = tokens(type(text) == "table" and table.concat(text, " ") or text)
   local out, i, n = {}, 1, #w
@@ -1900,7 +1858,6 @@ function M._index(name, items, deep)
   return c.n
 end
 
----Index candidates for `similar`: a list of strings or `{id=, text=}`. Embeddings are built off the main thread.
 function M.index(name, items) return M._index(name, items, true) end
 
 local function lexical(text, corpus)
@@ -1925,8 +1882,6 @@ function M._lexical(text, name)
   return lexical(text, corpora[name])
 end
 
----Paraphrase similarity. `candidates` is a corpus name from `index` or a list. Returns `{id, score, text}` best first.
----Lexical concepts answer at once; with `o.deep` (in a task) Apple's NLEmbedding refines the scores.
 function M.similar(text, candidates, o)
   o = o or {}
   local k = math.max(0, math.min(1000, math.floor(tonumber(o.k) or 8)))
@@ -1961,7 +1916,6 @@ function M.similar(text, candidates, o)
   return hits
 end
 
----Lemmas of the words in text (NLTagger in the app, a light stemmer headless).
 function M.lemma(text)
   if not zwei.headless then
     local r = N.host("nl.lemma", { text = text })
@@ -1972,13 +1926,11 @@ function M.lemma(text)
   return out
 end
 
----Dominant language code of text, like "en" (app only).
 function M.lang(text)
   if zwei.headless then return nil end
   return N.host("nl.lang", { text = text })
 end
 
----A spelling correction for text, or nil (NSSpellChecker; call from a task).
 function M.spell(text, cb)
   if zwei.headless then return cb and cb(nil) or nil end
   return task.call(function(done) N.host_async("nl.spell", { text = text }, done) end, cb)

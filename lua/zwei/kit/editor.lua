@@ -1,4 +1,3 @@
--- Shared builders for editor and IDE kits (not a kit itself).
 local u = require("zwei.kit").util
 local B = require("zwei.kit.browser")
 
@@ -13,7 +12,6 @@ function M.bundled(id, rel, cli)
   return path and zwei.fs.exists(path) and path or nil
 end
 
----Open and open-at-line functions for an editor whose CLI takes `path:line`, falling back to `open -b`; also the CLI finder.
 function M.cli(id, rel, name)
   local function bin() return M.bundled(id, rel, name) end
   local function open(path, line)
@@ -70,7 +68,6 @@ local function uri(s)
   return path and zwei.url.unescape(path) or nil
 end
 
--- VS Code and forks: Code, Cursor, Windsurf, …
 function M.vscode(o)
   local open, _, cli = M.cli(o.id, "Contents/Resources/app/bin/" .. o.cli, o.cli)
   local function file(path, line)
@@ -105,13 +102,11 @@ end
 
 local entities <const> = { amp = "&", apos = "'", quot = '"', lt = "<", gt = ">" }
 
--- JetBrains IDEs, recent projects from recentProjects.xml.
 function M.jetbrains(o)
   local function open(path) u.open(o.id, path) end
   local function file(path, line)
     if o.scheme then zwei.open(o.scheme .. "://open?file=" .. zwei.url.encode(path) .. "&line=" .. line)
     else
-      -- The IDE's own launcher hands the file to a running IDE; `open --args` doesn't.
       local bin = M.bundled(o.id, "Contents/MacOS/" .. o.name)
       if bin then zwei.proc.spawn({ bin, "--line", tostring(line), path }, { detach = true })
       else u.sh { "open", "-b", o.id, "--args", "--line", tostring(line), path } end

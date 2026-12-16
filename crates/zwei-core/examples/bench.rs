@@ -1,11 +1,9 @@
-//! Engine timings: `ZWEI_CONFIG_DIR=… ZWEI_DATA_DIR=… cargo run --release --example bench`.
 use serde_json::json;
 use std::time::{Duration, Instant};
 use zwei_core::{Client, Core};
 
 fn rss() -> u64 {
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: `u` is a valid out pointer.
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
     u.ru_maxrss as u64 / 1024
 }

@@ -1,6 +1,3 @@
-//! Installed application discovery: a bounded walk of the usual roots that
-//! descends into nested folders but never into bundles. Scans run on a
-//! background thread; the latest list is cached for the process.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,7 +28,6 @@ const CORE_SERVICES: &[&str] = &[
     "Directory Utility",
 ];
 
-/// Folders that hold toolchains or data, never apps.
 const SKIP: &[&str] = &[
     "bin",
     "include",
@@ -58,7 +54,6 @@ fn add(path: &Path, apps: &mut Catalog) {
         path: path.to_string_lossy().into_owned(),
         real: (real != path).then(|| real.to_string_lossy().into_owned()),
     };
-    // A direct path wins over any alias regardless of directory enumeration order.
     if apps.get(&real).is_none_or(|old| {
         (path.is_symlink(), &app.path) < (Path::new(&old.path).is_symlink(), &old.path)
     }) {
@@ -98,7 +93,6 @@ fn walk(dir: &Path, depth: u8, nested: bool, apps: &mut Catalog) {
             dirs.push(path);
         }
     }
-    // A nested folder with this many plain subfolders is a source or data tree.
     if nested && dirs.len() > 32 {
         return;
     }
@@ -237,7 +231,6 @@ fn start(c: &mut Cache) {
     }
 }
 
-/// Run `then` once a list is available, scanning first if there is none.
 pub fn ready(then: Hook) {
     let mut c = CACHE.lock().unwrap();
     if c.list.is_some() && !c.scanning {
@@ -250,7 +243,6 @@ pub fn ready(then: Hook) {
     start(&mut c);
 }
 
-/// Rescan in the background; `then` gets the generation afterwards.
 pub fn rescan(then: Hook) {
     let mut c = CACHE.lock().unwrap();
     c.hooks.push(then);
@@ -265,8 +257,6 @@ pub fn gen() -> u64 {
     CACHE.lock().unwrap().gen
 }
 
-/// The cached list. Before the first scan finishes it is empty, and the scan's
-/// `ready` hooks see the new generation.
 pub fn list() -> (Arc<Vec<App>>, u64) {
     let mut c = CACHE.lock().unwrap();
     if let Some(l) = &c.list {
@@ -276,7 +266,6 @@ pub fn list() -> (Arc<Vec<App>>, u64) {
     (Arc::default(), c.gen)
 }
 
-/// A cold CLI invocation may exit before the normal refresh callback runs.
 pub fn list_wait() -> (Arc<Vec<App>>, u64) {
     let (list, gen) = list();
     if gen != 0 {

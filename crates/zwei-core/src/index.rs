@@ -1,5 +1,3 @@
-//! In-memory file index: a compact tree of names built by a background scan,
-//! searched with a character-mask prefilter and parallel fuzzy matching.
 use nucleo_matcher::chars::{graphemes, normalize, to_lower_case};
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -15,8 +13,6 @@ const NONE: u32 = u32::MAX;
 
 const MASK: u64 = (1 << 39) - 1;
 
-/// 16 bytes: name offset, parent, and the character mask packed with the
-/// dir flag, depth and name length.
 #[derive(Clone, Copy, PartialEq, Hash)]
 struct Entry {
     name: u32,
@@ -71,7 +67,6 @@ type Configuration = (Options, Option<Arc<Rules>>);
 #[derive(Default)]
 pub struct Index {
     tree: RwLock<Arc<Tree>>,
-    /// Shared with searches, which take a cheap snapshot; writers copy on write.
     recent: Mutex<Arc<recents::Recent>>,
     scanning: AtomicBool,
     count: AtomicUsize,
@@ -365,7 +360,6 @@ pub(crate) fn bundle(name: &str) -> bool {
     })
 }
 
-/// Folder filter for `folder/needle` queries, lowercase with a trailing `/`.
 enum Scope {
     Absolute(String),
     Relative(String),
@@ -460,8 +454,6 @@ mod recents {
     }
 }
 
-/// Children of one directory; `sub` is the chunk holding a child's own
-/// children when it was descended into.
 #[derive(Default)]
 struct Chunk {
     errors: usize,
@@ -534,7 +526,6 @@ fn read(
     c
 }
 
-/// Walk the roots on a few threads, then lay the chunks out as one tree.
 fn scan(rules: &Rules, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
     let mut t = Tree::default();
     let ids = AtomicU32::new(0);
@@ -686,7 +677,6 @@ fn scan(rules: &Rules, stop: &(dyn Fn() -> bool + Sync)) -> Tree {
 }
 
 fn lower_qos() {
-    // SAFETY: adjusts only the calling thread's scheduling class.
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
     }
@@ -701,7 +691,6 @@ fn hash(value: impl std::hash::Hash) -> u64 {
 
 const MAGIC: &[u8; 8] = b"ZWEIIDX5";
 
-/// Removes `<path>.<pid>.tmp` files that processes which have since exited left behind.
 fn sweep(path: &Path) {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
         return;
@@ -870,7 +859,6 @@ impl Index {
         self.rebuild();
     }
 
-    /// Stop any scan; the index stays idle until configured again.
     pub fn stop(&self) {
         let mut opts = self.opts.lock().unwrap();
         *opts = None;
@@ -917,7 +905,6 @@ impl Index {
         tree
     }
 
-    /// Configuration changes cancel the walk. Filesystem changes request one trailing walk.
     pub fn rebuild(self: &Arc<Self>) {
         {
             let opts = self.opts.lock().unwrap();
@@ -1465,7 +1452,6 @@ pub const SKIP: &[&str] = &[
     "out",
 ];
 
-/// The last browsed folder is shared by short-lived worker interpreters.
 pub(crate) mod folder {
     use super::*;
     use nucleo_matcher::pattern::Pattern;

@@ -1,6 +1,3 @@
-//! Flow files: Lua that builds a node graph. Parsing projects a file onto a
-//! graph; rendering writes a graph back as formatted Lua. Statements that are
-//! not nodes or wires are kept verbatim as code.
 use crate::options::{lua_key as key, lua_string, lua_value};
 use serde_json::{json, Map, Value as JV};
 use std::collections::{HashMap, VecDeque};
@@ -53,7 +50,6 @@ fn long_end(b: &[u8], from: usize, level: usize) -> usize {
 pub(crate) fn lex(src: &str) -> Vec<Tok> {
     let b = src.as_bytes();
     let mut out = Vec::new();
-    // A byte order mark is whitespace; offsets stay those of `src`.
     let mut i = if src.starts_with('\u{feff}') { 3 } else { 0 };
     let mut fresh = true;
     while i < b.len() {
@@ -152,13 +148,11 @@ const CONTINUES: &[&str] = &[
     "~=", "<", ">", "<=", ">=", "local", "return",
 ];
 
-/// Tokens that cannot begin a statement, so a line starting with one continues the last.
 const TAILS: &[&str] = &[
     ".", ":", "..", "=", ",", "+", "-", "*", "/", "//", "%", "^", "==", "~=", "<", ">", "<=", ">=",
     "&", "|", "~", "<<", ">>", ")", "}", "]", "{", "and", "or",
 ];
 
-/// Split into top-level statements; each keeps its leading comments.
 fn statements(src: &str, toks: &[Tok]) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     let mut depth: i32 = 0;
@@ -220,7 +214,6 @@ fn statements(src: &str, toks: &[Tok]) -> Vec<(usize, usize, usize)> {
 }
 
 pub(crate) fn decode_string(raw: &str) -> Option<String> {
-    // Lua treats each CR, LF, CRLF or LFCR in the source as a single newline.
     let normalized;
     let raw = if raw.contains('\r') {
         let mut out = String::with_capacity(raw.len());
@@ -306,8 +299,6 @@ pub(crate) fn decode_string(raw: &str) -> Option<String> {
     Some(out)
 }
 
-/// A string, number or boolean literal, possibly negated; `None` for anything else.
-/// Hex numbers count only with `hex`, since workflows keep them as written code.
 pub(crate) fn scalar(src: &str, toks: &[&Tok], hex: bool) -> Option<JV> {
     let num = |s: &str| match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         Some(h) => i64::from_str_radix(h, 16)
@@ -423,7 +414,6 @@ pub(crate) fn continues_rhs(tail: &str) -> bool {
         })
 }
 
-/// The editable value of a standalone literal assignment, excluding its trailing comment.
 pub(crate) fn literal_rhs(src: &str) -> Option<(std::ops::Range<usize>, JV)> {
     let mut toks = lex(src);
     if toks.last().is_some_and(|t| t.kind == Tk::Comment) {
@@ -668,7 +658,6 @@ enum Part {
     Code(usize),
 }
 
-/// A top-level statement: its leading comments start at `lead`, its code spans `start..end`.
 struct Stmt {
     part: Part,
     lead: usize,
@@ -676,14 +665,12 @@ struct Stmt {
     end: usize,
 }
 
-/// Where a node's name, argument table and argument values sit in the source.
 struct NodeAt {
     id: Span,
     table: Span,
     args: Vec<Span>,
 }
 
-/// A parsed file: the graph plus the source spans that let edits patch it in place.
 struct Doc {
     graph: JV,
     stmts: Vec<Stmt>,
@@ -693,7 +680,6 @@ struct Doc {
     layout: Option<Span>,
 }
 
-/// The `{…}` (or `()`) of a call's single table argument, and the tokens inside it.
 fn call_args<'a>(src: &str, toks: &'a [Tok]) -> Option<(Span, &'a [Tok])> {
     let inner = call_table(src, toks)?;
     let base = toks.as_ptr() as usize;
@@ -915,7 +901,6 @@ fn scan(src: &str) -> Doc {
     d
 }
 
-/// `node.port rest` from a layout `wire` line; the port is bare or a quoted Lua string.
 fn layout_wire(line: &str) -> Option<(&str, String, &str)> {
     let line = line.trim_start();
     let end = line
@@ -933,7 +918,6 @@ fn layout_wire(line: &str) -> Option<(&str, String, &str)> {
     Some((node, tail[..end].to_string(), &tail[end..]))
 }
 
-/// A wire port as written in the layout comment: bare when it is a plain word, else quoted with `]` escaped.
 fn layout_port(p: &str) -> String {
     let plain = !p.is_empty()
         && !p.starts_with('"')
@@ -1069,7 +1053,6 @@ fn arg(out: &mut String, a: &JV, depth: usize) {
     arg_value(out, a, depth);
 }
 
-/// A node's argument table: inline when it fits in 100 columns after `head`, else one per line.
 fn table(args: &[JV], head: usize) -> String {
     let mut inline = String::new();
     for (i, a) in args.iter().enumerate() {
@@ -1121,7 +1104,6 @@ fn bad_id(id: &str) -> String {
     format!("Rename step `{id}`: use letters, digits and _, not starting with a digit or a Lua keyword.")
 }
 
-/// Metadata keys in file order, then name, icon and summary, then the rest alphabetically.
 fn meta_order(m: &Map<String, JV>, prior: &[String]) -> Vec<String> {
     let rank = |k: &str| {
         ["name", "icon", "summary"]
@@ -1177,7 +1159,6 @@ fn edges(g: &JV) -> Vec<Edge> {
         .collect()
 }
 
-/// `f:wire(…)` lines, folding single-path runs into one chain.
 fn chains(var: &str, edges: &[Edge]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut edges = edges.iter().peekable();
@@ -1322,7 +1303,6 @@ pub fn formatted(g: &JV) -> Result<String, String> {
     Ok(out)
 }
 
-/// `formatted` for a file's source, refusing when the rewrite would lose one of its comments.
 pub fn format(src: &str) -> Result<String, String> {
     let original = scan(src);
     let graph = &original.graph;
@@ -1402,7 +1382,6 @@ pub fn format(src: &str) -> Result<String, String> {
     }
 }
 
-/// Node and wire counts, and the file's problem if any; `fmt` names the formatter in the hint.
 pub fn lint(src: &str, fmt: &str) -> (usize, usize, Option<String>) {
     let g = parse(src);
     let count = |k: &str| g[k].as_array().map_or(0, |a| a.len());
@@ -1430,7 +1409,6 @@ fn patch(src: &str, base: usize, mut edits: Vec<(Span, String)>) -> String {
     out
 }
 
-/// One kept node statement, patched where the graph changed it.
 fn node_edit(
     src: &str,
     st: &Stmt,
@@ -1483,8 +1461,6 @@ fn node_edit(
     Ok(patch(&src[st.lead..st.end], st.lead, edits))
 }
 
-/// Rewrites references to renamed node locals in Lua `code`. Fails when the code
-/// declares one of the names itself or already uses a new name, since a rewrite could change its meaning.
 fn rename_refs(code: &str, map: &[(String, String)]) -> Result<String, String> {
     if map.is_empty() {
         return Ok(code.to_string());
@@ -1533,8 +1509,6 @@ fn rename_refs(code: &str, map: &[(String, String)]) -> Result<String, String> {
     Ok(patch(code, 0, edits))
 }
 
-/// Applies a graph to the source it came from, keeping every untouched statement,
-/// comment and blank line as written. `None` means the file lacks the flow skeleton.
 fn merge(g: &JV, src: &str) -> Option<Result<String, String>> {
     let d = scan(src);
     let old = &d.graph;

@@ -71,8 +71,6 @@ local function find(id)
   end
 end
 
--- Annotations ----------------------------------------------------------------
-
 local function split_type(s)
   s = s:gsub("^%s+", "")
   local depth, quote, i = 0, nil, 1
@@ -137,18 +135,18 @@ function M.api()
     if e.sig:match("^class ") then classes[e.name] = e end
   end
   for _, e in ipairs(entries) do
-    if e.file == "kit.lua" and not e.name:match("^kit%.") and not e.name:match("^zwei%.kit") and not e.name:match("^zwei%.Kit") then
-      -- per-kit typed wrappers are covered by the Kit Reference
-    elseif e.sig:match("^class ") or e.sig:match("^alias ") then
-      types[#types + 1] = e
-    else
-      local m = owner(e)
-      if m == "kit" then m = "zwei.kit" end
-      if not mods[m] then
-        mods[m] = { name = m, list = {}, file = e.file }
-        order[#order + 1] = m
+    if e.file ~= "kit.lua" or e.name:match("^kit%.") or e.name:match("^zwei%.[kK]it") then
+      if e.sig:match("^class ") or e.sig:match("^alias ") then
+        types[#types + 1] = e
+      else
+        local m = owner(e)
+        if m == "kit" then m = "zwei.kit" end
+        if not mods[m] then
+          mods[m] = { name = m, list = {}, file = e.file }
+          order[#order + 1] = m
+        end
+        table.insert(mods[m].list, e)
       end
-      table.insert(mods[m].list, e)
     end
   end
   local rank = {}
@@ -277,8 +275,6 @@ function M.blocks()
   return table.concat(out, "\n")
 end
 
--- CLI reference ----------------------------------------------------------------
-
 function M.fetch_cli(cb)
   if cache.cli or cache.cli_busy or cache.cli_error then return end
   if zwei.headless then return end
@@ -300,8 +296,6 @@ function M.fetch_cli(cb)
     end
   end)
 end
-
--- Pages ------------------------------------------------------------------------
 
 local GEN <const> = {
   api = function() return M.api() end,
@@ -329,8 +323,6 @@ function M.page(id)
   if p.generate ~= "cli" or cache.cli then cache.pages[id] = body end
   return body
 end
-
--- Search -----------------------------------------------------------------------
 
 local function plain(s)
   return (s:gsub("```[^\n]*", ""):gsub("%[([^%]]*)%]%([^%)]*%)", "%1"):gsub("[*_`>|#]", ""):gsub("%s+", " "))
@@ -558,8 +550,6 @@ function M.open(topic, anchor)
   N.host("help.open", { page = r.page, anchor = r.anchor, query = (not r.page) and topic or nil })
 end
 
--- For agents -------------------------------------------------------------------
-
 function M.guide() return M.page("lua") end
 
 function M.agents()
@@ -590,8 +580,6 @@ function M.llms()
   end
   return table.concat(out, "\n") .. "\n"
 end
-
--- RPC --------------------------------------------------------------------------
 
 zwei._rpc["help.pages"] = function() return M.list() end
 zwei._rpc["help.outline"] = function(a) return headings(M.page(a.id) or "") end

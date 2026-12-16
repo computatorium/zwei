@@ -25,17 +25,14 @@ enum Keys {
         kVK_ANSI_Keypad9: "9", kVK_ANSI_KeypadPlus: "+", kVK_ANSI_KeypadMinus: "-", kVK_ANSI_KeypadMultiply: "*",
         kVK_ANSI_KeypadDivide: "/", kVK_ANSI_KeypadDecimal: ".", kVK_ANSI_KeypadEquals: "=",
     ]
-    /// Physical (US ANSI) names; `name(_:)` is what a key types on the current layout.
     static let names: [Int: String] = Dictionary(codes.map { ($1, $0) }, uniquingKeysWith: { a, _ in a }).merging(keypad) { a, _ in a }
 
-    /// Keys matched by position on every layout, as macOS matches Command-digit and Command-`.
     private static let positional: Set<String> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "`"]
     private static let layoutLock = NSLock()
     nonisolated(unsafe) private static var typed: [Int: String] = [:]
     nonisolated(unsafe) private static var typedCodes: [String: Int] = [:]
     nonisolated(unsafe) private static var layoutLoaded = false
 
-    /// Reads the current keyboard layout; main thread only. Follows layout switches from then on.
     static func loadLayout() {
         guard Thread.isMainThread else { return }
         if !layoutLoaded {
@@ -69,8 +66,6 @@ enum Keys {
         layoutLock.unlock()
     }
 
-    /// The key's name as its keycap reads on the current layout: letters and symbols follow the layout,
-    /// named keys, digits and ` stay positional, and keys typing no ASCII fall back to their US position.
     static func name(_ code: Int) -> String {
         guard let physical = names[code] else { return "" }
         if physical.count > 1 || keypad[code] != nil || positional.contains(physical) { return physical }
@@ -88,7 +83,6 @@ enum Keys {
         return typedCodes[key] ?? codes[key]
     }
 
-    /// One spelling per chord: `ctrl+alt+shift+cmd+key`, as the engine and `chord(_:)` write it.
     static func canon(_ chord: String) -> String {
         let (mods, key) = split(chord.lowercased())
         let order = ["ctrl", "alt", "shift", "cmd"]
@@ -266,7 +260,6 @@ enum Hotkeys {
         for entry in refs.values where combination(entry.chord)?.code != entry.code {
             moving[entry.id] = entry.chord
         }
-        // A layout change can swap two key codes. Release both before claiming either.
         for id in moving.keys { unbind(id) }
         if moving.removeValue(forKey: "launcher") != nil { AppDelegate.shared?.refreshLauncherShortcut() }
         for (id, chord) in moving where systemUses(chord) || !bind(id, chord) {

@@ -1,4 +1,3 @@
--- Calculator: tokenizer and precedence parser over quantities with units.
 local U <const> = require "zwei.builtin.calc.units"
 local X <const> = require "zwei.builtin.calc.qty"
 
@@ -10,14 +9,11 @@ local merge, mul, add, pow, fact, int, mismatch = X.merge, X.mul, X.add, X.pow, 
 
 local CONST <const> = { pi = math.pi, tau = 2 * math.pi, phi = (1 + math.sqrt(5)) / 2, e = math.exp(1) }
 local FRACTION <const> = { half = 0.5, third = 1 / 3, quarter = 0.25, double = 2, twice = 2, triple = 3 }
--- Words that are never units here.
 local KEYWORD <const> = { to = true, as = true, into = true, of = true, off = true, on = true, ["and"] = true,
                           plus = true, minus = true, times = true, x = true, over = true, per = true, mod = true,
                           modulo = true, divided = true, multiplied = true, by = true, xor = true, squared = true,
                           cubed = true, percent = true, pct = true, is = true, what = true, the = true, ["or"] = true,
                           ["not"] = true }
-
--- Tokens: { k = "num"|"id"|"op", v, l = lowercase id, sp = space before, base = radix of a literal, a..b = bytes }
 
 local SYMBOL <const> = { ["×"] = "*", ["÷"] = "/", ["·"] = "*", ["⋅"] = "*", ["∙"] = "*", ["−"] = "-", ["–"] = "-",
                          ["→"] = "→", ["²"] = "²", ["³"] = "³", ["√"] = "sqrt", ["∛"] = "cbrt", ["π"] = "pi",
@@ -39,7 +35,6 @@ local function thousands(s, sep)
   return (s:gsub(sep == "." and "%." or ",", ""))
 end
 
----Digits with "," and "." in either convention; unambiguous forms parse the same everywhere.
 local function numeric(s, dec, exponent)
   if not exponent and s:find("^%d+$") then return tonumber(s) end
   local function number(x) return x and tonumber(exponent and x .. exponent or x) end
@@ -85,7 +80,6 @@ local function lex(s, dec, env)
       local b, digits = s:match("^0([xXbBoO])([%w_]+)", i)
       if b and digits:find("^[%x_]+$") then
         local clean = digits:gsub("_", "")
-        -- tonumber wraps past 64 bits; stay exact within a double's 53.
         if #clean * math.log(BASES[b], 2) > 53 then return nil end
         local v = tonumber(clean, BASES[b])
         if not v then return nil end
@@ -169,8 +163,6 @@ local function lex(s, dec, env)
   return t
 end
 
--- Parser state: { t = tokens, i = next, j = last, target = units-only mode, second = alternate unit meanings }
-
 local function peek(p, k)
   local i = p.i + (k or 0)
   if i <= p.j then return p.t[i] end
@@ -183,7 +175,6 @@ end
 local function op(t, v) return t and t.k == "op" and t.v == v end
 local function word(t, w) return t and t.k == "id" and t.l == w end
 
--- A defined variable: user names shadow units and constants.
 local function var(p, t)
   local v = p.env and t.k == "id" and p.env.vars[t.v]
   if v ~= nil then return v end
@@ -203,7 +194,6 @@ local function unit_of(p, t)
   return d
 end
 
--- Longest unit name at the cursor: "nautical miles", "light-year", "degrees Celsius".
 local function lookup(p)
   local t = peek(p)
   if not t or t.k ~= "id" then return nil end
@@ -307,7 +297,6 @@ local WORDS <const> = { plus = "+", minus = "-", times = "*", over = "/", per = 
                         of = "of", off = "off", on = "on", xor = "xor", choose = "choose", ["and"] = "and",
                         ["or"] = "or" }
 
--- Does an operand start k tokens ahead? Implicit products skip numbers, units and signs.
 local function operand(p, k, implicit)
   local t = peek(p, k)
   if not t then return false end
@@ -374,7 +363,6 @@ end
 
 local primary
 
--- A user function: params bound over the caller's variables, evaluated from its stored tokens.
 local function user(p, def)
   return function(...)
     local args = { ... }
@@ -414,13 +402,11 @@ local function postfix(p, q)
       end
       q = with_unit(q, d, pw)
       if d.scalar then p.ops = p.ops + 1 end
-      -- Unit fractions written tight bind as one unit: 10 MB/s, 9.8 m/s²
       while op(peek(p), "/") and not peek(p).sp and peek(p, 1) and not peek(p, 1).sp and is_unit(p, 1) do
         take(p)
         local d2, pw2 = read_unit(p)
         q = with_unit(q, d2, -pw2)
       end
-      -- Mixed units: 5 ft 10 in, 1 h 30 min 15 s
       while peek(p) and peek(p).k == "num" and is_unit(p, 1) do
         local n = take(p)
         local d2, pw2 = read_unit(p)
@@ -590,7 +576,6 @@ local function target(t, i, j, o)
     end
   end
   if #parts == 1 then
-    -- "ft in", "h min s": units of one kind side by side
     local p, defs = state(t, i, j, o, true), {}
     while p.i <= j do
       local d, used = lookup(p)
@@ -796,7 +781,6 @@ local function practical(s, o)
   end
 end
 
--- With an environment: `name = expr` assigns and `f(x, y) = expr` defines a function.
 local function define(text, o)
   local env = o.env
   local name, params, body = text:match("^%s*([%a_][%w_]*)%s*%(([%w_,;%s]*)%)%s*=%s*([^=].-)%s*$")
@@ -830,7 +814,6 @@ local function define(text, o)
   return r, err
 end
 
--- Words that can make text without digits or symbols a calculation.
 local BARE <const> = { pi = true, tau = true, phi = true, e = true, many = true }
 local function plausible(text)
   for w in text:gmatch("%a+") do
@@ -839,9 +822,6 @@ local function plausible(text)
   return false
 end
 
----Evaluate text: nil, or { q, src?, conv?, mixed?, radix?, places?, trivial? } and an error table for
----dimension mismatches ({ dim, title, subtitle }) or missing exchange rates ({ rates }).
----`o.env = { vars, funcs }` adds variables, `name = expr` and `f(x) = expr`; `ans` is the last result.
 function M.run(text, o)
   o = o or {}
   if #text > 300 then return nil end
@@ -902,8 +882,6 @@ local WORDY <const> = { what = true, is = true, the = true, how = true, many = t
                         power = true, raised = true, root = true, square = true, cube = true, sq = true, cubic = true,
                         cu = true, notation = true, decimal = true, a = true, an = true, one = true, by = true }
 
----Highlight ranges for text: { { i, j, kind } }, 1-based inclusive bytes. `o.env` names count as variables.
----Also returns the words it couldn't place and the number of operator symbols.
 function M.tokens(text, o)
   if #text > 300 then return {}, {}, 0 end
   o = o or {}
@@ -950,7 +928,6 @@ function M.tokens(text, o)
 end
 
 local known <const> = {}
----Quantity for unit text such as "km/h" or "ft²", cached.
 function M.unit(text)
   local q = known[text]
   if q == nil then

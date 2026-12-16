@@ -146,7 +146,6 @@ enum Events {
         return true
     }
 
-    /// Emits one event per USB device; `added == nil` only arms the iterator.
     static func drain(_ it: io_iterator_t, _ added: Bool?) {
         while case let s = IOIteratorNext(it), s != 0 {
             defer { IOObjectRelease(s) }

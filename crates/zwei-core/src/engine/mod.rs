@@ -1,4 +1,3 @@
-//! Sources, the item index, views and the query pipeline.
 mod act;
 mod query;
 pub mod rank;
@@ -382,8 +381,6 @@ fn store(lua: &Lua, st: &State, uid: u64, table: Table) {
     }
 }
 
-/// Load a source's static items. A first load runs inline; a stale reload is
-/// served from the old items and refreshed off the keystroke.
 pub fn ensure_loaded(lua: &Lua, st: &State, uid: u64, inline: bool) {
     let spec = {
         let Some(mut s) = source_mut(st, uid) else {

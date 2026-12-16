@@ -26,7 +26,6 @@ function Timer:reset(secs)
 end
 
 local off
----Unix time with monotonic precision, re-anchored after sleep.
 function M.wall()
   local m, wall = N.now(), os.time()
   if not off or math.abs(m + off - wall) > 1.5 then
@@ -56,7 +55,6 @@ local function arm(t)
   t.id = id
 end
 
----Run `fn` at a wall-clock unix time; re-armed after the Mac wakes. `:stop()`, `:reset(unix)`.
 function M.at(unix, fn)
   local t = setmetatable({ at = unix, fn = task.bind(fn) }, At)
   arm(t)

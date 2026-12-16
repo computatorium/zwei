@@ -1,5 +1,3 @@
-//! Installed packages: directories under `<data>/plugins`, each an `init.lua`
-//! that returns a package spec. Installed from git or linked from a folder.
 use crate::paths::{move_exclusive, Paths};
 use serde_json::{json, Map, Value as JV};
 use std::fs::{self, File};
@@ -16,7 +14,6 @@ fn lock_path(p: &Paths) -> PathBuf {
     p.data.join("packages.lock.json")
 }
 
-/// The lock file. A damaged one is copied aside and refused, never rewritten.
 fn read_lock(p: &Paths) -> Result<Map<String, JV>, String> {
     let path = lock_path(p);
     let bytes = match fs::read(&path) {
@@ -61,7 +58,6 @@ fn lock_packages(p: &Paths) -> Result<File, String> {
     lock_dir(p, true)
 }
 
-/// `wait: false` fails at once instead of blocking behind an install.
 fn lock_dir(p: &Paths, wait: bool) -> Result<File, String> {
     fs::create_dir_all(&p.plugins).map_err(|e| format!("{}: {e}", p.plugins.display()))?;
     let dir = File::open(&p.plugins).map_err(|e| format!("{}: {e}", p.plugins.display()))?;
@@ -70,7 +66,6 @@ fn lock_dir(p: &Paths, wait: bool) -> Result<File, String> {
     } else {
         libc::LOCK_EX | libc::LOCK_NB
     };
-    // SAFETY: dir owns the descriptor and holds the lock until it drops.
     if unsafe { libc::flock(dir.as_raw_fd(), op) } != 0 {
         let e = std::io::Error::last_os_error();
         if e.kind() == std::io::ErrorKind::WouldBlock {
@@ -98,7 +93,6 @@ fn installable(name: &str) -> Result<(), String> {
 fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     let install = "Install Git to use packages from a Git repository. On macOS, run `xcode-select --install` in Terminal.";
     let mut c = Command::new("git");
-    // Its own group, so a timeout also stops the helpers that hold its pipes.
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     if let Some(d) = dir {
         c.arg("-C").arg(d);
@@ -138,7 +132,6 @@ fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     let out = match rx.recv_timeout(GIT_DEADLINE) {
         Ok(out) => out.map_err(|e| format!("could not run git: {e}"))?,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            // SAFETY: signals the group of the git child we spawned; the waiting thread still reaps it.
             unsafe { libc::kill(-pid, libc::SIGKILL) };
             return Err("git took longer than 5 minutes and was stopped".into());
         }
@@ -177,7 +170,6 @@ pub fn name_of(source: &str) -> String {
         .collect()
 }
 
-/// The clone URL for `user/repo` or a git URL with an allowed scheme.
 fn remote(source: &str) -> Result<String, String> {
     if let Some((scheme, _)) = source.split_once("://") {
         return match scheme.to_ascii_lowercase().as_str() {
@@ -287,7 +279,6 @@ pub fn is_installed(p: &Paths, name: &str) -> Result<bool, String> {
     Ok(fs::symlink_metadata(p.plugins.join(name)).is_ok())
 }
 
-// The lock keys use the directory entry's spelling even on case-insensitive volumes.
 fn installed_name(p: &Paths, name: &str) -> Result<String, String> {
     valid(name)?;
     let absent = || format!("`{name}` is not installed");
@@ -518,7 +509,6 @@ pub(crate) fn create(p: &Paths, name: &str, source: Option<String>) -> Result<JV
     let name = name_of(name);
     installable(&name)?;
     p.ensure();
-    // The app calls this on its main thread, so it never waits behind an install.
     let _guard = lock_dir(p, false)?;
     let dir = p.plugins.join(&name);
     let init = source.unwrap_or_else(|| {

@@ -530,8 +530,6 @@ local SCHED = { "{what} {when:date}", id = "later", score = -6, icon = "symbol:c
   end }
 intents[#intents + 1] = SCHED
 
--- launcher
-
 local corpus_ready = false
 
 local function index()

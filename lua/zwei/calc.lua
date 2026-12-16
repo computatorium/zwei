@@ -1,12 +1,9 @@
--- zwei.calc: evaluate calculator text the way the launcher does, without touching the network.
-
 local M = {}
 
 local function opt(key, default) return zwei.option.get("calc." .. key, default) end
 
 local system
 
----Options for the engine from the calc settings.
 function M.options()
   local decimal = opt("decimal", "system")
   if decimal == "system" and not system then
@@ -17,8 +14,6 @@ function M.options()
            money = opt("currency", true) }
 end
 
----Evaluate `expr`: { value, unit?, title, plain, short, subtitle?, kind } or nil and a reason.
----`opts.env = { vars = {}, funcs = {} }` keeps variables, functions and `ans` between calls.
 function M.eval(expr, opts)
   if type(expr) ~= "string" then return nil, "Pass the expression as a string" end
   local P, F = require "zwei.builtin.calc.parse", require "zwei.builtin.calc.format"
@@ -39,7 +34,6 @@ function M.eval(expr, opts)
            subtitle = rec.subtitle, kind = rec.kind }
 end
 
----Evaluate a calculator pad, one result per line: { lines = { { kind, text?, plain?, err? } }, spans }.
 function M.pad(text, opts)
   require("zwei.builtin.calc.rates").load()
   local o = M.options()

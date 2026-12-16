@@ -94,7 +94,6 @@ struct FNode {
     var args: [[String: Any]]
     var comment: String
     var pos: CGPoint
-    /// No position in the file's layout comment yet.
     var unplaced = false
 }
 
@@ -176,7 +175,6 @@ final class InspectorModel: ObservableObject {
     @Published var tick = 0
     @Published private(set) var draftReset = 0
 
-    /// Uncommitted field edits by field, run before the selection moves.
     var flush: [String: (id: UUID, commit: () -> Bool)] = [:]
 
     func select(_ id: String?) {
@@ -352,7 +350,6 @@ struct InspectorView: View {
     }
 }
 
-/// A one-line field that commits on Return, on losing focus, and before the selection moves.
 struct CommitField: View {
     @ObservedObject var model: InspectorModel
     let title: String
@@ -533,7 +530,6 @@ struct FieldRow: View {
                     .frame(minHeight: type == "list" || type == "map" || type == "cases" ? 44 : 60, maxHeight: 160)
                     .scrollContentBackground(.hidden)
                     .onChange(of: text) { _, t in
-                        // Loading a node sets `text` too; only the user's edits commit.
                         if t != loaded { loaded = nil; commitLater() }
                     }
                     .onChange(of: editingEditor) { _, focused in if !focused { model.commitField(key) } }

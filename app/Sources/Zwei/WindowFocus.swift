@@ -1,7 +1,6 @@
 import AppKit
 import ApplicationServices
 
-/// An activation request can succeed while its window stays behind the previous app.
 final class WindowFocus {
     private static let queue = DispatchQueue(label: "zwei.window-focus", qos: .userInteractive)
     private let app: NSRunningApplication

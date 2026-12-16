@@ -18,7 +18,6 @@ local function capture(argv, interactive)
   return true
 end
 
----Save to a path, a timestamped PNG in dir, or a temp file. clip and im skip the file.
 function M.shot(o)
   o = o or {}
   local mode = o.mode or "screen"
@@ -59,7 +58,6 @@ function M.shot(o)
   local stage <close>, why = zwei.fs._stage(zwei.path.dir(path))
   if not stage then return nil, why end
   local output = zwei.path.join(stage.path, "capture." .. (zwei.path.ext(path) or "png"))
-  -- pst expands strftime codes even in the parent directory.
   argv[#argv + 1] = backend == "pst" and output:gsub("%%", "%%%%") or output
   local ok, err = capture(argv, interactive)
   if not ok then return nil, err end
@@ -88,7 +86,6 @@ function run(argv) {
   return out.join('\n');
 }]]
 
----Recognise text in an image file with the Vision framework.
 function M.ocr(path, o)
   path = N.expand(path)
   if not zwei.fs.exists(path) then return nil, "no image at " .. path end

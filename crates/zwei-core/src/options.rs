@@ -1,5 +1,3 @@
-//! Layered options: code (`zwei.opt` in Lua) > settings (the fenced
-//! `zwei.settings` block in init.lua) > theme > default.
 use serde_json::{json, Map, Value as JV};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -23,7 +21,6 @@ pub struct OptionDef {
     pub subgroup: String,
     pub order: i64,
     pub package: String,
-    /// Kept so old settings still load and read, but not shown.
     pub hidden: bool,
 }
 
@@ -36,7 +33,6 @@ impl OptionDef {
         }
     }
 
-    /// The settings page: `page` when set, else the key's first segment.
     pub fn page_id(&self) -> &str {
         if self.page.is_empty() {
             self.key.split('.').next().unwrap_or("")
@@ -67,7 +63,6 @@ pub struct Options {
     pub defs: Vec<OptionDef>,
     index: HashMap<String, usize>,
     groups: HashMap<String, ()>,
-    /// The settings block and unfenced `zwei.settings` trees as written, and their nested forms.
     user_raw: Map<String, JV>,
     declared_raw: Vec<Map<String, JV>>,
     dotted: bool,
@@ -85,11 +80,9 @@ pub struct Options {
     path: PathBuf,
     backed_up: bool,
     staging: bool,
-    /// A computed entry blocks edits to its descendants. A protected table blocks replacement only.
     protected: HashMap<String, usize>,
     block_keys: HashMap<String, (usize, bool)>,
     block_line: usize,
-    /// Effective values read since the last change.
     cache: std::cell::RefCell<HashMap<String, JV>>,
 }
 
@@ -156,7 +149,6 @@ impl Options {
         self.backed_up = backed_up;
     }
 
-    /// Read the managed settings early and run the rest of init.lua once after package setup.
     pub fn startup(&mut self) -> (String, Option<String>) {
         let result = read_config(&self.path).and_then(|text| {
             self.source = text.clone();
@@ -190,7 +182,6 @@ impl Options {
         self.normalize();
     }
 
-    /// Expand dotted keys in the stored trees, now that more options may be defined.
     fn normalize(&mut self) {
         let mut twice = Vec::new();
         self.user = self.expand(&self.user_raw, &mut twice);
@@ -225,8 +216,6 @@ impl Options {
         self.cache.get_mut().clear();
     }
 
-    /// A settings tree with dotted keys (`["launcher.hotkey"] = …`) nested like `launcher = { hotkey = … }`,
-    /// at any depth. A defined option's value stays whole. When both forms set a key, the more dotted one wins.
     fn expand(&self, raw: &Map<String, JV>, twice: &mut Vec<String>) -> Map<String, JV> {
         let mut out = Map::new();
         self.put_all(&mut out, "", raw, twice);
@@ -267,7 +256,6 @@ impl Options {
             }
             let child = child.as_object_mut().unwrap();
             if self.index.contains_key(&at) {
-                // The rest names an entry of a table option, such as `["search.reserve.files.root"]`.
                 if child.insert(tail.to_string(), value).is_some() {
                     twice.push(full);
                 }
@@ -357,7 +345,6 @@ impl Options {
         self.with(key, JV::clone)
     }
 
-    /// Reads `key`'s effective value without copying it.
     pub fn with<R>(&self, key: &str, f: impl FnOnce(&JV) -> R) -> R {
         if let Some(v) = self.cache.borrow().get(key) {
             return f(v);
@@ -433,7 +420,6 @@ impl Options {
         Ok(value)
     }
 
-    /// Rename an item and its hotkeys, aliases and favorites in one file replacement.
     pub fn set_many(&mut self, values: &Map<String, JV>) -> Result<(), String> {
         if values.len() < 2 {
             if let Some((key, value)) = values.iter().next() {
@@ -723,7 +709,6 @@ impl Options {
         );
     }
 
-    /// The settings-block line of `key`, and whether code there computes it or a table holding it.
     fn block_key(&self, key: &str) -> Option<(usize, bool)> {
         let mut found = self
             .protected
@@ -752,7 +737,6 @@ impl Options {
         }
     }
 
-    /// Keys in the settings block that no option claims, and values that fail validation.
     pub fn problems(&self) -> Vec<String> {
         fn leaves(o: &Options, prefix: &str, node: &Map<String, JV>, out: &mut Vec<String>) {
             for (k, v) in node {
@@ -800,7 +784,6 @@ impl Options {
                 threshold = old[..r.end].lines().count();
                 format!("{}{}{}", &old[..r.start], block, &old[r.end..])
             } else {
-                // Keep a script's BOM and interpreter directive at the beginning of the file.
                 let bom = usize::from(old.starts_with('\u{feff}')) * 3;
                 let start = if old[bom..].starts_with("#!") {
                     old[bom..].find('\n').map_or(old.len(), |i| bom + i + 1)
@@ -827,7 +810,6 @@ impl Options {
             if old_line > threshold {
                 loc.line = loc.line.saturating_add_signed(delta);
             }
-            // Other edits to init.lua may have relocated code since it ran.
             if let Some(span) = &loc.literal {
                 let now = self.source.lines().nth(loc.line.saturating_sub(1));
                 if now != previous.lines().nth(old_line.saturating_sub(1))
@@ -877,7 +859,6 @@ impl Options {
         let path = resolved_config(&self.path)?;
         let dir = path.parent().ok_or("Missing configuration directory")?;
         let directory = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        // Serialize cooperating headless editors across the atomic file replacement.
         if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(format!(
                 "Cannot lock {}: {}",
@@ -941,12 +922,11 @@ impl Options {
         }
         let tree = JV::Object(prep(self, values, "", redact));
         format!(
-            "{FENCE_BEGIN} (edited by Settings and `zwei config`)\nzwei.settings {}\n{FENCE_END}\n",
+            "{FENCE_BEGIN}\nzwei.settings {}\n{FENCE_END}\n",
             render(&tree, "", "  ", false)
         )
     }
 
-    /// Hash of everything the generated option types depend on.
     pub fn stamp(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1063,7 +1043,6 @@ impl Options {
         }
     }
 
-    /// Project a theme without changing the live option cache or notifying watchers.
     pub fn projection(
         &self,
         theme: Option<&str>,
@@ -1491,9 +1470,6 @@ pub fn lua_value(out: &mut String, v: &JV, depth: usize) {
     }
 }
 
-// Settings block: parse `zwei.settings { … }` with byte spans and edit it in place,
-// so comments, order and hand formatting survive and computed values are never rewritten.
-
 type Span = std::ops::Range<usize>;
 
 #[derive(Debug)]
@@ -1545,7 +1521,6 @@ impl<'a> Block<'a> {
         self.toks.get(k).map_or("", |t| &self.src[t.start..t.end])
     }
 
-    /// The last `zwei.settings { … }` or `zwei.settings({ … })` table in the block.
     fn root(src: &'a str) -> Option<(Block<'a>, Tbl)> {
         let mut b = Block::new(src);
         let k = (0..b.toks.len()).rev().find(|&k| {
@@ -1673,7 +1648,6 @@ impl<'a> Block<'a> {
         self.src[self.line_start(at)..at].trim().is_empty()
     }
 
-    /// End of the line after `at` when only blanks and a line comment follow, else `None`.
     fn rest_of_line(&self, at: usize) -> Option<usize> {
         let tail = &self.src[at..];
         let blank = tail.len() - tail.trim_start_matches([' ', '\t', '\r']).len();
@@ -1712,7 +1686,6 @@ impl<'a> Block<'a> {
             .any(|c| c.start > t.open && c.start < t.close && !except.contains(&c.start))
     }
 
-    /// Start of the comment lines directly above the line at `at`.
     fn lead(&self, t: &Tbl, at: usize) -> usize {
         let mut start = self.line_start(at);
         while start > t.open + 1 {
@@ -1736,7 +1709,6 @@ fn short(s: &str) -> bool {
     !s.contains('\n') && s.len() <= 72
 }
 
-/// Lua for a setting value: sorted keys, short lists on one line, nested tables one entry per line.
 fn render(v: &JV, indent: &str, unit: &str, inline: bool) -> String {
     let inner = format!("{indent}{unit}");
     match v {
@@ -1910,7 +1882,6 @@ impl Block<'_> {
         line: &dyn Fn(usize) -> usize,
     ) -> Result<Change, String> {
         let unit = self.unit(t);
-        // The entry that holds the key, as `expand` resolves it: the most dotted match, then the last one.
         let found = t
             .entries
             .iter()
@@ -1925,7 +1896,6 @@ impl Block<'_> {
             let Some(v) = v else {
                 return Ok(Change::Same);
             };
-            // Follow the block's form: dotted when a sibling already spells this table that way.
             let head = format!("{}.", segs[0]);
             let dotted = t
                 .entries
@@ -1985,7 +1955,6 @@ impl Block<'_> {
     }
 }
 
-/// Literal values of a parsed table, keyed by dotted path, plus each path's line offset and whether code computes it.
 fn walk_block(t: &Tbl, prefix: &str, out: &mut Vec<(String, usize, Option<JV>)>) {
     for e in &t.entries {
         let Some(k) = &e.key else { continue };
@@ -2136,7 +2105,6 @@ fn edit_block(
     Ok(out)
 }
 
-/// Empty tables compare equal whether they came from a list or a map.
 fn norm(v: &JV) -> JV {
     match v {
         JV::Object(o) if o.is_empty() => JV::Array(Vec::new()),

@@ -3,7 +3,6 @@ import CZwei
 import Darwin
 import ServiceManagement
 
-/// Responder actions AppKit's text views and undo managers implement, named for `#selector`.
 @objc protocol EditActions {
     func undo(_ sender: Any?)
     func redo(_ sender: Any?)
@@ -146,7 +145,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         Settings.shared.changed(key)
     }
 
-    /// Registers or clears Open at Login; re-registers when the app now runs from another path than it registered from.
     static func login(_ on: Bool) throws {
         let svc = SMAppService.mainApp, key = "zwei.loginPath", here = Bundle.main.bundlePath
         let moved = UserDefaults.standard.string(forKey: key).map { $0 != here } ?? false

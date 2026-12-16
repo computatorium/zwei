@@ -1,4 +1,3 @@
-//! Pure ranking: no Lua, no I/O.
 use super::{Item, Source};
 use crate::frecency::{Frecency, Learned};
 use crate::state::Client;
@@ -9,7 +8,6 @@ use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
-/// Ranking knobs, from the `search.*` options.
 #[derive(Clone)]
 pub struct Tuning {
     pub substring: bool,
@@ -39,7 +37,6 @@ impl Default for Tuning {
     }
 }
 
-/// Match quality for a one-letter typo: below most real matches, above nothing.
 const TYPO: f32 = 0.6;
 
 pub(super) fn weight(w: f64) -> Option<f32> {
@@ -133,7 +130,6 @@ impl Pattern {
         (q >= self.strictness).then_some(q)
     }
 
-    /// Each word may match the title or the keywords.
     fn text_quality(&self, item: &Item, m: &mut Matcher) -> Option<f32> {
         let mut total = 0.0;
         for atom in &self.atoms {
@@ -162,14 +158,12 @@ impl Pattern {
         out.dedup();
     }
 
-    /// The whole text names this item outright: an exact alias, or its words start the title's words in order.
     pub fn strong(&self, item: &Item) -> bool {
         !item.disabled
             && (self.alias_match(item) == AliasMatch::Exact
                 || word_match(&self.words, &title(item), true))
     }
 
-    /// One word typed with an initial per title word, such as "fm" for Find My.
     fn initials(&self, title: &str) -> bool {
         let [w] = self.words.as_slice() else {
             return false;
@@ -184,7 +178,6 @@ impl Pattern {
             })
     }
 
-    /// A single word of four or more letters one edit away from a title word or its start, first letter kept.
     fn typo(&self, item: &Item) -> bool {
         if !self.typos {
             return false;
@@ -240,7 +233,6 @@ fn starts_with(s: &str, lower: &str) -> bool {
     }
 }
 
-/// Split at punctuation and at a capital following a lowercase letter.
 fn words(mut s: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
@@ -258,7 +250,6 @@ fn words(mut s: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Each query word starts a later title word; `anchored` pins the first to the title's first word.
 fn word_match(q: &[String], title: &str, anchored: bool) -> bool {
     let mut words = words(title);
     for (n, w) in q.iter().enumerate() {
@@ -275,7 +266,6 @@ fn word_match(q: &[String], title: &str, anchored: bool) -> bool {
     !q.is_empty()
 }
 
-/// At most one substitution, insertion, deletion or swap of neighbours apart.
 fn near(a: &[u8], b: &[u8]) -> bool {
     let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     if b.len() - a.len() > 1 {
@@ -334,7 +324,6 @@ fn top(hits: &mut Vec<Hit>, n: usize, compare: &impl Fn(&Hit, &Hit) -> Ordering)
     hits.sort_unstable_by(compare);
 }
 
-/// Everything a rooted empty-query ranking depends on.
 #[derive(PartialEq)]
 pub struct EmptyKey {
     pub client: usize,
@@ -342,7 +331,6 @@ pub struct EmptyKey {
     pub suggestions: usize,
     pub browse: bool,
     pub frecency: (u64, u64),
-    /// Per active source: vector position, uid, static load time and dynamic revision.
     pub sources: Vec<(usize, u64, Option<std::time::Instant>, u64)>,
 }
 
@@ -356,7 +344,6 @@ pub struct Scope<'a> {
     pub limit: usize,
     pub browse: bool,
     pub tune: &'a Tuning,
-    /// Per-source weight overrides, indexed like `sources`.
     pub weights: &'a [Option<f32>],
     pub priorities: &'a [usize],
     pub reserves: &'a [usize],
@@ -596,7 +583,6 @@ pub fn rank(
             remaining = remaining.saturating_sub(1);
         }
         if hits.len() > scope.limit {
-            // Redistribute unused slots from small or empty sources.
             counts.sort_unstable();
             let mut cap = 4;
             for (i, &n) in counts.iter().enumerate() {

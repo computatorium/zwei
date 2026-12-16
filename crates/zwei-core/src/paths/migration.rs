@@ -1,4 +1,3 @@
-//! Retire the pre-0.3 settings once, keeping the user's Lua recoverable.
 use super::{home, rename_excl, Paths};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
@@ -13,14 +12,12 @@ struct ConfigLock(File);
 
 impl Drop for ConfigLock {
     fn drop(&mut self) {
-        // A concurrent fork can keep another descriptor alive until exec.
         unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 
 fn config_lock(dir: &Path) -> io::Result<ConfigLock> {
     let file = File::open(dir)?;
-    // Share the directory lock with Settings and headless config edits.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -138,7 +135,6 @@ fn retire(dir: &Path, bin: &Path) -> io::Result<Option<PathBuf>> {
         let _ = fs::remove_dir(&backup);
         return Err(e);
     }
-    // macOS can deny access to Trash. Keep the private recovery folder in place then.
     let _ = fs::DirBuilder::new().mode(0o700).create(bin);
     let dest = bin.join(name);
     if bin
@@ -184,7 +180,6 @@ impl Paths {
         Ok(())
     }
 
-    /// Covers drag installs and updates placed by the old app's helper.
     pub(crate) fn migrate_installed_app(&self) -> io::Result<Option<PathBuf>> {
         if std::env::var_os("ZWEI_RUNTIME").is_some()
             || !std::env::current_exe().is_ok_and(|p| installed(&p))
@@ -194,7 +189,6 @@ impl Paths {
         self.migrate(crate::VERSION, None, true)
     }
 
-    /// Call after a verified bundle has replaced the old one and the old writer has exited.
     pub fn migrate_config(
         &self,
         version: &str,
@@ -435,7 +429,6 @@ mod tests {
         fs::write(&keep, "safe").unwrap();
         symlink(&keep, dir.join(MARK)).unwrap();
         assert!(p.upgrade().is_err());
-        // Simulate the marker path becoming occupied after both files were moved.
         assert!(retire(dir, &p.home.join(".Trash")).is_err());
         assert_eq!(fs::read(keep).unwrap(), b"safe");
         assert_eq!(fs::read(&p.paths.init_lua).unwrap(), b"old");

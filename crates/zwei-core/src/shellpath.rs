@@ -1,4 +1,3 @@
-//! PATH for spawned commands: the login shell's, cached in `<state>/path`, plus common tool dirs.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::RwLock;
@@ -6,7 +5,6 @@ use std::time::{Duration, Instant};
 
 static PATH: RwLock<String> = RwLock::new(String::new());
 
-/// Tool dirs that shells usually add, kept when they exist.
 const DIRS: &[&str] = &[
     "/opt/homebrew/bin",
     "/opt/homebrew/sbin",
@@ -63,8 +61,6 @@ fn merge(login: &str, base: &str, extras: &str) -> String {
         .join(":")
 }
 
-/// The cache stores login and optional tool directories separately so each
-/// process keeps its own inherited PATH between them.
 pub fn init(state: &Path, refresh: bool) {
     let cache = state.join("path");
     let cached = std::fs::read_to_string(&cache).unwrap_or_default();
@@ -77,7 +73,6 @@ pub fn init(state: &Path, refresh: bool) {
         &base,
         &extras.map(String::from).unwrap_or_else(tools),
     );
-    // SAFETY: called once from Core::new before any other thread reads the environment.
     unsafe { std::env::set_var("PATH", &path) };
     if let Ok(mut p) = PATH.write() {
         *p = path;
@@ -116,7 +111,6 @@ fn shell() -> PathBuf {
         .unwrap_or_else(|| "/bin/zsh".into())
 }
 
-/// The PATH an interactive login shell ends up with, as VS Code resolves it.
 fn login_path(base: &str) -> Option<String> {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
@@ -137,7 +131,6 @@ fn login_path(base: &str) -> Option<String> {
         .ok()?;
     let output = drain(&mut child, read);
     if output.is_none() && matches!(child.try_wait(), Ok(None)) {
-        // SAFETY: signals the shell's own process group before reaping it.
         unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
     }
     let status = child.wait().ok()?;
@@ -167,7 +160,6 @@ fn drain(child: &mut std::process::Child, mut read: impl std::io::Read) -> Optio
             }
             Ok(n) => out.extend_from_slice(&buf[..n]),
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                // A descendant may keep the shell's stdout open indefinitely.
                 if child.try_wait().ok()?.is_some() {
                     break;
                 }

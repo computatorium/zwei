@@ -1,4 +1,3 @@
--- zwei.spans: highlight ranges in the query text, from packages, pushed views and source prefixes.
 local N <const> = _zwei_native
 
 local M = {}
@@ -9,7 +8,6 @@ for _, k in ipairs(M.kinds) do KIND[k] = true end
 
 local owners, views, warned = {}, {}, {}
 
----Highlight root queries with `fn(text) -> spans|nil`; one spanner per owner, replaced when added again.
 function M.add(owner, fn)
   for i, e in ipairs(owners) do
     if e[1] == owner then
@@ -26,7 +24,6 @@ function M.remove(owner)
   end
 end
 
----Highlight the queries of a pushed view.
 function M.view(id, fn) views[id] = fn end
 
 local function collect(out, owner, fn, text, rank)
@@ -51,7 +48,6 @@ local function collect(out, owner, fn, text, rank)
   end
 end
 
--- Earlier spanners win, then longer spans; overlaps are dropped.
 local function merge(list)
   table.sort(list, function(a, b)
     if a[4] ~= b[4] then return a[4] < b[4] end
@@ -70,7 +66,6 @@ local function merge(list)
   return out
 end
 
----Spans for text in the current view: sorted, non-overlapping `{ i, j, kind }`, 1-based inclusive bytes.
 function M.of(text)
   if type(text) ~= "string" or text == "" then return {} end
   local out, id = {}, N.view_id()
@@ -86,7 +81,6 @@ function M.of(text)
   return merge(out)
 end
 
----Flat `{ loc, len, kind, … }` with 0-based UTF-16 offsets, as the host draws them.
 function M.flat(text, spans)
   local out = {}
   if not spans or #spans == 0 then return out end
@@ -116,7 +110,6 @@ function M.flat(text, spans)
   return out
 end
 
----JSON for the host: `[loc,len,"kind",…]`, or nil when there is nothing to draw.
 function M.json(text)
   local f = M.flat(text, M.of(text))
   if #f == 0 then return nil end

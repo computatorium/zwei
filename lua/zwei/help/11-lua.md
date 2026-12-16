@@ -20,6 +20,16 @@ end }
 
 Run **Edit Config** (alias `ec`) to open it. After saving, run `zwei reload`: it prints script errors and exits 1 when there are any. Errors also show under [Problems](problems.md).
 
+To open a folder from the launcher, put this command outside the settings block. Change the path to a folder you use, save, reload and search for **Open Projects**.
+
+```lua
+zwei.command {
+  "Open Projects",
+  icon = "symbol:folder",
+  run = function() zwei.open("~/Projects") end,
+}
+```
+
 ## The settings block
 
 Settings and `zwei config set` write to a fenced `zwei:settings` block in `init.lua`. Don't edit that block by hand. Code outside it wins over the block: a literal assignment such as `zwei.opt.x.y = 5` is edited in place by Settings, while a computed value links back to its line. See [Settings and init.lua](settings.md).
@@ -29,7 +39,7 @@ Settings and `zwei config set` write to a fenced `zwei:settings` block in `init.
 A package is a folder whose `init.lua` returns a table: its name, commands, sources, options, hotkeys, menu bar items and event handlers.
 
 1. Run `zwei pkg new weather`, or **New Package…** in the launcher. It writes `~/.local/share/zwei/plugins/weather/init.lua` and a `.luarc.json` for your editor.
-2. Edit the file, then run `zwei reload`.
+2. Change the greeting in the new file, save and run `zwei reload`. Run the package’s **Say Hello** command to see the new greeting.
 3. Try it with `zwei query <text>`, `zwei run "<title>"` and `zwei eval '<lua>'`.
 
 ```lua

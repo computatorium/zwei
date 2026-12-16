@@ -1,4 +1,3 @@
-//! Subprocesses started by Lua, with bounded output and cancellable lifetimes.
 use super::{from_json, num_field, rt, str_field};
 use crate::state::{ChildPid, Proc, State};
 use mlua::{Function, Lua, Table, Value as LV};
@@ -12,7 +11,6 @@ use std::sync::mpsc;
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Longest line passed on from a child's output.
 const MAX_LINE: usize = 1 << 20;
 const MAX_OUTPUT: usize = 16 << 20;
 
@@ -58,21 +56,17 @@ fn command(cmd: &LV, opts: Option<&Table>) -> mlua::Result<(Command, Option<Vec<
         }
         timeout = num_field(o, "timeout").unwrap_or(0.0);
     }
-    // A timeout must stop everything the command started, so it needs its own group.
     if !terminal() || timeout > 0.0 {
         c.process_group(0);
     }
     Ok((c, stdin, timeout))
 }
 
-/// Whether this process has a terminal. There children stay in its foreground group, so their
-/// password prompts work and Ctrl-C reaches them; elsewhere each leads a group that stops as one.
 fn terminal() -> bool {
     static TTY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TTY.get_or_init(|| std::fs::File::open("/dev/tty").is_ok())
 }
 
-/// A descendant can inherit the pipe. Stop on idle after the child exits.
 fn read_pipe(
     mut pipe: impl Read + AsRawFd,
     pid: &ChildPid,
@@ -87,7 +81,6 @@ fn read_pipe(
     let mut remaining = Duration::from_secs(2);
     loop {
         let exited = pid.exited().then(Instant::now);
-        // SAFETY: pipe owns fd throughout the poll.
         match unsafe { libc::poll(&mut fd, 1, 200) } {
             -1 => {
                 let e = io::Error::last_os_error();
@@ -225,7 +218,6 @@ fn stream(
     })
 }
 
-// Keep ownership until the waiter starts. A pipe or thread setup error must reap the child.
 struct Running {
     child: Child,
     pid: ChildPid,
@@ -427,7 +419,6 @@ pub(super) fn spawn(
     let mut process = Running::start(&mut c).map_err(rt)?;
     let (id, raw_pid) = (st.next_id(), process.child.id());
     let pid = process.pid.clone();
-    // A child that stops reading must not block the caller.
     let stdin = if let Some(mut pipe) = process.child.stdin.take() {
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
         Builder::new()

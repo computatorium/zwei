@@ -1,8 +1,3 @@
-//! Zwei engine: Lua runtime, fuzzy index, options, packages and IPC.
-//!
-//! One `Core` lives on the main thread. The Swift app drives it through
-//! `ffi`; the CLI forwards to a running app over `ipc` or runs a headless
-//! `Core` in-process.
 mod api;
 mod apps;
 mod canvas;
@@ -72,15 +67,12 @@ pub struct Core {
     rx: Receiver<Job>,
 }
 
-/// Held for the duration of every entry from the host. Deferred work
-/// (reload, UI refresh) runs only when the outermost guard drops.
 pub struct Enter<'a>(&'a Core);
 
 impl Drop for Enter<'_> {
     fn drop(&mut self) {
         let st = &self.0.st;
         st.depth.set(st.depth.get().saturating_sub(1));
-        // A panic in settle while unwinding would abort the process.
         if st.depth.get() == 0 && !std::thread::panicking() {
             self.0.settle();
         }
@@ -88,7 +80,6 @@ impl Drop for Enter<'_> {
 }
 
 impl Core {
-    /// Prepare the installed app or bundled CLI before either executes user code.
     pub fn installed(host: Option<HostFn>) -> Result<Rc<Core>, String> {
         let core = Self::new(host);
         match core.st.paths.migrate_installed_app() {
@@ -147,7 +138,6 @@ impl Core {
         if let Some(err) = &self.st.frecency.borrow().read_error {
             self.st.report("usage history", err);
         }
-        // SAFETY: packages are trusted user code and get the full standard library.
         let lua = unsafe { Lua::unsafe_new() };
         let res: mlua::Result<()> = (|| {
             runtime::install(&lua, &self.st.paths)?;
@@ -196,7 +186,6 @@ impl Core {
                 if core.st.epoch.get() != epoch {
                     return;
                 }
-                // On first run the list was empty until this scan finished.
                 if gen != was {
                     if let Err(err) = core.lua_rpc("apps.changed", JV::Null) {
                         core.st.report("apps", &err);
@@ -214,7 +203,6 @@ impl Core {
         self.reload_with_package(None);
     }
 
-    /// Run quit handlers and wait for pending writes, before a headless process exits.
     pub fn shutdown(&self) {
         let _g = self.enter();
         let _ = self.lua_rpc("event", json!({ "name": "zwei.quit" }));
@@ -291,8 +279,6 @@ impl Core {
         }
     }
 
-    /// Run queued background completions, with a time budget so a busy
-    /// repeating timer can't starve the run loop.
     pub fn pump(&self) {
         let _g = self.enter();
         let end = Instant::now() + Duration::from_millis(8);
@@ -320,7 +306,6 @@ impl Core {
         }
     }
 
-    /// Wait for the first result from each active remote query source.
     pub fn query_wait(&self, args: JV, timeout: Duration) -> Result<Out, String> {
         let mut out = self.call(Client::Remote, "query", args.clone())?;
         let end = Instant::now() + timeout;
@@ -341,7 +326,6 @@ impl Core {
             let next = engine::query_activity(&self.st, Client::Remote);
             dirty = true;
             if next.active < activity.active {
-                // A job can invalidate a source, such as when the file index publishes.
                 out = self.call(Client::Remote, "query", args.clone())?;
                 activity = engine::query_activity(&self.st, Client::Remote);
                 dirty = false;
@@ -406,7 +390,6 @@ impl Core {
         }
     }
 
-    /// Deliver background results to a Lua callback. `done` releases it.
     pub fn finish(&self, id: u64, epoch: u64, args: Vec<JV>, done: bool) {
         self.finish_with(id, epoch, args, done, from_json);
     }
@@ -806,7 +789,6 @@ impl Core {
                 Ok(j(json!({ "name": name, "enabled": enable })))
             }
             "reload" => {
-                // The CLI and agents read errors next, so they get the reload done first.
                 if matches!(client, Client::Remote) {
                     st.reload_pending.set(false);
                     self.reload();
@@ -1013,7 +995,6 @@ impl Core {
         }
     }
 
-    /// Record `target`'s frame. Returns whether it wants another frame.
     pub fn draw(&self, target: &str, w: f64, h: f64, dt: f64) -> bool {
         let _g = self.enter();
         let lua = self.lua();

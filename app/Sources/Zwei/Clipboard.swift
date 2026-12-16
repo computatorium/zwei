@@ -149,7 +149,6 @@ private enum ClipboardImage {
             return url.path
         }
         guard a["_reply"] != nil else { return finish(input().flatMap(save)) }
-        // Fetch one image at a time on the main thread, then encode and write it here.
         queue.async {
             let image = DispatchQueue.main.sync(execute: input).flatMap(save)
             DispatchQueue.main.async { Host.reply(a, finish(image)) }
@@ -185,7 +184,6 @@ private enum ClipboardImage {
     }
 }
 
-/// An unlock prompt can outlive a focus change. Only paste into the field that requested it.
 private struct PasteTarget {
     let app: NSRunningApplication
     let window: AXUIElement

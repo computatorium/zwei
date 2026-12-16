@@ -43,7 +43,6 @@ local ALIAS <const> = {
 
 local files, list = {}, nil
 
--- POSIX TZ rules, the TZif footer that covers times after the last transition (past 2037 on slim files).
 local function name(s, i)
   if s:sub(i, i) == "<" then
     local j = s:find(">", i, true)
@@ -110,7 +109,6 @@ end
 
 local function leap(y) return y % 4 == 0 and (y % 100 ~= 0 or y % 400 == 0) end
 
--- Local seconds since the epoch when `w` happens in year `y`.
 local function moment(w, y)
   local day
   if w[1] == "J" then day = days(y, 1, 1) + w[2] - 1 + ((leap(y) and w[2] >= 60) and 1 or 0)
@@ -134,7 +132,6 @@ local function ruled(r, t)
   return on and r.dst or r.std
 end
 
--- TZif: https://www.rfc-editor.org/rfc/rfc8536
 local function load(id)
   if files[id] ~= nil then return files[id] end
   local d = id:find("^[%w_+-]+[/%w_+-]*$") and not id:find("..", 1, true) and zwei.fs.read(DIR .. id)
@@ -170,7 +167,6 @@ end
 
 local M = {}
 
----Offset from UTC in seconds and the abbreviation for zone `id` at unix time `t`, or nil.
 function M.offset(id, t)
   local z = load(id)
   if not z or #z.types == 0 then return nil end
@@ -203,7 +199,6 @@ function M.city(id)
   return ((id:match("([^/]+)$") or id):gsub("_", " "))
 end
 
----Every zone in zone.tab: `{id, city, country}`, plus UTC.
 function M.all()
   if list then return list end
   local names = {}
@@ -270,7 +265,6 @@ local function index()
   end
 end
 
----Zones for a city, country, abbreviation or zone name. `loose` also takes city prefixes.
 function M.find(text, loose)
   local q = fold(tostring(text or ""))
   if q == "" then return {} end
@@ -299,7 +293,6 @@ function M._diff(off)
   return string.format("%dh", m // 60) .. (m % 60 == 0 and "" or string.format(" %02dm", m % 60))
 end
 
----What the clock shows in zone `id` at `t`: `{id, city, time, abbr, offset (from here), day (-1, 0, 1), hour, t}`.
 function M.at(id, t)
   t = t or os.time()
   local off, abbr = M.offset(id, t)
@@ -313,7 +306,6 @@ function M.at(id, t)
            day = theirs == mine and 0 or (theirs > mine and 1 or -1), hour = d.hour, t = t, wday = os.date("!%A", there) }
 end
 
--- Resolve a civil timestamp encoded as UTC. Both sides of a transition must round-trip.
 function M._resolve(id, wall)
   local function offset(t) return id and M.offset(id, t) or not id and M.here(t) end
   local lo, hi = wall - 86400, wall + 86400
@@ -332,7 +324,6 @@ function M._resolve(id, wall)
   return times
 end
 
----The unique unix time when the wall clock in zone `id` reads the date and time fields of local time `t`.
 function M.wall(id, t)
   local times = M._resolve(id, t + M.here(t))
   if #times == 1 then return times[1] end

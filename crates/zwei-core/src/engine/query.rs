@@ -96,7 +96,6 @@ pub(super) fn policy(st: &State) -> Rc<Policy> {
     let weights = st.opt("search.weights");
     let reserves = st.opt("search.reserve");
     for (i, s) in sources.iter().enumerate() {
-        // An exact source name takes precedence over a shared display title.
         let named = |key: &str| {
             p.by_name.get(key).map_or_else(
                 || key.eq_ignore_ascii_case(&s.name) || key.eq_ignore_ascii_case(&s.title),
@@ -266,8 +265,6 @@ fn exact_command(lua: &Lua, st: &State, text: &str) -> bool {
     })
 }
 
-/// Whether the whole text names a root item outright, such as "find my" for Find My. A keyword then
-/// stays a word: the normal results show, with its expansion as a row of its own.
 fn direct(lua: &Lua, st: &State, text: &str) -> bool {
     let Some(p) = Pattern::tuned(text.trim(), &tuning(st)) else {
         return false;
@@ -486,7 +483,6 @@ pub fn query(
 
     let tune = tuning(st);
     let current = policy(st);
-    // Providers may add or remove sources while answering.
     if !Rc::ptr_eq(&initial, &current) {
         let mut remap = vec![None; initial.rules.len()];
         for (uid, &old) in &initial.by_uid {
@@ -799,7 +795,6 @@ pub fn query(
     out
 }
 
-/// Highlights for the query text from Lua `zwei._spans`: a JSON array, or nothing.
 fn spans(lua: &Lua, raw: &str) -> Option<String> {
     let zwei: Table = lua.globals().get("zwei").ok()?;
     zwei.get::<LV>("spans").ok()?;

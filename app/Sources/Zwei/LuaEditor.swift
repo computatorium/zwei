@@ -5,8 +5,6 @@ enum LuaHighlight {
 
     struct State: Equatable { var word = "", sym: UInt16 = 0 }
 
-    /// Lexes from line start `from` in `state`. Returns the line starts after `from`, each with its state when it falls
-    /// between tokens; `stop(offset, state)` at such a line start ends early when it returns true.
     static func lex(_ u: [UInt16], from: Int = 0, _ state: State = State(), stop: (Int, State) -> Bool = { _, _ in false })
         -> (spans: [Span], lines: [Int], states: [State?], end: Int) {
         var out: [Span] = [], lines: [Int] = [], states: [State?] = []
@@ -172,7 +170,6 @@ final class CodeView: LuaSemanticTextView {
     var unit = "  "
     private(set) var lines = [0]
     private var spans: [Span] = []
-    /// The text as last lexed and each line start's lexer state (nil inside a long string or comment).
     private var src: [UInt16] = []
     private var states: [LuaHighlight.State?] = [LuaHighlight.State()]
     private var issueLines: [Int: String] = [:]
@@ -209,7 +206,6 @@ final class CodeView: LuaSemanticTextView {
         popup.pick = { [weak self] in self?.accept($0) }
     }
 
-    /// Put the editor in `scroll` with a line-number gutter. Call once.
     func install(in scroll: NSScrollView) {
         scroll.documentView = self
         scroll.hasVerticalScroller = true
@@ -222,7 +218,6 @@ final class CodeView: LuaSemanticTextView {
                                                object: scroll.contentView)
     }
 
-    /// Replace the text without an undo step, keeping the selection where it still fits.
     func setSource(_ s: String) {
         guard !s.utf16.elementsEqual(string.utf16) else { return }
         dismissCompletions()
@@ -280,8 +275,6 @@ final class CodeView: LuaSemanticTextView {
 
     func issue(onLine i: Int) -> String? { issueLines[i] }
 
-    // MARK: colouring
-
     override func didChangeText() {
         super.didChangeText()
         let count = lines.count
@@ -300,7 +293,6 @@ final class CodeView: LuaSemanticTextView {
         gutter?.refresh()
     }
 
-    /// Re-lexes from the first changed line until the lexer state matches the old lex again.
     private func relex(full: Bool) {
         let u = Array(string.utf16), old = src
         src = u
@@ -376,8 +368,6 @@ final class CodeView: LuaSemanticTextView {
         guard let s = span(at: offset) else { return false }
         return [.string, .escape, .comment, .doc, .docTag].contains(s.t) && Int(s.a) < offset
     }
-
-    // MARK: editing keys
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self, !hasMarkedText() else { return super.performKeyEquivalent(with: event) }
@@ -590,8 +580,6 @@ final class CodeView: LuaSemanticTextView {
         }
     }
 
-    // MARK: bracket matching
-
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         if !inserting { dismissCompletions() }
@@ -628,8 +616,6 @@ final class CodeView: LuaSemanticTextView {
         }
         return nil
     }
-
-    // MARK: completion
 
     private func wordBeforeCaret() -> String {
         let r = rangeForUserCompletion
@@ -728,9 +714,6 @@ final class CodeView: LuaSemanticTextView {
         super.viewWillMove(toWindow: newWindow)
     }
 
-    // MARK: settings tables
-
-    /// Key path of the `zwei.settings { … }` table around `offset`, outermost first.
     func settingsPath(at offset: Int) -> [String]? {
         let source = string as NSString
         var i = offset - 1, depth = 0
@@ -765,7 +748,6 @@ final class CodeView: LuaSemanticTextView {
         return nil
     }
 
-    /// The option key being given a value at the caret, inside a settings table or after `zwei.opt.<key> =`.
     private func settingsValueContext() -> [String]? {
         let r = selectedRange()
         let lr = lineRange(r.location)
@@ -825,8 +807,6 @@ final class CodeView: LuaSemanticTextView {
                                  detail: group ? "settings group" : type, doc: doc)
         }
     }
-
-    // MARK: hover
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -917,7 +897,6 @@ final class LuaGutter: NSRulerView {
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
-    /// Numbers only: NSRulerView's own background would cover the glass behind the editor.
     override func draw(_ dirtyRect: NSRect) { drawHashMarksAndLabels(in: dirtyRect) }
 
     func refresh() {

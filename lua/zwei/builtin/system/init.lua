@@ -95,7 +95,6 @@ local function scan()
   return tools
 end
 
--- Command-line tools on the login shell's PATH, rescanned at most once a minute.
 local function tools()
   return zwei.store.cache("system.tools", 60, scan, {
     mem = true, stale = true, on_refresh = function(value) if value then zwei.refresh("shell") end end,

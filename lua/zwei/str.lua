@@ -2,7 +2,6 @@ local N <const> = _zwei_native
 
 local M = {}
 
----Split on `sep` (plain text; `plain = false` makes it a pattern), or on runs of whitespace.
 function M.split(s, sep, plain)
   local out, pos = {}, 1
   if sep == nil then sep, plain = "%s+", false elseif plain == nil then plain = true end
@@ -50,7 +49,6 @@ function M.truncate(s, n)
 end
 
 M.fuzzy = N.fuzzy
----Rank matches in score order, with an optional fourth argument limiting the results.
 M.rank = N.rank
 
 local function words(s)
@@ -80,24 +78,19 @@ local CASES <const> = {
   end,
 }
 
----Change case: upper, lower, title, sentence, slug, snake, kebab, camel, pascal.
 function M.case(s, style)
   local f = CASES[style or "lower"]
   if not f then error("unknown case " .. tostring(style), 2) end
   return f(s)
 end
 
----Grapheme order reversed.
 M.reverse = native("reverse")
----Characters as a reader counts them (grapheme clusters).
 function M.len(s) return tonumber((N.text_transform("chars", s))) end
 
----`1 file`, `2 files`; `many` for irregular plurals.
 function M.plural(n, word, many)
   return n .. " " .. (n == 1 and word or many or (word:find("[sxz]$") or word:find("[cs]h$")) and word .. "es" or word .. "s")
 end
 
----Join the non-empty arguments with `sep`.
 function M.join(sep, ...)
   local out = {}
   for i = 1, select("#", ...) do
@@ -107,7 +100,6 @@ function M.join(sep, ...)
   return table.concat(out, sep)
 end
 
----Collapse whitespace onto one line, truncated to `max` characters.
 function M.oneline(s, max)
   s = tostring(s or "")
   local cut = max and utf8.offset(s, max * 4 + 1)
@@ -123,7 +115,6 @@ function M._excerpt(s, at)
   return (start > 1 and "…" or "") .. M.oneline(s:sub(start, stop - 1), 120)
 end
 
----`512 B`, `1.2 KB`, `3.4 GB` (decimal units, as Finder shows them).
 function M.bytes(n)
   n = tonumber(n) or 0
   if n < 1000 then return math.floor(n) .. " B" end
@@ -133,7 +124,6 @@ function M.bytes(n)
   end
 end
 
----`950`, `1.2k`, `3.4M`.
 function M.compact(n)
   n = tonumber(n) or 0
   local a = math.abs(n)
@@ -143,7 +133,6 @@ function M.compact(n)
   end
 end
 
----A Markdown link with `[`, `]` and `)` escaped.
 function M.mdlink(title, url)
   return "[" .. tostring(title):gsub("[%[%]\\]", "\\%0") .. "](" .. tostring(url):gsub("[()%s]", function(c)
     return string.format("%%%02X", c:byte())
@@ -170,12 +159,9 @@ function M.unhtml(s)
   end))
 end
 
----`s` as one single-quoted shell word.
 function M.shell(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
----`s` as an AppleScript string literal.
 function M.applescript(s) return '"' .. tostring(s):gsub('[\\"]', "\\%0") .. '"' end
 
----A random version 4 UUID, from /dev/urandom.
 function M.uuid()
   local f <close> = assert(io.open("/dev/urandom", "rb"))
   local r = { f:read(16):byte(1, 16) }
@@ -190,7 +176,6 @@ function M.unhex(s) return (s:gsub("%X", ""):gsub("%x%x", function(h) return str
 local HASH <const> = { md5 = { "md5", "-q" }, sha1 = { "shasum", "-a", "1" }, sha256 = { "shasum", "-a", "256" },
                        sha512 = { "shasum", "-a", "512" } }
 
----Hex digest of `s`: md5, sha1, sha256 (default) or sha512.
 function M.hash(s, algo)
   if (not algo or algo == "sha256") and N.sha256 then return M.hex(N.sha256(s)) end
   local argv = HASH[algo or "sha256"]
@@ -209,7 +194,6 @@ local EXTRACT <const> = {
   words = "[%w\128-\255']+",
 }
 
----Every match of a common kind in `s`: urls, emails, numbers, hashtags, mentions, words.
 function M.extract(s, kind)
   local pat = EXTRACT[kind or "urls"] or kind
   local out = {}
@@ -219,7 +203,6 @@ function M.extract(s, kind)
   return out
 end
 
----Parse CSV into rows; with `header`, rows are tables keyed by the first row.
 function M.csv(s, o)
   o = o or {}
   local sep = o.sep ~= "" and o.sep or ","
@@ -262,7 +245,6 @@ function M.csv(s, o)
   return out
 end
 
----Write rows (lists or keyed tables) as CSV.
 function M.tocsv(rows, o)
   o = o or {}
   local sep = o.sep ~= "" and o.sep or ","

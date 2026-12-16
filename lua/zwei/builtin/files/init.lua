@@ -115,7 +115,6 @@ local function cold(text, limit, version, extensions, folders)
   return zwei.worker(SCAN, request) or {}
 end
 
--- A headless engine exits too soon to profit from an index, so it always searches cold.
 local function indexed(text, limit, ctx)
   local version = rules_version
   local name, extensions, folders = filter(text)

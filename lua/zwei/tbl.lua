@@ -107,13 +107,11 @@ local function dig(v, parts, i)
   return v
 end
 
----Value at a dotted path: `"a.b.1"`, JSON style `"$.a.b[0]"` (zero-based) or `"items.*.name"`.
 function M.get(t, path)
   if path == nil or path == "" then return t end
   return dig(t, steps(path), 1)
 end
 
----Set a dotted path, creating tables on the way; returns `t`.
 function M.set(t, path, value)
   local parts = steps(path)
   local cur = t
@@ -198,7 +196,6 @@ end
 function M.min(t, key) return pick(t, key, function(a, b) return a < b end) end
 function M.max(t, key) return pick(t, key, function(a, b) return a > b end) end
 
----Group items by a key or path: `{ [key] = { items… } }`.
 function M.group(t, key)
   local out = {}
   for _, v in ipairs(t) do

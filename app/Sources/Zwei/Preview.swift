@@ -332,7 +332,6 @@ final class MediaView: NSView {
 
     override func layout() {
         super.layout()
-        // insetBy on a smaller rect gives the null rect, whose infinite origin AutoLayout rejects.
         guard bounds.width > UI.Space.l * 2, bounds.height > UI.Space.m * 2 else { return }
         let r = bounds.insetBy(dx: UI.Space.l, dy: UI.Space.m)
         if let img = poster.image, poster.imageScaling != .scaleNone, img.size.width > 0 {

@@ -12,7 +12,6 @@ local FEATURES <const> = {
   battery = { owner = "monitor", title = "Battery", needs = "host" },
   focus = { owner = "monitor", title = "Focus", needs = "host" },
 }
--- Families for Settings and docs; packages may set their own `group`.
 local FAMILY <const> = {}
 for group, names in pairs {
   Search = { "zwei", "help", "apps", "files", "web", "calc", "text", "nl", "clipboard", "emoji", "workspaces" },
@@ -53,7 +52,6 @@ end
 
 local OPTION_FIELDS <const> = { "type", "title", "choices", "provider", "min", "max", "step", "unit", "group", "order", "page", "tab", "subgroup", "hidden" }
 
--- Choices that name an app kit show its title ("iTerm", not "Iterm").
 local function titled(choices)
   if type(choices) ~= "table" then return choices end
   local out = {}
@@ -379,7 +377,6 @@ function M.get(name)
   return packages[name] or (f and packages[f.owner])
 end
 
----The title of the enabled source a prefix such as `'` opens.
 function M.prefix_title(prefix)
   for _, name in ipairs(order) do
     local p = packages[name]
@@ -411,7 +408,6 @@ function M.list()
   return out
 end
 
--- Command ids from earlier releases, so saved hotkeys, aliases and links keep working.
 local RENAMED <const> = {
   ["chrome.chrome_search_tabs"] = "kits.search_tabs",
   ["chrome.chrome_search_history"] = "browsers.search_browser_history",
@@ -478,7 +474,6 @@ function M._run_wait(name, args, ctx)
   return invoke(e, true, true, args)
 end
 
---- The command's title and a function that runs it, or nil and why not.
 function M.lookup(name, args)
   local e = find(name)
   if not e then return require("zwei.flow.commands").lookup(name, args) end
@@ -499,7 +494,6 @@ end
 
 function M.commands() return commands end
 
----Install a package from a git URL or folder; replies once done and reloads.
 function M.install(source) return zwei._rpc["pkg.install"] { source = source } end
 function M.remove(name) return zwei._rpc["pkg.remove"] { name = name } end
 
@@ -569,9 +563,7 @@ function M.boot(init, enable, owner)
   local reserved, builtins, plugins = { user = true }, N.packages(), N.pkg_list()
   for _, name in ipairs(builtins) do builtin[name], reserved[name] = true, true end
   for name in pairs(FEATURES) do reserved[name] = true end
-  -- Register kit and secret requirements before the first package checks them.
   require "zwei.kit"
-  -- These definitions live for the entire session. Resume collection before loading plugins.
   local collecting = collectgarbage("isrunning")
   if collecting then collectgarbage("stop") end
   for _, name in ipairs(builtins) do

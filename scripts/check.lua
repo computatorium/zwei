@@ -21,8 +21,14 @@ assert(calls == 1)
 reply({ ok = true, json = function() return { date = "2026-01-02", base = "EUR", rates = { USD = 2 } } end })
 assert(pad()[3].plain == "30.00" and pad("€3 in USD")[1].plain == "6.00" and calls == 1)
 zwei.pop()
-assert(zwei.kit.types() == zwei.fs.read("lua/types/kit.lua"), "Regenerate lua/types/kit.lua")
-assert(zwei.flow.types() == zwei.fs.read("lua/types/zwei/flow.lua"), "Regenerate lua/types/zwei/flow.lua")
+local function reference(name)
+  local src = assert(zwei.fs.read("lua/zwei/help/types/" .. name .. ".luadoc"))
+  assert(src == zwei.fs.read(root .. "/data/types/" .. name .. ".lua"), "Missing or stale types for " .. name)
+  return src
+end
+for _, name in ipairs { "zwei", "gfx", "bar", "zwei/designer" } do reference(name) end
+assert(zwei.kit.types() == reference("kit"), "Regenerate kit.luadoc")
+assert(zwei.flow.types() == reference("zwei/flow"), "Regenerate zwei/flow.luadoc")
 
 local function intent(text, id)
   local m = assert(zwei.nl.intent(text), text)

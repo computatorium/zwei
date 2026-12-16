@@ -9,7 +9,6 @@ end
 local function osa(script) return zwei.auto.osa(script, { timeout = 5 }) end
 
 local bin
----Path of the zwei command: the app's bundled helper, else PATH.
 function M.cli()
   if bin then return bin end
   local bundle = not zwei.headless and N.host("app.bundle", {})
@@ -18,7 +17,6 @@ function M.cli()
   return bin
 end
 
----Run the zwei command with `args`: its stdout, or nil and the error. `o` goes to `zwei.proc.run` (60 s timeout).
 function M.zwei(args, o)
   local b = M.cli()
   if not b then return nil, "Needs the zwei command" end
@@ -111,8 +109,6 @@ function M.bluetooth(on)
   return text == "1"
 end
 
----Step the display brightness ("up"/"down"), or set it to 0–1. Returns the level when the
----`brightness` command line tool is installed.
 function M.brightness(v)
   local cli = N.which("brightness")
   if type(v) == "number" and cli then
@@ -126,12 +122,10 @@ function M.brightness(v)
   if cli then return tonumber(sh({ cli, "-l" }).stdout:match("brightness (%d[%d.]*)")) end
 end
 
----Turn a Focus (Do Not Disturb) on or off through a Shortcut, which receives "on" or "off".
 function M.focus(on, shortcut)
   return zwei.auto.shortcut(shortcut or "Set Focus", on and "on" or "off")
 end
 
----Current location `{lat, lon}` from the CoreLocationCLI tool, when installed.
 function M.location()
   local cli = N.which("CoreLocationCLI")
   if not cli then return nil, "Needs CoreLocationCLI (brew install corelocationcli)" end

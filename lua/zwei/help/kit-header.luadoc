@@ -1,0 +1,201 @@
+---@meta
+
+---@alias zwei.KitParamType "string"|"number"|"bool"|"enum"|"file"|"url"|"date"|"duration"
+
+---@class zwei.KitParam
+---@field [1] string name
+---@field [2] zwei.KitParamType?
+---@field [3] string? title
+---@field default any?
+---@field opt boolean? optional
+---@field choices string[]? for enum
+---@field hint string? placeholder shown when prompting
+---@field dir boolean? file params that expect a folder
+---@field secret boolean? use a private input prompt
+
+---@class zwei.KitAction
+---@field [1] string name (a Lua identifier)
+---@field [2] string? title
+---@field params zwei.KitParam[]?
+---@field returns string? what run returns
+---@field summary string?
+---@field needs zwei.Needs? extra requirement on top of the kit's
+---@field icon zwei.Icon?
+---@field keywords string[]?
+---@field ttl number? sources: seconds before a launcher source reloads
+---@field secret boolean? result goes to the concealed clipboard in App Actions
+---@field confirm (string|fun(p: table): string?)? a confirmation prompt in the launcher
+---@field item fun(row: any): zwei.Item? sources: turns a row into a launcher item
+---@field row_type "string"|"table"|nil source row type for generated annotations
+---@field run fun(p: table): any receives params by name, already coerced
+
+---@class zwei.KitSpec
+---@field name string identifier, used as zwei.kit.<name>
+---@field title string?
+---@field app string|string[]? bundle id(s); any installed one makes the kit available
+---@field cli string? command on PATH; enough on its own when there is no app
+---@field needs zwei.Needs? extra requirement for the whole kit
+---@field icon zwei.Icon? defaults to the app icon
+---@field group string? section in listings
+---@field summary string?
+---@field url string? download page offered when unavailable
+---@field actions zwei.KitAction[]?
+---@field sources zwei.KitAction[]? actions that return searchable lists
+
+---@class zwei.KitInfo
+---@field name string
+---@field title string
+---@field icon zwei.Icon
+---@field group string
+---@field summary string?
+---@field available boolean
+---@field reason string? why it is unavailable
+---@field actions integer
+
+---@class zwei.KitParamMeta
+---@field name string
+---@field type zwei.KitParamType
+---@field title string
+---@field optional boolean
+---@field default any?
+---@field choices string[]?
+---@field hint string?
+---@field dir boolean?
+---@field secret boolean?
+
+---@class zwei.KitActionMeta
+---@field name string
+---@field title string
+---@field kind "action"|"source"
+---@field list boolean true for sources
+---@field summary string?
+---@field returns string?
+---@field secret boolean?
+---@field needs zwei.Needs?
+---@field params zwei.KitParamMeta[]
+
+---@class zwei.KitMeta
+---@field name string
+---@field title string
+---@field icon zwei.Icon
+---@field group string
+---@field summary string?
+---@field apps string[] bundle ids
+---@field cli string?
+---@field url string?
+---@field needs zwei.Needs?
+---@field available boolean
+---@field reason string?
+---@field actions zwei.KitActionMeta[]
+
+---App and tool automation. `zwei.kit.<name>.<action>(...)` takes params positionally or as one table.
+---Inside a task it returns the result; outside one it starts a task and returns it unless it finished at once.
+---Calling an action whose app or tool is missing raises an error with the reason.
+---@class zwei.kit
+%s
+local kit = {}
+
+---Register or replace a kit.
+---@param spec zwei.KitSpec
+---@return table
+function kit.define(spec) end
+---The kit, or nil when there is no kit with this name.
+---@return table?
+function kit.get(name) end
+---Every kit with its availability on this Mac, grouped.
+---@return zwei.KitInfo[]
+function kit.list() end
+---Names of the kits in a group ("Browsers", "Editors", "Terminals"…), loading only those.
+---@return string[]
+function kit.members(group) end
+---The kit for the user's editor or terminal: the setting, else the first installed one.
+---nil and the chosen app when it has no kit; nil, nil and a reason when there is none.
+---@param kind "editor"|"terminal"
+---@return string?, string?, string?
+function kit.choose(kind, want) end
+---Run a command (argv is quoted) in the user's terminal, or open a window at `o.dir`; see `zwei.term`.
+function kit.term(cmd, o) end
+---Open a file in the user's editor, at `line` when it can; see `zwei.edit`.
+function kit.edit(path, line) end
+---Available kits, or whether one kit is available.
+---@overload fun(name: string): boolean, string?
+---@return zwei.KitInfo[]
+function kit.available() end
+---Plain metadata (no functions) for every kit, or one kit; used by the workflow editor.
+---@overload fun(name: string): zwei.KitMeta?
+---@return zwei.KitMeta[]
+function kit.meta() end
+---Run an action with named params.
+---@param name string
+---@param action string
+---@param params table?
+function kit.run(name, action, params) end
+---A launcher command for an action; prompts for missing params and shows the result.
+---@param o {title: string?, icon: zwei.Icon?, subtitle: string?, keywords: string[]?, alias: string|string[]?, params: table?, ask: string[]?, defaults: table<string, any>?, done: string?, copy: boolean?}?
+---@return zwei.Command
+function kit.command(name, action, o) end
+---A launcher source for a kit source.
+---@param o {name: string?, title: string?, icon: zwei.Icon?, prefix: string?, root: boolean?, weight: number?, ttl: number?, params: table?, query: string?, min_query: integer?, debounce: number?}?
+---@return zwei.Source
+function kit.source(name, src, o) end
+---Launcher items for a kit source; errors become one disabled item.
+---@return zwei.Item[]
+function kit.items(name, src, params) end
+---Push a live list view for a kit source (a search field when it takes `query`).
+function kit.browse(name, src, params, o) end
+---The App Actions view: pick a kit, then an action. With a name, that kit's actions.
+---@return zwei.View
+function kit.view(name) end
+---LuaLS annotations for every kit.
+---@return string
+function kit.types() end
+
+---Helpers for writing kits: the library calls with `check = true`, so they raise on failure.
+---@class zwei.kit.util
+kit.util = {}
+---@param script string AppleScript; extra args reach `on run argv`
+---@return string
+function kit.util.osa(script, ...) end
+---@param script string JXA function body; extra args are `argv`
+---@return any
+function kit.util.jxa(script, ...) end
+---@return string stdout
+function kit.util.sh(argv, o) end
+---@return string stdout and stderr combined
+function kit.util.exec(argv, o) end
+---@return any decoded JSON stdout; {} when empty
+function kit.util.json(argv, o) end
+---@return any[] one decoded value per line
+function kit.util.jsonl(argv, o) end
+---`open -b id target`
+function kit.util.open(id, target) end
+---@return boolean
+function kit.util.running(bundle_id) end
+---@generic T
+---@param v T?
+---@param msg string raised when `v` is nil or false
+---@return T
+function kit.util.need(v, msg) end
+---@return string argument for the `mkdate` AppleScript handler in kit.util.DATE
+function kit.util.asdate(unix) end
+---@param keys string[]
+---@return table[] records split on \30 and \31
+function kit.util.rows(out, keys) end
+---Keychain secret shared by kits (`zwei.store.secret(key, value, {ns = "kit"})`); `secret:<key>` works in needs.
+---@return string?
+function kit.util.secret(key, value) end
+---`zwei.term(cmd, {dir, app})`.
+function kit.util.term(cmd, dir, app) end
+---@return string a free path next to `path` with a new extension
+function kit.util.sibling(path, ext, tag) end
+---@return string[] non-empty lines
+function kit.util.lines(s) end
+---@return string `cmd` run in `dir`: `cd dir && cmd`
+function kit.util.cdline(cmd, dir) end
+---Playback actions (play, pause, toggle, next, prev, now, volume) for a scriptable player app.
+---@param extra {[1]: string, [2]: string}[]? `{field, AppleScript on track t}` that `now` also returns
+---@param o {tracks: boolean?, ms: boolean?}? `tracks = false` drops next/prev; `ms`: durations in milliseconds
+---@return table[] actions
+function kit.util.player(id, extra, o) end
+---@type string AppleScript `mkdate(s)` handler
+kit.util.DATE = ""

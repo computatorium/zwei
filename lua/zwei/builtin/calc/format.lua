@@ -1,4 +1,3 @@
--- Number and quantity formatting: rounding, grouping, scientific form, fractions, radixes.
 local U <const> = require "zwei.builtin.calc.units"
 local P <const> = require "zwei.builtin.calc.parse"
 
@@ -15,7 +14,6 @@ local function trim(s)
   return s == "-0" and "0" or s
 end
 
----Copyable text: no grouping, "." decimal, e-notation past 1e15 and below 1e-6.
 function M.plain(x, o)
   if not finite(x) then return tostring(x) end
   local sig, places = o.sig or 15, o.places or 10
@@ -43,7 +41,6 @@ function M.group(s, o)
   return sign .. int .. (comma and frac:gsub("^%.", ",") or frac)
 end
 
----Display text: grouped, locale decimal, "1.5 × 10²⁰".
 local function pretty(s, o)
   local m, e = s:match("^(.-)e(.*)$")
   if m then return M.group(m, o) .. " × 10" .. e:gsub(".", SUP) end
@@ -103,7 +100,6 @@ local function opts(q, o)
   return o
 end
 
----Text for a quantity: { title = "5.90551 feet", plain = "5.90551", short = "5.90551 ft" }.
 function M.quantity(q, o)
   o = opts(q, o)
   if q.pct then
@@ -123,7 +119,6 @@ function M.quantity(q, o)
   return { title = shown .. " " .. name, plain = plain, short = plain .. " " .. sym, value = q.n, unit = sym }
 end
 
----Mixed units, largest first: "5 feet 10.0787 inches".
 function M.mixed(v, defs, o)
   o = setmetatable({ places = math.min(o.places or 10, 2) }, { __index = o })
   local sign, rest = v < 0 and "-" or "", math.abs(v)
@@ -160,7 +155,6 @@ local function kind(q)
   return k and k.name or "unit"
 end
 
--- The counterpart shown next to a quantity: kilometers for miles, Fahrenheit for Celsius.
 local function counterpart(q)
   if not q.u then return nil end
   local d = #q.u == 1 and q.u[1].p == 1 and q.u[1].d or U.find(U.sym(q.u))
@@ -177,7 +171,6 @@ local function finish(rec, q, r)
   return rec
 end
 
----Display record for an evaluation: { title, plain, short, value, unit?, subtitle?, kind }.
 function M.result(r, o)
   local q = r.q
   if not finite(q.n) or (r.mixed and not finite(r.v)) then return nil end
@@ -241,7 +234,6 @@ local function duration(v, o)
   return #defs > 1 and M.mixed(v, defs, o) or nil
 end
 
----Other ways to show a result: every unit of its kind, or number formats.
 function M.alternatives(rec, o)
   local q, out = rec.q, {}
   local function add(name, title, plain, id)

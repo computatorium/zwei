@@ -1,5 +1,3 @@
-//! `zwei.db`: SQLite through the system libsqlite3. Each connection lives on
-//! its own thread, so queries never block the Lua thread when run in a task.
 use crate::state::State;
 use mlua::{AnyUserData, Function, Lua, Table, UserData, Value as LV};
 use std::collections::{HashMap, VecDeque};
@@ -111,7 +109,6 @@ impl Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        // SAFETY: statements and the handle belong to this connection only.
         unsafe {
             for (_, s) in self.cache.drain() {
                 sqlite3_finalize(s);
@@ -145,7 +142,6 @@ fn errmsg(db: *mut sqlite3) -> String {
     if db.is_null() {
         return "SQLite did not create a connection".into();
     }
-    // SAFETY: sqlite returns a valid C string for a live handle.
     unsafe {
         CStr::from_ptr(sqlite3_errmsg(db))
             .to_string_lossy()
@@ -309,7 +305,6 @@ fn backup(src: &Path, dst: &Path, flags: c_int) -> Result<(), String> {
     if let Some(e) = &to.err {
         return Err(e.clone());
     }
-    // SAFETY: both connections outlive the backup, which is finished exactly once.
     unsafe {
         sqlite3_busy_timeout(from.db, 100);
         sqlite3_busy_timeout(to.db, 100);
@@ -336,7 +331,6 @@ fn backup(src: &Path, dst: &Path, flags: c_int) -> Result<(), String> {
 }
 
 fn copy_snapshot(src: &Path, dst: &Path) -> Result<Signature, String> {
-    // Some apps hold SQLite's exclusive lock. Copy their files only if the source stays put.
     use std::fs::{File, OpenOptions};
     use std::os::unix::fs::OpenOptionsExt;
     let copy = |from: &Path, to: &Path| {
@@ -416,7 +410,6 @@ fn open_file(file: &Path, flags: c_int) -> Conn {
         c.err = Some("bad path".into());
         return c;
     };
-    // SAFETY: plain FFI open; the handle is owned by `c`.
     let rc = unsafe {
         sqlite3_open_v2(
             cname.as_ptr(),
@@ -429,7 +422,6 @@ fn open_file(file: &Path, flags: c_int) -> Conn {
         c.err = Some(format!("can't open {}: {}", file.display(), errmsg(c.db)));
         return c;
     }
-    // SAFETY: live handle.
     unsafe { sqlite3_busy_timeout(c.db, 3000) };
     c
 }
@@ -477,7 +469,6 @@ enum Mode {
 }
 
 fn bind(s: *mut stmt, p: &Params) -> Result<(), String> {
-    // SAFETY: `s` is a prepared statement; values are copied (TRANSIENT).
     unsafe {
         let n = sqlite3_bind_parameter_count(s);
         for i in 1..=n {
@@ -512,7 +503,6 @@ fn bind(s: *mut stmt, p: &Params) -> Result<(), String> {
 }
 
 fn column(s: *mut stmt, i: c_int) -> Val {
-    // SAFETY: called on a statement positioned on a row.
     unsafe {
         match sqlite3_column_type(s, i) {
             1 => Val::Int(sqlite3_column_int64(s, i)),
@@ -546,7 +536,6 @@ fn run(c: &mut Conn, sql: &str, p: &Params, mode: Mode) -> Result<Out, String> {
     let csql = CString::new(sql).map_err(|_| "SQL contains a NUL byte")?;
     let (mut cols, mut rows) = (Vec::new(), Vec::new());
     let mut rest: *const c_char = csql.as_ptr();
-    // SAFETY: statements are prepared, stepped and reset or finalized on this thread.
     unsafe {
         loop {
             let cached = c.cache.get(sql).copied().filter(|_| rest == csql.as_ptr());
@@ -558,7 +547,6 @@ fn run(c: &mut Conn, sql: &str, p: &Params, mode: Mode) -> Result<Out, String> {
                         return Err(errmsg(c.db));
                     }
                     if s.is_null() {
-                        // A stray `;` prepares to nothing; carry on with the rest.
                         if !tail.is_null() && tail != rest && *tail != 0 {
                             rest = tail;
                             continue;
@@ -594,7 +582,6 @@ fn run(c: &mut Conn, sql: &str, p: &Params, mode: Mode) -> Result<Out, String> {
                 match sqlite3_step(s) {
                     ROW => {
                         if mode != Mode::Exec {
-                            // SQLite can recompile a cached statement during the first step.
                             if n == 0 {
                                 n = sqlite3_column_count(s);
                                 let mut names = Vec::with_capacity(n as usize);
@@ -726,7 +713,6 @@ fn mode(s: &str) -> Mode {
     }
 }
 
-/// `db_open` and the blocking `db_run`; workers get these too.
 pub fn install(lua: &Lua, n: &Table) -> mlua::Result<()> {
     n.raw_set(
         "db_open",
@@ -789,9 +775,7 @@ pub fn install(lua: &Lua, n: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `db_run_async`: runs on the connection's thread and calls back on the Lua thread.
 pub fn install_async(lua: &Lua, n: &Table, st: &Rc<State>) -> mlua::Result<()> {
-    // The main thread must not wait on a database; workers keep the blocking `db_run`.
     n.raw_set(
         "db_run",
         lua.create_function(|_, _: mlua::MultiValue| -> mlua::Result<()> {

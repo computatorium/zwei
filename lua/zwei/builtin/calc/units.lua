@@ -1,4 +1,3 @@
--- Units: dimensions, SI and binary prefixes, names, symbols, lookups and naming.
 local M = {}
 
 local BASE <const> = { L = 1, M = 2, T = 3, I = 4, K = 5, N = 6, J = 7, A = 8, B = 9, ["$"] = 10 }
@@ -20,8 +19,6 @@ local function vec(s)
 end
 M.key = function(v) return table.concat(v, ",") end
 
--- { names, symbols, factor to SI }: names are "singular|plural" aliases, the first one shown.
--- si lists the prefixes offered as alternatives; every prefix parses. us marks US and imperial units.
 local KINDS <const> = {
   { "length", "L", best = "mm cm m km|in ft mi",
     { "meter|meters, metre|metres", "m", 1, si = "k c m µ n" },
@@ -215,7 +212,6 @@ local KINDS <const> = {
   },
 }
 
--- ECB reference currencies: names and symbols. Codes parse in any case except where they are words.
 local MONEY <const> = {
   AUD = "australian dollar|australian dollars; A$ AU$", BRL = "brazilian real|brazilian reals, real, reais; R$",
   CAD = "canadian dollar|canadian dollars; C$ CA$", CHF = "swiss franc|swiss francs, franc|francs",
@@ -232,14 +228,12 @@ local MONEY <const> = {
 }
 local WORDY <const> = { try = true }
 
--- Metric and US counterparts shown when a quantity is typed alone.
 local ALT <const> = [[km mi, m ft, cm in, mm in, mi km, ft m, in cm, yd m, nmi km, kg lb, g oz, lb kg, oz g, st kg,
   t ton, ton t, L gal, mL floz, gal L, qt L, pt mL, cup mL, floz mL, tbsp mL, tsp mL, °C °F, °F °C, km/h mph,
   mph km/h, m/s km/h, kn km/h, ft/s m/s, ha acre, acre ha, m² ft², km² mi², ft² m², mi² km², cm² in², in² cm²,
   m³ ft³, ft³ m³, cm³ in³, in³ cm³, mpg L/100km, L/100km mpg, km/L mpg, kcal kJ, kJ kcal, hp kW, kW hp, psi bar,
   bar psi, kPa psi, N·m lbf·ft, lbf·ft N·m, N lbf, lbf N, kg/m³ lb/ft³, lb/ft³ kg/m³]]
 
--- Second meanings, tried when the first one leaves the dimensions unbalanced.
 M.SECOND = { m = "min", f = "ft", pt = "point", oz = "floz", g = "gee", pound = "GBP", pounds = "GBP", t = "tsp" }
 
 local SI <const> = {
@@ -252,7 +246,6 @@ local SI <const> = {
 }
 local BIN <const> = { { "Ki", "kibi", 2 ^ 10 }, { "Mi", "mebi", 2 ^ 20 }, { "Gi", "gibi", 2 ^ 30 }, { "Ti", "tebi", 2 ^ 40 },
                       { "Pi", "pebi", 2 ^ 50 }, { "Ei", "exbi", 2 ^ 60 } }
--- Prefixed forms that read as words or times of day.
 local BLOCK <const> = { am = true, pm = true, at = true, as = true, mt = true }
 local ALIAS <const> = { KB = "kB", mb = "MB", gb = "GB", tb = "TB", pb = "PB", mcg = "µg", kgs = "kg",
                         kms = "km", kilo = "kg", kilos = "kg", mbps = "Mbps", gbps = "Gbps", cms = "cm",
@@ -374,9 +367,7 @@ local function build()
 end
 build()
 
----Unit for a word or symbol; symbols are case-sensitive, names are not.
 function M.find(s) return EXACT[s] or LOWER[s:lower()] end
----Unit for a multi-word name such as "nautical miles".
 function M.phrase(s) return LOWER[s:lower()] end
 function M.kind(key) return KIND[key] end
 function M.alt(d) return ALTS[d.original or d] end
@@ -400,7 +391,6 @@ function M.set_rates(rates)
 end
 M.MONEY = M.key(vec("$"))
 
----Best unit of a kind for a value in SI, preferring the system of `us`.
 function M.best(kind, v, us)
   if not kind.best then
     for _, d in ipairs(kind.list) do
@@ -442,7 +432,6 @@ local function split(u)
   return num, den
 end
 
----Full name, plural unless `one`: "kilometers per hour", "square feet", "degrees Celsius".
 function M.name(u, one)
   local num, den = split(u)
   local out = {}
@@ -460,7 +449,6 @@ local function short(d, p, one)
   return p == 1 and s or s .. (SUP[p] or "^" .. p)
 end
 
----Compact symbol: "km/h", "m²", "kg/(m·s)".
 function M.sym(u, one)
   local num, den = split(u)
   local a, b = {}, {}

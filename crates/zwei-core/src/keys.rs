@@ -1,4 +1,3 @@
-/// Canonical chord: `ctrl+alt+shift+cmd+key`, lowercase.
 pub fn normalize(k: &str) -> String {
     let (mut ctrl, mut alt, mut shift, mut cmd) = (false, false, false, false);
     let mut key = String::new();

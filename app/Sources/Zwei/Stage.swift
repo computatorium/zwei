@@ -236,8 +236,6 @@ final class StageView: NSView {
         return true
     }
 
-    // MARK: tree
-
     private func canvasTarget(_ n: [String: Any]) -> String { "node:\(app):\(n.int("id"))" }
 
     private func make(_ kind: String, _ n: [String: Any]) -> NSView & Node {

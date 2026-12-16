@@ -3,7 +3,6 @@ local task <const> = zwei._task
 
 local M = {}
 
--- Off the main thread inside a task; a direct call elsewhere.
 local function host(op, args)
   if zwei.headless or not task.current() then return N.host(op, args) end
   return task.call(function(done) N.host_async(op, args, done) end)
@@ -50,7 +49,6 @@ local units <const> = {
 }
 
 M.units = units
----Position names in menu order.
 M.positions = { "left", "right", "top", "bottom", "max", "max-width", "max-height", "center", "top-left", "top-right", "bottom-left", "bottom-right",
                 "left-third", "center-third", "right-third", "left-two-thirds", "right-two-thirds", "next-screen",
                 "prev-screen" }

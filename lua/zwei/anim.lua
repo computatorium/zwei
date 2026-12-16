@@ -41,7 +41,6 @@ local function finite(v)
   return type(v) == "number" and v > -math.huge and v < math.huge
 end
 
--- Preserve callback order without shifting the rest of the frame for each completion.
 local function compact()
   if retired * 2 < #active or retired == 0 then return end
   local live = {}

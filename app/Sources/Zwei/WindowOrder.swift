@@ -13,7 +13,6 @@ enum WindowOrder {
         return .wait
     }
 
-    /// Visible windows arrive front to back. Windows on other displays cannot obscure this one.
     static func raised(_ pid: pid_t, _ id: CGWindowID, in list: [[String: Any]]) -> Bool {
         var above: [CGRect] = []
         for item in list {

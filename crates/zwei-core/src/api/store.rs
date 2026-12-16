@@ -1,4 +1,3 @@
-//! Persist Lua stores without retaining a second copy of the JSON in Lua.
 use super::{fail, rt};
 use crate::{conv, state::State, writer};
 use mlua::{Function, Lua, Result, Value as LV};

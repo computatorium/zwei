@@ -300,6 +300,7 @@ function zwei.hide(opts) end
 function zwei.visible() end
 function zwei.toggle() end
 function zwei.reload() end
+---Reload one source or all the commands, sources and menu bar items in a package.
 ---@param name string? source name, or a package name for its commands, sources and bar items; all when nil
 function zwei.refresh(name) end
 ---@param text string? replace the search text
@@ -434,6 +435,7 @@ zwei.option = {}
 function zwei.option.set(key, value, opts) end
 ---@param key string
 function zwei.option.reset(key) end
+---Return the setting or `default` if its package has not defined it.
 ---@param key string
 ---@param default any? returned when the key isn't defined, e.g. its package isn't loaded
 ---@return any
@@ -507,6 +509,7 @@ zwei.proc = {}
 ---@param opts zwei.ProcessOptions?
 ---@return zwei.ProcessResult
 function zwei.proc.run(cmd, opts) end
+---Return stdout on success or `nil, err` on failure. Set `check = true` to raise the error.
 ---@overload fun(cmd: zwei.ProcessCommand, cb: fun(stdout: string?, err: string?)): zwei.Cancel
 ---@overload fun(cmd: zwei.ProcessCommand, opts: zwei.ProcessOptions?, cb: fun(stdout: string?, err: string?)): zwei.Cancel
 ---@param cmd zwei.ProcessCommand
@@ -557,9 +560,11 @@ function zwei.proc.json(cmd, opts) end
 ---@class zwei.fs
 ---For changes, use a path without parent (..) components and name the item without a trailing slash.
 zwei.fs = {}
+---Read the file or its first `max` bytes. Returns `nil, err` on failure.
 ---@param opts {max: integer?}? read at most `max` bytes
 ---@return string? data, string? err
 function zwei.fs.read(path, opts) end
+---Replace the file atomically by default. Use `append = true` to add data or `atomic = false` to write in place.
 ---@param opts {append: boolean?, atomic: boolean?}? replaces the file in one step unless `append` or `atomic = false`
 ---@return boolean? ok, string? err
 function zwei.fs.write(path, data, opts) end
@@ -583,9 +588,11 @@ function zwei.fs.mkdir(path) end
 ---Remove a file, link or empty folder. Use trash for nonempty folders.
 ---@return boolean? ok, string? err
 function zwei.fs.rm(path) end
+---With `exclusive = true`, an existing destination stays intact and the call returns `nil, err, true`.
 ---@param opts {exclusive: boolean?}? fail instead of replacing `b`
 ---@return boolean? ok, string? err, boolean? occupied
 function zwei.fs.move(a, b, opts) end
+---Copy a file. Set `clone = true` to copy a file or folder with metadata using `cp -cpR`.
 ---@param opts {clone: boolean?}? copy folders too, as APFS clones
 ---@return boolean? ok, string? err
 function zwei.fs.copy(a, b, opts) end
@@ -683,6 +690,7 @@ function zwei.url.handle(route, fn) end
 zwei.store = {}
 ---Save after changing a nested table (nested changes are also saved at reload and quit).
 function zwei.store.save(t) end
+---Writes every open namespace that changed, nested changes included.
 function zwei.store.flush() end
 ---Empty a namespace; the old file is kept as `<ns>.json.bak`.
 function zwei.store.clear(ns) end
@@ -748,11 +756,14 @@ function zwei.str.title(s) end
 ---Expand scalar `{field}` or `{path.field}` values. Unresolved fields stay literal.
 function zwei.str.fmt(template, vars) end
 function zwei.str.truncate(s, n) end
+---Choose `upper`, `lower`, `title`, `sentence`, `slug`, `snake`, `kebab`, `camel` or `pascal`.
 ---@param style "upper"|"lower"|"title"|"sentence"|"slug"|"snake"|"kebab"|"camel"|"pascal"
 ---@return string
 function zwei.str.case(s, style) end
+---Grapheme order reversed.
 ---@return string
 function zwei.str.reverse(s) end
+---Characters as a reader counts them (grapheme clusters).
 ---@return integer characters as a reader counts them
 function zwei.str.len(s) end
 ---`2 files`; `many` for irregular plurals.
@@ -764,10 +775,13 @@ function zwei.str.join(sep, ...) end
 ---Whitespace collapsed, truncated to `max`.
 ---@return string
 function zwei.str.oneline(s, max) end
+---`512 B`, `1.2 KB`, `3.4 GB` (decimal units, as Finder shows them).
 ---@return string `1.5 KB`
 function zwei.str.bytes(n) end
+---`950`, `1.2k`, `3.4M`.
 ---@return string `1.2k`
 function zwei.str.compact(n) end
+---A Markdown link with `[`, `]` and `)` escaped.
 ---@return string `[title](url)`, escaped
 function zwei.str.mdlink(title, url) end
 ---@return string
@@ -778,8 +792,10 @@ function zwei.str.unb64(s) end
 function zwei.str.html(s) end
 ---@return string
 function zwei.str.unhtml(s) end
+---`s` as one single-quoted shell word.
 ---@return string `s` as one single-quoted shell word
 function zwei.str.shell(s) end
+---`s` as an AppleScript string literal.
 ---@return string `s` as an AppleScript string literal
 function zwei.str.applescript(s) end
 ---@return string
@@ -797,6 +813,7 @@ function zwei.str.hash(s, algo) end
 ---@param kind "urls"|"emails"|"numbers"|"hashtags"|"mentions"|"words"|string
 ---@return any[]
 function zwei.str.extract(s, kind) end
+---Parse CSV into rows. Set `header` to use the first row as field names.
 ---@param opts {header: boolean?, sep: string?}?
 ---@return table[] rows, keyed by the header row when `header`
 function zwei.str.csv(s, opts) end
@@ -807,6 +824,7 @@ function zwei.str.csv(s, opts) end
 function zwei.str.tocsv(rows, opts) end
 ---@return integer? score, integer[]? positions
 function zwei.str.fuzzy(pattern, text) end
+---Rank matches in score order, with an optional fourth argument limiting the results.
 ---@param key string? table field (defaults to title)
 ---@param limit integer? maximum results, omitted for all matches
 ---@return any[]
@@ -849,6 +867,7 @@ function zwei.tbl.min(t, key) end
 ---@param key string|fun(v: any): any?
 ---@return any item, any value
 function zwei.tbl.max(t, key) end
+---Group items by key or path into a table of lists.
 ---@param key string|fun(v: any): any
 ---@return table<any, any[]>
 function zwei.tbl.group(t, key) end
@@ -868,6 +887,7 @@ function zwei.time.parse(v, opts) end
 ---@param opts {sign: boolean?}? `+` before negative (overtime) values
 ---@return string
 function zwei.time.fmt(secs, style, opts) end
+---True when the Mac shows a 12-hour clock.
 ---@return boolean whether the Mac uses a 12-hour clock
 function zwei.time.ampm() end
 ---A wall-clock countdown that keeps time through sleep. `persist = ns` saves it and resumes it after a reload
@@ -887,17 +907,20 @@ function zwei.time.countdown(o) end
 ---Time zones from the system's zone files.
 ---@class zwei.time.zone
 zwei.time.zone = {}
+---Offset from UTC in seconds and the abbreviation for zone `id` at unix time `t`, or nil.
 ---@return integer? offset from UTC in seconds, string? abbreviation
 function zwei.time.zone.offset(id, t) end
 ---@return integer this Mac's UTC offset in seconds
 function zwei.time.zone.here(t) end
 ---@return string
 function zwei.time.zone.city(id) end
+---List the zones from `zone.tab` and UTC with each zone’s ID, city and country.
 ---@return {id: string, city: string, country: string}[]
 function zwei.time.zone.all() end
 ---Zone ids for a city, country, abbreviation or zone name; `loose` takes prefixes.
 ---@return string[]
 function zwei.time.zone.find(text, loose) end
+---Show local time in zone `id` at `t`. The result includes the offset from here and the day difference (−1, 0 or 1).
 ---@return {id: string, city: string, time: string, abbr: string, offset: integer, day: integer, hour: integer, t: integer, wday: string}?
 function zwei.time.zone.at(id, t) end
 ---The unix time when zone `id`'s clock reads local time `t`'s fields. Nil for invalid or ambiguous times.
@@ -1318,6 +1341,7 @@ zwei.kit = {}
 
 ---@class zwei.sys
 zwei.sys = {}
+---Look for the bundled `zwei` helper first, then search PATH.
 ---@return string? path of the zwei command: the app's bundled helper, else PATH
 function zwei.sys.cli() end
 ---Run the zwei command: its stdout, or nil and the error.
@@ -1347,6 +1371,7 @@ function zwei.sys.brightness(v) end
 ---Turn a Focus on or off through a Shortcut (default "Set Focus") that receives "on"/"off"
 ---@async
 function zwei.sys.focus(on, shortcut) end
+---Current location `{lat, lon}` from the CoreLocationCLI tool, when installed.
 ---@return {lat: number, lon: number, address: string?}?, string? err
 function zwei.sys.location() end
 function zwei.sys.lock() end
@@ -1498,14 +1523,17 @@ function zwei.dev.problems() end
 
 ---@class zwei.preview
 zwei.preview = {}
+---Match files by `name`, `ext` or `kind`. Return a preview from `run(path)` or `nil` to try the next match. Header fields alone update the built-in preview.
 ---@param spec zwei.PreviewSpec
 ---@return zwei.PreviewSpec
 function zwei.preview.register(spec) end
 ---@param spec zwei.PreviewSpec
 function zwei.preview.unregister(spec) end
+---Use the first matching previewer that returns a result, then the built-in file preview or Quick Look.
 ---@param path string
 ---@return zwei.Preview
 function zwei.preview.file(path) end
+---Build a text preview with optional syntax highlighting and header fields.
 ---@param o zwei.Preview? header fields
 ---@return zwei.Preview
 function zwei.preview.text(s, lang, o) end
@@ -1550,11 +1578,14 @@ zwei.files = {}
 function zwei.files.action(spec) end
 ---@param spec zwei.FileAction
 function zwei.files.unregister(spec) end
+---Return the extension, file or folder type, matching groups such as `image` and `archive`, and the `any` tag.
 ---@return table<string, boolean>
 function zwei.files.types(path, dir) end
+---Return the actions that apply to `path`, grouped into submenus.
 ---@param paths string[]? every selected path, for actions that take several
 ---@return zwei.Action[]
 function zwei.files.typed(path, dir, paths) end
+---Show a progress indicator. Call `set` with a fraction from 0 to 1 or `nil` for indeterminate progress, then call `done()`.
 ---@param on_cancel fun()?
 ---@return zwei.Progress
 function zwei.files.progress(text, on_cancel) end
@@ -1562,20 +1593,27 @@ function zwei.files.progress(text, on_cancel) end
 ---@param o {title: string?, detail: string?, cwd: string?, total: integer?, percent: boolean?, parse: fun(line: string): number?}?
 ---@return boolean ok, string? err
 function zwei.files.run(argv, o) end
+---Compress `paths` (same folder) into `format` (`zip`, `tar.gz`, `tar.zst`, `tar.xz`, `7z`, `keka`). Returns the archive path.
 ---@param format "zip"|"tar.gz"|"tar.zst"|"tar.xz"|"7z"|"keka"?
 ---@return string? archive
 function zwei.files.compress(paths, format) end
+---Extract beside the archive or into `o.into`. Choose a free output name and avoid wrapping a single folder twice.
 ---@param o {into: string?}?
 ---@return string? dest, string? tool
 function zwei.files.extract(path, o) end
+---List the available extraction methods for `path` in order of preference.
 ---@return {tool: string, argv: fun(dest: string): string[], percent: boolean?}[]
 function zwei.files.extractors(path) end
+---Installed archive tools.
 function zwei.files.tools() end
+---Use Finder when available so Put Back works. Zwei remembers files it moves itself for `zwei.files.untrash()`.
 ---@return integer moved
 function zwei.files.trash(paths) end
+---Restore the last batch of files that Zwei moved to the Trash itself.
 ---@return integer restored, string? err
 function zwei.files.untrash() end
 function zwei.files.can_untrash() end
+---List apps that open `path`, starting with the default app.
 ---@return {name: string, path: string, default: boolean}[]
 function zwei.files.apps(path) end
 

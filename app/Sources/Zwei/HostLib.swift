@@ -29,7 +29,6 @@ struct Fail: LocalizedError {
     var errorDescription: String? { msg }
 }
 
-/// Run scripts for the same app serially. Rare targets share a queue.
 enum OSA {
     final class Lane {
         let q: DispatchQueue
@@ -121,7 +120,6 @@ enum Keychain {
 
     private static let lane = DispatchQueue(label: "zwei.keychain", qos: .userInitiated)
 
-    /// Sync, or off the main thread with a reply when called with `host_async` (a Keychain prompt then can't freeze the app).
     static func install() {
         Host.on("kc.get") { a in Host.off(a, lane) { get(a) } }
         Host.on("kc.set") { a in Host.off(a, lane) { set(a) } }

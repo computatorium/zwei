@@ -1,4 +1,3 @@
---- Chess rules and engine on a 0x88 board. Pure Lua: it runs in workers too.
 local M = {}
 
 local P <const>, N <const>, B <const>, R <const>, Q <const>, K <const> = 1, 2, 3, 4, 5, 6
@@ -14,7 +13,6 @@ local SAN <const> = { "", "N", "B", "R", "Q", "K" }
 M.P, M.N, M.B, M.R, M.Q, M.K = P, N, B, R, Q, K
 M.START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
--- Piece-square tables (white's view, a8 first), from the Simplified Evaluation Function.
 local PST <const> = {
   { 0, 0, 0, 0, 0, 0, 0, 0, 50, 50, 50, 50, 50, 50, 50, 50, 10, 10, 20, 30, 30, 20, 10, 10, 5, 5, 10, 25, 25, 10, 5, 5,
     0, 0, 0, 20, 20, 0, 0, 0, 5, -5, -10, 0, 0, -10, -5, 5, 5, 10, 10, -20, -20, 10, 10, 5, 0, 0, 0, 0, 0, 0, 0, 0 },
@@ -41,7 +39,7 @@ local KEND <const> = {
   -30, -10, 30, 40, 40, 30, -10, -30, -30, -10, 20, 30, 30, 20, -10, -30,
   -30, -30, 0, 0, 0, 0, -30, -30, -50, -30, -30, -30, -30, -30, -30, -50 }
 
-local function idx(sq, side) -- PST index for a 0x88 square, mirrored for black
+local function idx(sq, side)
   local r, c = sq >> 4, sq & 7
   return (side == 1 and r or 7 - r) * 8 + c + 1
 end
@@ -78,7 +76,6 @@ local CRM = {}
 for i = 0, 127 do CRM[i] = 15 end
 CRM[116], CRM[112], CRM[119], CRM[4], CRM[0], CRM[7] = 12, 13, 14, 3, 7, 11
 
---- 1-based UI cell (a8 = 1) to and from a 0x88 square.
 function M.sq(i) return ((i - 1) // 8) * 16 + (i - 1) % 8 end
 function M.cell(sq) return (sq >> 4) * 8 + (sq & 7) + 1 end
 local function name(sq) return string.char(97 + (sq & 7)) .. (8 - (sq >> 4)) end
@@ -123,7 +120,6 @@ local function attacked(b, sq, by)
 end
 M.attacked = attacked
 
--- Moves pack as from | to << 7 | promo << 14 | flag << 17; flag 1 en passant, 2 castle, 3 double push.
 local function slide(b, me, f, dirs, out, n, caps)
   for i = 1, #dirs do
     local d = dirs[i]
@@ -233,7 +229,6 @@ end
 local Pos = {}
 Pos.__index = Pos
 
---- Load a FEN (the first four fields are enough).
 function M.load(fen)
   local place, side, castle, ep, half, full = fen:match("^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)")
   local b = {}
@@ -416,7 +411,6 @@ function Pos:perft(d)
   return total
 end
 
---- Record a game position (by hash) that came before this one, for repetition checks.
 function Pos:remember(h)
   self.hn = self.hn + 1
   self.hist[self.hn] = h
@@ -485,7 +479,6 @@ end
 
 local function clock() return os.clock() end
 
---- Best move by iterative-deepening alpha-beta. `o`: budget (seconds), depth, noise (centipawns of randomness).
 function Pos:think(o)
   o = o or {}
   local root = self:legal()

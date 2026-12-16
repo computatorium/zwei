@@ -211,7 +211,6 @@ local function untils()
   return out
 end
 
--- Restart with the new settings, keeping the time left (0 means until turned off).
 local function restart() if active() then start(0, S.ends) end end
 
 local function protection(name, key)

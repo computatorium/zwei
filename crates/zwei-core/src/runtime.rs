@@ -1,5 +1,3 @@
-//! The embedded Lua runtime: module loading, builtin package discovery and
-//! the editor support files written next to the user's config.
 use crate::paths::Paths;
 use mlua::{Function, Lua, Table, Value as LV};
 use std::borrow::Cow;
@@ -35,8 +33,6 @@ fn type_sources() -> impl Iterator<Item = (&'static str, &'static str)> {
     files("types/").map(|(n, s)| (&n["types/".len()..], s))
 }
 
-/// Contents of a runtime file. `ZWEI_RUNTIME=/path/to/lua` loads from disk
-/// instead, for working on the runtime without rebuilding.
 pub fn file(rel: &str) -> Option<Cow<'static, str>> {
     source_file(runtime_root().as_deref(), rel)
 }
@@ -93,7 +89,6 @@ fn compile(lua: &Lua, rel: &str, m: Module) -> mlua::Result<Function> {
     }
 }
 
-/// Effective source files of builtin package `name`, relative to its folder.
 pub fn package_files(name: &str) -> Vec<(String, String)> {
     package_files_in(runtime_root().as_deref(), name)
 }
@@ -109,7 +104,6 @@ fn package_files_in(root: Option<&Path>, name: &str) -> Vec<(String, String)> {
     if let Some(root) = root {
         overlay_files(&root.join(dir), "", &mut files);
     }
-    // The module searcher tries the flat file before the directory entry point.
     if let Some(src) = source_file(root, &format!("zwei/builtin/{name}.lua")) {
         files.insert("init.lua".into(), src.into_owned());
     }
@@ -129,7 +123,6 @@ fn overlay_files(dir: &Path, prefix: &str, files: &mut BTreeMap<String, String>)
     }
 }
 
-/// Runtime files under `dir`, named `prefix` + their path below it.
 fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
@@ -148,7 +141,6 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Runtime file names starting with `prefix`, including files added under `ZWEI_RUNTIME`.
 pub fn list(prefix: &str) -> Vec<String> {
     list_in(runtime_root().as_deref(), prefix)
 }
@@ -169,7 +161,6 @@ fn list_in(root: Option<&Path>, prefix: &str) -> Vec<String> {
     out
 }
 
-/// Writes a read-only copy of runtime source, creating parent folders; unchanged files are left alone.
 pub fn write_readonly(path: &Path, text: &str) -> std::io::Result<bool> {
     use std::io::Write;
     if !path.is_symlink() && std::fs::read_to_string(path).is_ok_and(|t| t == text) {
@@ -283,7 +274,6 @@ fn static_current(paths: &Paths, stamp_path: &Path, stamp: &str) -> bool {
             .any(|n| paths.config.join(n).is_file())
 }
 
-/// Only the options need Lua. The writer checks static files independently.
 pub fn types_current(paths: &Paths, stamp: u64) -> bool {
     runtime_root().is_none()
         && stamp_matches(
@@ -293,12 +283,10 @@ pub fn types_current(paths: &Paths, stamp: u64) -> bool {
         && paths.types.join("options.lua").is_file()
 }
 
-/// Put the LuaLS type definitions on disk and point the config dir at them.
 pub fn materialize(paths: &Paths, generated_options: &str) {
     write_types(paths, Some(generated_options), None);
 }
 
-/// `materialize` off the main thread; the stamp is saved once the generated options are written.
 pub fn materialize_bg(paths: &Paths, generated_options: Option<String>, stamp: u64) {
     let paths = paths.clone();
     crate::writer::submit(Box::new(move || {
@@ -340,7 +328,6 @@ fn write_types(paths: &Paths, generated_options: Option<&str>, stamp: Option<u64
     }
 }
 
-/// `.luarc.json` is read by lua-language-server in every editor.
 pub fn write_luarc(paths: &Paths, dir: &Path) {
     let _ = editor_luarc(paths, dir);
 }

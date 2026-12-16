@@ -101,7 +101,6 @@ extension Markdown {
             guard line.hasPrefix("!["), let a = line.range(of: "]("), line.hasSuffix(")") else { return nil }
             let src = String(line[a.upperBound..<line.index(before: line.endIndex)]).split(separator: " ").first.map(String.init) ?? ""
             guard !src.isEmpty, !src.hasPrefix("http"), let base, base.isFileURL else { return nil }
-            // Only regular files beside the document, so a preview can't be pointed at devices or far-off paths.
             let dir = base.standardizedFileURL.resolvingSymlinksInPath()
             let url = dir.appendingPathComponent(src).standardizedFileURL.resolvingSymlinksInPath()
             let prefix = dir.path.hasSuffix("/") ? dir.path : dir.path + "/"

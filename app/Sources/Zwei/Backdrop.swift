@@ -2,7 +2,6 @@ import AppKit
 
 final class HUDPanel: NSPanel {
     override var canBecomeKey: Bool { true }
-    /// Glass draws its active look, as in the key launcher, even when shown without taking focus (⌘Tab, toasts).
     @objc func _hasActiveAppearance() -> Bool { true }
 
     static func overlay(level: NSWindow.Level, radius: CGFloat) -> HUDPanel {
@@ -65,7 +64,6 @@ final class Backdrop: NSView {
         return overlay
     }
 
-    /// The appearance content takes so it keeps its contrast over a see-through surface.
     static func ink(_ t: Theme, in appearance: NSAppearance) -> NSAppearance? {
         guard t.material != "solid" else { return nil }
         var ink: NSAppearance?
@@ -100,8 +98,6 @@ final class Backdrop: NSView {
         applyCorner()
     }
 
-    /// Keep the glass anchored to the search field as results grow down. Its rim stays outside
-    /// the clip on all four sides so expanding the list never exposes a second edge.
     var glassFloor: CGFloat = 80 { didSet { if glassFloor != oldValue { applyCorner() } } }
 
     private func applyCorner() {
@@ -185,7 +181,6 @@ final class Backdrop: NSView {
                 s.layer?.masksToBounds = true
                 if material == "solid" {
                     s.layer?.backgroundColor = bg.cgColor
-                    // The window shadow already draws an edge; a border on top of it doubles it.
                     s.layer?.borderColor = t.line.cgColor
                     s.layer?.borderWidth = t.shadow || shape != nil ? 0 : 1 / (window?.backingScaleFactor ?? 2)
                 }
@@ -197,8 +192,6 @@ final class Backdrop: NSView {
     private(set) var shape: CGPath?
     private var edge: CAShapeLayer?
 
-    /// Clip to `path` in place of rounded corners. A hairline traces it only below the top `band`,
-    /// where the shape leaves the menu bar, so it reads on LCDs and stays seamless against the notch.
     func outline(_ path: CGPath?, band: CGFloat = 0) {
         guard let layer, path != nil || shape != nil else { return }
         let had = shape != nil
@@ -277,6 +270,5 @@ final class Backdrop: NSView {
 
     private var theme: Theme?
     private var applying = false
-    /// Blur what is inside the window rather than behind it, for previews.
     var within = false { didSet { material = "" } }
 }

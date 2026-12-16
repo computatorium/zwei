@@ -166,7 +166,6 @@ function M.editor(spec)
   return n
 end
 
----Calculator pad: `{ value =, answers = { { text?, plain?, err? } }, spans = { { i, j, kind } }, on = fn(text) }`.
 function M.pad(spec)
   local n = node("pad", spec, { "focus" }, { change = spec.on })
   n.p.value, n.p.answers = spec.value or "", spec.answers or {}

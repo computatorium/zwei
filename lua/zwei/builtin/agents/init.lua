@@ -27,7 +27,6 @@ local function setup_kind(h)
   return (h.id == "claude" or h.id == "codex") and "Skill and MCP" or "MCP"
 end
 
----Every harness Zwei knows, with whether it is installed.
 ---@return {id: string, title: string, icon: string, ok: boolean, reason: string?}[]
 function M.targets()
   local out = {}
@@ -50,7 +49,6 @@ local function write_new(path, text)
   end
 end
 
----Put AGENTS.md and CLAUDE.md (the Zwei plugin guide) in `dir` unless present.
 function M.prepare(dir)
   if dir == zwei.paths.config then return end
   local text = zwei.fs.read(zwei.paths.config .. "/AGENTS.md")
@@ -100,7 +98,6 @@ local function missing(dir)
   if not info or not info.dir then return "Choose an existing project folder" end
 end
 
----Start a harness at `dir`, optionally with a first prompt.
 ---@async
 function M.launch(id, dir, prompt)
   local h = harness(id)
@@ -136,7 +133,6 @@ function M.launch(id, dir, prompt)
   return true
 end
 
----"Open in ▸" entries for every harness; missing ones are disabled with the reason.
 ---@return zwei.Action[]
 function M.menu(dir, prep)
   local out = {}
@@ -147,15 +143,12 @@ function M.menu(dir, prep)
   return out
 end
 
--- agent tricks (ax)
-
 zwei.has.define("ax", function()
   return zwei.proc.which("ax") ~= nil, "Needs agent tricks (ax) on your PATH", { "Copy Install Command", function()
     zwei.clip.copy(opt().ax_install)
   end }
 end)
 
----Run `ax` with `args` (plus `--json`) and decode its output.
 ---@async
 function M.ax(args)
   local ax = zwei.proc.which("ax")
@@ -182,7 +175,6 @@ local function active(s) local age = os.time() - epoch(s.last) return age >= 0 a
 
 local function short(p) return p and zwei.path.short(p) or "?" end
 
----Refresh today's usage and sessions in the background.
 function M.refresh()
   zwei.has.reset("ax")
   if S.busy or not opt().bar then return end
@@ -206,7 +198,6 @@ function M.refresh()
   end)
 end
 
----Today's spend, tokens and active sessions from the last refresh.
 function M.today()
   local c = S.card
   if not c or S.day ~= os.date("%Y-%m-%d") then return nil end
@@ -426,7 +417,6 @@ local function choose_folder()
   return it.path
 end
 
----Prompt for a task, a harness and a folder, then launch it.
 ---@async
 function M.ask()
   local task = zwei.ask("Ask an agent", { placeholder = "What should it do?", verbatim = true })

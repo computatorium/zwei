@@ -55,7 +55,6 @@ enum NLKit {
 
     static func language(_ text: String) -> String? { NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue }
 
-    /// Main thread only (NSSpellChecker).
     static func spell(_ text: String, ignore: [String] = []) -> String? {
         guard !text.isEmpty, text.utf8.count <= 512 else { return nil }
         let sc = NSSpellChecker.shared
@@ -78,8 +77,6 @@ enum NLKit {
         }
         return changed ? out as String : nil
     }
-
-    // MARK: embeddings
 
     struct Doc { let id: String; let text: String; let words: [String] }
 
@@ -105,7 +102,6 @@ enum NLKit {
         word = NLEmbedding.wordEmbedding(for: .english)
     }
 
-    /// A sentence vector; only indexed corpus texts are kept and persisted, not queries or ad-hoc candidates.
     private static func vec(_ text: String, keep: Bool = true) -> [Float]? {
         let key = text.lowercased()
         if let v = vectors[key] { return v }
@@ -124,7 +120,6 @@ enum NLKit {
         lemmas(text, tagger: bgTagger).filter { !stop.contains($0) && $0.count > 1 }
     }
 
-    /// Call on `queue`.
     static func index(_ name: String, _ items: [[String: Any]], cache: String?) -> Int {
         load()
         if cachePath == nil, let cache { cachePath = cache; read(cache) }
@@ -180,7 +175,6 @@ enum NLKit {
         }
     }
 
-    /// Call on `queue`. Scores in 0...1, best first.
     static func similar(_ text: String, name: String?, candidates: [[String: Any]]?, k: Int, request: Int?) -> [[String: Any]] {
         guard k > 0, !stale(request) else { return [] }
         load()
@@ -208,8 +202,6 @@ enum NLKit {
         out.sort { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
         return out.prefix(k).map { ["id": $0.0, "score": Double(min(1, $0.1)), "s": Double($0.2), "w": Double($0.3)] }
     }
-
-    // MARK: disk cache
 
     private static func save() {
         guard dirty, let p = cachePath, let sentence else { return }

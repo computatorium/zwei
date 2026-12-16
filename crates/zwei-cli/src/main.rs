@@ -19,8 +19,7 @@ mod mcp;
     disable_help_subcommand = true
 )]
 struct Cli {
-    /// Print machine-readable JSON
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help = "Print machine-readable JSON")]
     json: bool,
     #[command(subcommand)]
     cmd: Cmd,
@@ -28,146 +27,149 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Show the launcher
+    #[command(about = "Show the launcher")]
     Show {
         query: Option<String>,
-        /// Open a named view (e.g. clipboard, emoji)
-        #[arg(short, long)]
+        #[arg(short, long, help = "Open a named view (e.g. clipboard, emoji)")]
         view: Option<String>,
     },
-    /// Hide the launcher
+    #[command(about = "Hide the launcher")]
     Hide,
-    /// Show or hide the launcher
+    #[command(about = "Show or hide the launcher")]
     Toggle,
-    /// Search without opening the launcher
+    #[command(about = "Search without opening the launcher")]
     Query {
         text: String,
         #[arg(short, long, default_value_t = 12)]
         limit: usize,
-        /// Repeat the query N times and report timing
-        #[arg(long)]
+        #[arg(long, help = "Repeat the query N times and report timing")]
         bench: Option<u32>,
     },
-    /// Run a command by name
+    #[command(about = "Run a command by name")]
     Run { name: Vec<String> },
-    /// Evaluate Lua in the running app
+    #[command(about = "Evaluate Lua in the running app")]
     Eval {
         code: Option<String>,
         #[arg(short, long)]
         file: Option<PathBuf>,
     },
-    /// Reload configuration and plugins
+    #[command(about = "Reload configuration and plugins")]
     Reload,
-    /// Read and change settings
+    #[command(about = "Read and change settings")]
     Config {
         #[command(subcommand)]
         cmd: Option<ConfigCmd>,
     },
-    /// Manage packages
-    #[command(alias = "plugin")]
+    #[command(alias = "plugin", about = "Manage packages")]
     Pkg {
         #[command(subcommand)]
         cmd: Option<PkgCmd>,
     },
-    /// Show or switch the theme
+    #[command(about = "Show or switch the theme")]
     Theme { name: Option<String> },
-    /// Pick one line from stdin (dmenu mode)
+    #[command(about = "Pick one line from stdin (dmenu mode)")]
     Dmenu {
         #[arg(short, long, default_value = "")]
         prompt: String,
     },
-    /// Editor support
+    #[command(about = "Editor support")]
     Editor {
         #[command(subcommand)]
         cmd: EditorCmd,
     },
-    /// Check installation, permissions and script errors
+    #[command(about = "Check installation, permissions and script errors")]
     Doctor,
-    /// Show the log
+    #[command(about = "Show the log")]
     Log {
         #[arg(short, long)]
         follow: bool,
     },
-    /// Format, check, or run workflows. Checking executes the file's top-level Lua.
+    #[command(
+        about = "Format, check, or run workflows. Checking executes the file's top-level Lua"
+    )]
     Flow {
         #[arg(value_parser = ["fmt", "check", "run"])]
         action: String,
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// Print instead of rewriting
-        #[arg(long)]
+        #[arg(long, help = "Print instead of rewriting")]
         stdout: bool,
-        /// Input for `run`
-        #[arg(long)]
+        #[arg(long, help = "Input for `run`")]
         input: Option<String>,
     },
-    /// Install the Zwei app
+    #[command(about = "Install the Zwei app")]
     Install {
-        /// Use a locally built Zwei.app instead of downloading a release
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Use a locally built Zwei.app instead of downloading a release"
+        )]
         from_app: Option<PathBuf>,
-        /// Folder to install into (default: /Applications, else ~/Applications)
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Folder to install into (default: /Applications, else ~/Applications)"
+        )]
         dir: Option<PathBuf>,
-        /// Do not open Zwei afterwards
-        #[arg(long)]
+        #[arg(long, help = "Do not open Zwei afterwards")]
         no_launch: bool,
     },
-    /// Update Zwei and this command
+    #[command(about = "Update Zwei and this command")]
     Update {
-        /// Only report whether an update is available
-        #[arg(long)]
+        #[arg(long, help = "Only report whether an update is available")]
         check: bool,
-        /// Install even if already up to date
-        #[arg(long)]
+        #[arg(long, help = "Install even if already up to date")]
         force: bool,
-        /// Only install the advertised version
-        #[arg(long, hide = true)]
+        #[arg(long, hide = true, help = "Only install the advertised version")]
         expect: Option<String>,
-        /// Leave the reason for a failure where the app shows it
-        #[arg(long, hide = true)]
+        #[arg(
+            long,
+            hide = true,
+            help = "Leave the reason for a failure where the app shows it"
+        )]
         report: bool,
     },
-    /// Remove Zwei and this command
+    #[command(about = "Remove Zwei and this command")]
     Uninstall {
-        /// Also move settings, packages and data to the Trash
-        #[arg(long)]
+        #[arg(long, help = "Also move settings, packages and data to the Trash")]
         purge: bool,
-        /// Do not ask for confirmation
-        #[arg(short, long)]
+        #[arg(short, long, help = "Do not ask for confirmation")]
         yes: bool,
     },
-    /// Start, stop or restart the app
+    #[command(about = "Start, stop or restart the app")]
     App {
         #[arg(value_parser = ["start", "stop", "restart", "status"])]
         action: String,
     },
-    /// Print versions
+    #[command(about = "Print versions")]
     Version,
-    /// Print shell completions for zsh, bash, fish or nu
-    ///
-    /// `zwei install` adds them where shells already look: fish completions, Homebrew's zsh
-    /// site-functions, bash-completion and the nushell autoload folder. Elsewhere, write one yourself,
-    /// for example `zwei completions zsh > ~/.zfunc/_zwei` with `~/.zfunc` on your fpath
+    #[command(
+        about = "Print shell completions for zsh, bash, fish or nu",
+        long_about = "Print shell completions for zsh, bash, fish or nu\n\n\
+            `zwei install` adds them where shells already look: fish completions, Homebrew's zsh \
+            site-functions, bash-completion and the nushell autoload folder. Elsewhere, write one yourself, \
+            for example `zwei completions zsh > ~/.zfunc/_zwei` with `~/.zfunc` on your fpath"
+    )]
     Completions {
         #[arg(value_parser = ["zsh", "bash", "fish", "nu", "elvish", "powershell"])]
         shell: String,
     },
-    /// Serve the Model Context Protocol on stdio for AI agents
+    #[command(about = "Serve the Model Context Protocol on stdio for AI agents")]
     Mcp,
-    /// Open Zwei Help at a topic, or print it as Markdown when piped
+    #[command(about = "Open Zwei Help at a topic, or print it as Markdown when piped")]
     Help {
-        /// A page (start, lua, api, cli…), page#section, or a question
+        #[arg(help = "A page (start, lua, api, cli…), page#section, or a question")]
         topic: Vec<String>,
-        /// Print Markdown instead of opening the Help window
-        #[arg(short, long)]
+        #[arg(
+            short,
+            long,
+            help = "Print Markdown instead of opening the Help window"
+        )]
         print: bool,
     },
 }
 
 #[derive(Subcommand)]
 enum ConfigCmd {
-    /// List every setting with its value
+    #[command(about = "List every setting with its value")]
     List {
         prefix: Option<String>,
     },
@@ -178,34 +180,38 @@ enum ConfigCmd {
         key: String,
         value: String,
     },
-    /// Flip an on/off setting
+    #[command(about = "Flip an on/off setting")]
     Toggle {
         key: String,
     },
-    /// Restore the default
+    #[command(about = "Restore the default")]
     Unset {
         key: String,
     },
-    /// Open init.lua in $EDITOR
+    #[command(about = "Open init.lua in $EDITOR")]
     Edit,
-    /// Print config locations
+    #[command(about = "Print config locations")]
     Path,
-    /// Print the settings schema
+    #[command(about = "Print the settings schema")]
     Schema,
-    /// Print the settings block as Lua
+    #[command(about = "Print the settings block as Lua")]
     Lua,
 }
 
 #[derive(Subcommand)]
 enum PkgCmd {
     List,
-    /// Install from user/repo, a git URL, or a local folder
-    #[command(alias = "install")]
+    #[command(
+        alias = "install",
+        about = "Install from user/repo, a git URL, or a local folder"
+    )]
     Add {
         source: String,
     },
-    /// Unlink a local package or move it to removed-packages
-    #[command(alias = "remove")]
+    #[command(
+        alias = "remove",
+        about = "Unlink a local package or move it to removed-packages"
+    )]
     Rm {
         name: String,
     },
@@ -218,7 +224,7 @@ enum PkgCmd {
     Disable {
         name: String,
     },
-    /// Scaffold a new package
+    #[command(about = "Scaffold a new package")]
     New {
         name: String,
     },
@@ -226,18 +232,21 @@ enum PkgCmd {
 
 #[derive(Subcommand)]
 enum EditorCmd {
-    /// Write type definitions, runtime source and a workspace .luarc.json
+    #[command(about = "Write type definitions, runtime source and a workspace .luarc.json")]
     Setup { dir: Option<PathBuf> },
-    /// Install editor support, the Zwei skill and the MCP server: nvim, vscode, zed, claude, codex, cursor, pi, gemini, opencode or all
+    #[command(
+        about = "Install editor support, the Zwei skill and the MCP server: nvim, vscode, zed, claude, codex, cursor, pi, gemini, opencode or all"
+    )]
     Install {
         editor: String,
-        /// Print what would change without writing
-        #[arg(long)]
+        #[arg(long, help = "Print what would change without writing")]
         dry_run: bool,
     },
-    /// Remove what install wrote, except files you changed: nvim, vscode, zed, claude, codex, cursor, pi, gemini, opencode or all (default)
+    #[command(
+        about = "Remove what install wrote, except files you changed: nvim, vscode, zed, claude, codex, cursor, pi, gemini, opencode or all (default)"
+    )]
     Uninstall { editors: Vec<String> },
-    /// Write a read-only copy of the builtin Lua runtime (default <data>/source)
+    #[command(about = "Write a read-only copy of the builtin Lua runtime (default <data>/source)")]
     Source { dir: Option<PathBuf> },
 }
 
@@ -585,7 +594,6 @@ fn pkg(ctx: &mut Ctx, cmd: PkgCmd) -> Result<(), String> {
     Ok(())
 }
 
-/// `publisher.name-version`, as VS Code names an installed extension.
 fn vscode_dir() -> String {
     let manifest = runtime::EDITORS
         .iter()
@@ -720,7 +728,6 @@ fn copy_tree(prefix: &str, dest: &Path, keep_existing: bool, dry: bool) -> Resul
     Ok(n)
 }
 
-/// Remove the files `copy_tree` wrote that still match, then the folders it leaves empty.
 fn remove_tree(prefix: &str, dest: &Path, home: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for (name, src) in runtime::EDITORS {
@@ -777,7 +784,6 @@ fn editor_tree(e: &str, home: &Path, paths: &Paths) -> Option<PathBuf> {
     }
 }
 
-/// Undo `zwei editor install` for every target: what Zwei wrote and the user left alone.
 fn remove_editors(paths: &Paths, home: &Path, names: &[String]) -> Result<Vec<String>, String> {
     let mut list: Vec<&str> = Vec::new();
     if names.is_empty() {
@@ -914,7 +920,6 @@ fn doctor(ctx: &mut Ctx) -> Result<(), String> {
     let live = ctx.app_route == Some(true);
     if ctx.json {
         ctx.print(&st);
-        // Same exit status as the text report.
         return match st["errors"].as_array() {
             Some(e) if !e.is_empty() => Err(String::new()),
             _ => Ok(()),
@@ -958,7 +963,6 @@ fn doctor(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// The CLI reference as Markdown, generated from the clap definitions.
 pub(crate) fn cli_markdown() -> String {
     fn walk(c: &clap::Command, path: &str, out: &mut String) {
         for s in c.get_subcommands().filter(|s| !s.is_hide_set()) {
@@ -1081,7 +1085,6 @@ fn slug(s: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-/// The part of `md` under the heading whose slug is `anchor`.
 fn section(md: &str, anchor: &str) -> Option<String> {
     let mut out: Vec<&str> = Vec::new();
     let mut level = 0;
@@ -1136,7 +1139,6 @@ fn help_text(id: &str, anchor: &str, data: &JV) -> Result<String, String> {
         .join("\n"))
 }
 
-/// Call a `help.*` method, loading the help module when no package has.
 pub(crate) fn help_call(ctx: &mut Ctx, method: &str, args: JV) -> Result<JV, String> {
     match ctx.rpc(method, args.clone()) {
         Ok(v) if !v.is_null() || method == "help.page" => Ok(v),
@@ -1722,7 +1724,6 @@ fn main() {
     }
 }
 
-/// Completion script for `shell`; nushell gets `extern` signatures walked from the clap tree.
 pub fn completion(shell: &str) -> Option<String> {
     let mut cmd = Cli::command();
     if shell == "nu" {

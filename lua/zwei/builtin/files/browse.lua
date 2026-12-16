@@ -9,7 +9,6 @@ local stack = {}
 local menu
 local rows <const> = setmetatable({}, { __mode = "k" })
 
--- Keep current result identities intact for Add and Advance.
 local function mark_buffer()
   local members = {}
   for _, p in ipairs(F.buffer()) do members[p] = true end
@@ -31,7 +30,6 @@ function M.invalidate(paths)
   end
 end
 
----The worker checks the directory stamp and returns only the requested page.
 function M.list(dir, hidden, text, limit, offset, full, sort)
   if hidden == nil then hidden = zwei.opt.files.browse_hidden or text:sub(1, 1) == "." end
   current = dir
@@ -45,8 +43,6 @@ function M.list(dir, hidden, text, limit, offset, full, sort)
   end
   return {}, "The folder changed. Try again."
 end
-
--- MARK: recent folders and locations
 
 local function store() return zwei.store("files") end
 
@@ -62,8 +58,6 @@ local function favorite(dir)
     return false
   end }
 end
-
--- MARK: navigation
 
 local function crumbs(dir)
   local parts = {}
@@ -244,7 +238,6 @@ local function hidden_action()
            key = "cmd+shift+.", icon = "symbol:eye", run = toggle_hidden }
 end
 
----Navigation and buffer actions for an entry; `ctx.dir` is the folder being shown, `ctx.text` the filter.
 function M.nav(p, isdir, ctx)
   ctx = ctx or {}
   local here = ctx.dir or path.dir(p)
@@ -294,7 +287,6 @@ function M.nav(p, isdir, ctx)
   return out
 end
 
----A launcher item for a file or folder, with navigation, buffer and file actions.
 function M.item(p, isdir, ctx)
   menu = menu or require("zwei.builtin.files.actions").menu
   local e = ctx and ctx.entry
@@ -329,7 +321,6 @@ function M.item(p, isdir, ctx)
   return row
 end
 
----Push a folder view: filter by typing, Tab/→ to go in, ←/⌘↑ to go up.
 function open(dir, initial_sort)
   local order = initial_sort and { value = initial_sort }
   dir = dir:gsub("/+$", "")
@@ -393,7 +384,6 @@ function open(dir, initial_sort)
 end
 M.open = open
 
----Root view: recent folders, favourites and volumes.
 local function location_items()
   local o = zwei.opt.files
   local entries, err = zwei.worker(WORKER, { recent = history.list("recent"), limit = math.floor(o.recent),

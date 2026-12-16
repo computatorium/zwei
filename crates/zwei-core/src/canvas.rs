@@ -1,8 +1,3 @@
-//! `zwei.gfx` natives. Drawing calls append to a binary display list that the
-//! host replays with Core Graphics.
-//!
-//! Wire format, little endian: opcode `u8`, then `f32` operands. Strings are
-//! `u16` length + UTF-8. A colour is a tag byte: 0 + RGBA, or 1 + alpha + token.
 use crate::state::State;
 use mlua::{Lua, MultiValue, Table, Value as LV, Variadic};
 use std::cell::{Cell, RefCell};
@@ -58,7 +53,6 @@ pub struct Canvas {
     palette: RefCell<HashMap<String, Color>>,
 }
 
-/// Ends the frame even if drawing panics.
 struct Done<'a>(&'a Cell<bool>);
 
 impl Drop for Done<'_> {
@@ -68,7 +62,6 @@ impl Drop for Done<'_> {
 }
 
 impl Canvas {
-    /// Record one frame. Nested draws are refused so the outer list stays intact.
     pub fn record(
         &self,
         w: f32,
@@ -179,7 +172,6 @@ impl Buf<'_> {
         self
     }
     fn f(&mut self, v: f64) -> &mut Self {
-        // NaN/inf reach Swift as Int(_:) traps and invalid geometry.
         let v = if v.is_finite() {
             v.clamp(-1e7, 1e7)
         } else {
@@ -254,7 +246,6 @@ fn hex(s: &str) -> Option<[f32; 4]> {
     }
 }
 
-/// `r, g, b[, a]` · `{r, g, b[, a]}` · `"#rrggbb[aa]"[, a]` · `"token"[, a]`
 fn color(args: &[LV]) -> Color {
     match args.first() {
         Some(LV::String(s)) => {

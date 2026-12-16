@@ -3,22 +3,18 @@ local task <const> = zwei._task
 
 local M = { exists = N.fs_exists, stat = N.fs_stat, mkdir = N.fs_mkdir, rm = N.fs_remove, glob = N.fs_glob }
 
----Contents, or the first `max` bytes; nil, err when unreadable.
 function M.read(path, o) return N.fs_read(path, o and o.max) end
 
----Replaces the file in one step, so readers never see half of it; `append` adds to the end, `atomic = false` writes in place.
 function M.write(path, data, o)
   o = o or {}
   return N.fs_write(path, data, o.append and "append" or o.atomic ~= false and "atomic" or nil)
 end
 
----`exclusive` fails (nil, err, true) instead of replacing an existing `b`.
 function M.move(a, b, o)
   if o and o.exclusive then return N.fs_move_exclusive(a, b) end
   return N.fs_move(a, b)
 end
 
----Copies a file; `clone` copies a folder or file with `cp -c` (APFS clone, keeps metadata).
 function M.copy(a, b, o)
   if not (o and o.clone) then return N.fs_copy(a, b) end
   local from, why = N.fs_target(a, true)
@@ -36,7 +32,6 @@ function M._stage(dir)
   return setmetatable({ path = path, name = zwei.path.base(path) }, { __close = close })
 end
 
----A token that changes whenever the folder's entries change; nil, err when it isn't a folder.
 M.stamp = N.fs_dir_stamp
 
 function M.list(path, o)
@@ -49,7 +44,6 @@ function M.list(path, o)
   return shown, err
 end
 
----Candidate paths for `p`: `p`, then `name 2.ext`, `name 3.ext`…
 function M.names(p)
   local dir, base = zwei.path.dir(p), zwei.path.base(p)
   local stem, e = zwei.path.split(base)
@@ -62,7 +56,6 @@ function M.names(p)
   end
 end
 
----A path like `p` that doesn't exist yet. With `ext`, a sibling of `p` named `<stem><tag>.<ext>`.
 function M.free(p, ext, tag)
   p = N.expand(p)
   if ext then p = zwei.path.join(zwei.path.dir(p), zwei.path.stem(p) .. (tag or "") .. "." .. ext) end
@@ -85,8 +78,6 @@ function M.trash(path)
   return N.host("fs.trash", { path = item })
 end
 
----Ask for a file (or `folder`) in the open panel: `multiple`, `prompt`, `message`, `types` (extensions or UTIs),
----`at` (start folder). A path, a list with `multiple`, nil when cancelled.
 function M.choose(o)
   o = o or {}
   local function finish(paths)

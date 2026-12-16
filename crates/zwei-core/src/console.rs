@@ -1,4 +1,3 @@
-//! Preview a typed Lua expression without sharing the launcher's interpreter or hooks.
 use mlua::{HookTriggers, Lua, LuaOptions, Result, StdLib, Table, Value};
 
 pub fn preview(text: &str) -> Result<serde_json::Value> {

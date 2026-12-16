@@ -74,7 +74,6 @@ return function(G, game)
     self:advance()
   end
 
-  -- Display slot <-> board cell; the same map both ways.
   function V:d(i) return self.flip and total + 1 - i or i end
   function V:center(i) return B:center(self:d(i)) end
 

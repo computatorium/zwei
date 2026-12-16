@@ -15,7 +15,6 @@ struct Feel {
 
 enum Motion {
     static var on: Bool { Theme.current.animate }
-    /// Frames and shapes may move; under Reduce Motion only opacity changes.
     static var moves: Bool { on && !Theme.current.reduceMotion }
 
     static var feel: Feel {
@@ -84,7 +83,6 @@ enum Motion {
         }
     }
 
-    /// Brings in new content by opacity alone. A transition snapshot would stretch if the layer resizes mid-fade.
     static func fade(_ layer: CALayer?, _ dur: Double? = nil, from: Float = 0.35) {
         guard let layer else { return }
         guard on else { layer.removeAnimation(forKey: "fade"); return }
@@ -96,7 +94,6 @@ enum Motion {
         layer.add(a, forKey: "fade")
     }
 
-    /// Cross-fades old content into new; only for layers that keep their size meanwhile.
     static func crossfade(_ layer: CALayer?, _ dur: Double? = nil) {
         guard let layer else { return }
         guard on else { layer.removeAnimation(forKey: "fade"); return }
@@ -107,8 +104,6 @@ enum Motion {
         layer.add(t, forKey: "fade")
     }
 
-    /// Brings new content in. A cross-fade would snapshot the old rows and stretch them while the panel resizes,
-    /// so only the incoming layer animates: opacity and a short slide, both on the compositor.
     static func slide(_ layer: CALayer?, _ dir: CGFloat) {
         guard let layer else { return }
         guard on else {
@@ -152,7 +147,6 @@ final class Fader: NSObject {
         l.add(to: .main, forMode: .common)
         f.link = l
         live[id] = f
-        // Display links can pause when the window is occluded or switches Spaces.
         DispatchQueue.main.asyncAfter(deadline: .now() + dur + 0.12) { [weak f] in
             guard let f, let link = f.link else { return }
             f.tick(link)

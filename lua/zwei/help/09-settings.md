@@ -41,7 +41,7 @@ Most settings apply as you edit. Finish a text field with Return. For structured
 When you change a setting, Zwei writes it between two marker lines in `init.lua`:
 
 ```lua
--- zwei:settings begin (edited by Settings and `zwei config`)
+-- zwei:settings begin
 zwei.settings {
   appearance = { theme = "nord", width = 760 },
   launcher = { hotkey = "cmd+space" },

@@ -1,4 +1,3 @@
-//! Calls go to the running app over IPC, else to a headless engine on the same files.
 use serde_json::Value as JV;
 use std::rc::Rc;
 use std::sync::{
@@ -64,14 +63,12 @@ impl Engine {
         Ok(core)
     }
 
-    /// Run quit handlers and drop the headless engine, if one was started.
     pub fn close(&mut self) {
         if let Some(core) = self.core.take() {
             core.shutdown();
         }
     }
 
-    /// `Ok(None)` when the app isn't running.
     pub fn request(&self, method: &str, args: JV) -> Result<Option<JV>, String> {
         ipc::request(&self.paths, method, args, Some(self.wait))
     }
@@ -157,7 +154,6 @@ pub fn loaded(list: &JV, name: &str) -> Result<(), String> {
     }
 }
 
-/// Changes whenever a Lua file under the config or packages dir changes.
 fn stamp(paths: &Paths) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::os::unix::fs::MetadataExt;

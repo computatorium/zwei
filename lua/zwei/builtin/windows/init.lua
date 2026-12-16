@@ -52,7 +52,6 @@ for _, l in ipairs {
   hotkeys[#hotkeys + 1] = { l[1], "", title = l[2], group = "Layout Hotkeys", run = run }
 end
 
--- Browser windows drill into their tabs. Tab reads are shared for a few seconds and never awaited for long.
 local reads = {}
 
 local function scriptable(w)
@@ -74,7 +73,6 @@ local function read(w)
   return r
 end
 
--- Match titles before pairing a single remaining window.
 local function match(ws, rows)
   local groups, order = {}, {}
   for _, t in ipairs(rows) do

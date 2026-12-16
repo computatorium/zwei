@@ -69,8 +69,6 @@ local function others(rec, o, ctx)
   return items
 end
 
--- Pads: plain text files in <data>/pads, the last one used remembered in the calc store.
-
 local function dir() return zwei.paths.data .. "/pads" end
 local function file(name) return dir() .. "/" .. name .. ".txt" end
 local function current() return zwei.store("calc").pad or "Scratch" end
@@ -291,7 +289,6 @@ local function based(rec)
   return it
 end
 
----{ record } for text, or a row explaining why there is none, or nothing.
 local function evaluate(text, ctx, o)
   local P, F = engine()
   local Rates = require "zwei.builtin.calc.rates"
@@ -336,7 +333,6 @@ local function evaluate(text, ctx, o)
   return rec, nil, rates
 end
 
--- The last query and whether it showed a result, so highlighting needs no second evaluation.
 local last = {}
 
 local function query(text, ctx)

@@ -141,7 +141,6 @@ struct Theme {
     var problems = true
     var keyVim = true
     var keyNumbers = true
-    /// Rebound chord → the built-in chord it stands for, and back.
     var keyAlias: [String: String] = [:]
     var keyShown: [String: String] = [:]
     var toastSecs: Double = 2
@@ -172,14 +171,12 @@ struct Theme {
     }
 
     static var current = Theme() { didSet { setLauncher(current) } }
-    /// The launcher's theme: `current`, on true black in the notch layouts. Nothing else turns black.
     private(set) static var launcher = Theme()
 
     static func of(_ window: NSWindow?) -> Theme {
         window != nil && window === launcherWindow ? launcher : current
     }
 
-    /// The launcher's panel, set when it is made; read here so views styling during the launcher's own init don't recurse into it.
     static weak var launcherWindow: NSWindow?
 
     private static let options: [String: Any] = [
@@ -341,14 +338,12 @@ struct Theme {
     var tokenStyle = "chip"
     var tokens: [String: NSColor] = [:]
 
-    /// Relative luminance (WCAG), from linear sRGB.
     static func lum(_ c: NSColor) -> CGFloat {
         guard let c = c.usingColorSpace(.sRGB) else { return 0.2 }
         func f(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
         return 0.2126 * f(c.redComponent) + 0.7152 * f(c.greenComponent) + 0.0722 * f(c.blueComponent)
     }
 
-    /// WCAG contrast ratio between two colours.
     static func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
         let x = lum(a), y = lum(b)
         return (max(x, y) + 0.05) / (min(x, y) + 0.05)
@@ -402,7 +397,6 @@ struct Theme {
         var width: CGFloat = 0
     }
 
-    /// Resolve inside the appearance the selection is drawn in.
     func selectionLook(dark: Bool) -> Selection {
         let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         switch selection {
@@ -469,7 +463,6 @@ struct Theme {
 
     var previewKey: String { "\(fontName)|\(fontSize)|\(mono)|\(text)|\(dim)|\(line)|\(accent)|\(scheme)|\(Icons.scale)" }
 
-    /// Uncached; call it on a captured copy, never on `Theme.current`, off the main thread.
     func makeFont(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         if !fontName.isEmpty, let f = NSFont(name: fontName, size: size) {
             return weight >= .semibold ? NSFontManager.shared.convert(f, toHaveTrait: .boldFontMask) : f

@@ -32,8 +32,6 @@ local function seconds(v)
   return any and total or nil
 end
 
----Seconds from a number, `90`, `1:30`, `1:02:03`, `5m`, `1h 30m`, `2 hours`; nil and why when unreadable
----or outside `min`/`max`.
 function M.parse(v, o)
   local secs = seconds(v)
   if not secs or not (secs > -math.maxinteger and secs < math.maxinteger) then
@@ -44,8 +42,6 @@ function M.parse(v, o)
   return math.tointeger(secs) or secs
 end
 
----`clock` 1:05 / 1:02:03 · `short` 1h5m · `hm` 1:05 above an hour, else 5m or 30s · `long` 1 hr 5 min (default
----from an hour up). `sign = true` puts `+` before negative (overtime) values.
 function M.fmt(secs, style, o)
   local over = secs < 0
   secs = math.floor(math.abs(secs) + 0.5)
@@ -111,8 +107,6 @@ local function valid(y, m, d)
   return m >= 1 and m <= 12 and d >= 1 and d <= days(y, m + 1, 1) - days(y, m, 1)
 end
 
----Unix time from a date: a number, `"now"`, ISO `2026-12-07T14:00Z`, `2026-12-07 14:00`, `12/25/2026`,
----`Dec 25`, `tomorrow 9am`, `friday`, `in 2h`, `3 days ago`, `+1d`, `14:30`. `hour` is the time of a bare day.
 function M.date(v, hour)
   if v == nil or v == "" then return nil end
   if type(v) == "number" then
@@ -218,7 +212,6 @@ function M.date(v, hour)
   return nil
 end
 
----Time zones from the system's TZif files: `offset`, `here`, `city`, `all`, `find`, `at`, `wall`.
 M.zone = setmetatable({}, { __index = function(t, k)
   local Z = require "zwei.time.zone"
   setmetatable(t, { __index = Z })
@@ -241,7 +234,6 @@ local function alarm(c)
   c.alarm = zwei.timer.at(c.ends, function() c:_finish() end)
 end
 
----Seconds left (negative once overdue).
 function Countdown:left() return self.ends and self.ends - zwei.timer.wall() or self.rest or 0 end
 function Countdown:running() return self.ends ~= nil end
 
@@ -285,9 +277,6 @@ function Countdown:_finish()
   if self.on_done then self.on_done(total) end
 end
 
----A wall-clock countdown that keeps time through sleep. `persist = ns` saves it in `zwei.store(ns)` and resumes
----it after a reload (then `secs` may be nil). `keep = true` lets it run into overtime instead of stopping.
----nil when there is nothing to run.
 function M.countdown(o)
   local c = setmetatable({ on_done = o.on_done, keep = o.keep, store = o.persist and zwei.store(o.persist) }, Countdown)
   local s = o._state or c.store and c.store.countdown
@@ -321,7 +310,6 @@ local STAMPS <const> = { iso = "!%Y-%m-%dT%H:%M:%SZ", date = "%Y-%m-%d", datetim
                          stamp = "%Y%m%d-%H%M%S" }
 
 local h12
----True when the Mac shows a 12-hour clock.
 function M.ampm()
   if h12 == nil then h12 = not zwei.headless and N.host("bar", { op = "ampm" }) == true end
   return h12
@@ -333,8 +321,6 @@ local function clock_of(unix)
   return string.format("%d:%02d %s", (t.hour + 11) % 12 + 1, t.min, t.hour < 12 and "AM" or "PM")
 end
 
----Format a unix time: a strftime pattern or iso, date, time (the user's 12/24 h clock), datetime, long, short,
----rfc, stamp, ago, unix, applescript (for `zwei.auto.DATE`'s `mkdate`).
 function M.stamp(unix, fmt)
   unix = unix == nil and os.time() or M.date(unix)
   if not unix then return nil end

@@ -1,6 +1,5 @@
 import AppKit
 
-/// The calculator pad: a native editor whose lines Lua works out; answers sit in a column on the right.
 final class PadNode: NSScrollView, Node, NSTextViewDelegate {
     let kind = "pad"
     weak var stage: StageView?
@@ -235,7 +234,6 @@ final class PadTextView: SpanTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        // NSTextView clips the graphics context to the input column.
         NSGraphicsContext.saveGraphicsState()
         super.draw(dirtyRect)
         NSGraphicsContext.restoreGraphicsState()

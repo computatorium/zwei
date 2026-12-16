@@ -102,7 +102,6 @@ final class FlowList: ObservableObject {
         return out.filter { !$0.rows.isEmpty }
     }
 
-    /// Rows by path, reused while the file's modification date is unchanged.
     private var cache: [String: FlowRow] = [:]
 
     func invalidate() { cache = [:] }

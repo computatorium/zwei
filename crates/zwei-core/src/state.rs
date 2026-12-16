@@ -36,7 +36,6 @@ impl Spawner {
         if let Some(h) = self.host {
             let out = h(c"wake".as_ptr(), c"null".as_ptr());
             if !out.is_null() {
-                // SAFETY: host replies are malloc'd and owned by us.
                 unsafe { libc::free(out.cast()) };
             }
         }
@@ -61,7 +60,6 @@ pub enum Timer {
 enum TimerMsg {
     At(Instant, u64, u64),
     Cancel(u64),
-    /// Forget timers from epochs before this one.
     Epoch(u64),
 }
 
@@ -137,8 +135,6 @@ impl ChildPid {
 
     pub fn signal(&self, sig: i32) -> bool {
         let guard = self.0.lock().unwrap();
-        // The worker retires the PID under this lock before reaping it.
-        // Children lead their own process group, so this reaches what they started too.
         guard.is_some_and(|pid| unsafe {
             libc::kill(-(pid as i32), sig) == 0 || libc::kill(pid as i32, sig) == 0
         })
@@ -147,7 +143,6 @@ impl ChildPid {
     pub fn wait(&self, child: &mut Child) -> std::io::Result<ExitStatus> {
         let mut info = std::mem::MaybeUninit::uninit();
         loop {
-            // Observe exit without reaping so cancellation stays available during the wait.
             let r = unsafe {
                 libc::waitid(
                     libc::P_PID,
@@ -234,7 +229,6 @@ pub struct State {
     pub view_dirty: Cell<bool>,
     pub flush_scheduled: Cell<bool>,
     pub quiet: Cell<bool>,
-    /// The last rooted empty query's ranking, reused until its inputs change.
     pub(crate) empty_rank: RefCell<Option<crate::engine::rank::Cached>>,
 }
 
@@ -343,7 +337,6 @@ impl State {
         if out.is_null() {
             return JV::Null;
         }
-        // SAFETY: the host returns a NUL-terminated malloc'd buffer that we now own.
         let text = unsafe { CStr::from_ptr(out) }
             .to_string_lossy()
             .into_owned();
@@ -388,7 +381,6 @@ impl State {
         id
     }
 
-    /// Persist usage data shortly, off the interaction path.
     pub fn schedule_flush(&self) {
         if !self.flush_scheduled.replace(true) {
             self.after(Timer::Flush, 0.4);

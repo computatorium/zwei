@@ -91,7 +91,6 @@ pub fn push_view(lua: &Lua, st: &State, spec: Table) -> mlua::Result<u64> {
     Ok(id)
 }
 
-/// Pop the top view. Returns the text the parent view had when it was covered.
 pub fn pop_view(lua: &Lua, st: &State) -> Option<String> {
     let pos = st.views.borrow().len().checked_sub(1)?;
     Some(remove_at(lua, st, pos))

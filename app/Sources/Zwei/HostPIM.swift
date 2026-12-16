@@ -2,7 +2,6 @@ import AppKit
 import Contacts
 import EventKit
 
-/// Calendar, Reminders and Contacts permission state for `perm:` requirements.
 enum PIM {
     private static let store = EKEventStore()
     private static let contacts = CNContactStore()
@@ -248,7 +247,6 @@ enum PIM {
         }
     }
 
-    /// Prompts once when undetermined; returns false when the user must go to Settings.
     static func ask(_ name: String) -> Bool {
         guard status(name) == "unknown" else { return false }
         NSApp.activate()

@@ -1,4 +1,3 @@
-//! Editor files, skills and MCP registrations.
 use serde_json::{json, Map, Value as JV};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,8 +25,6 @@ fn note(detail: String) -> Change {
     }
 }
 
-/// Write the embedded `zwei/**` runtime under `dir`, read-only, with a
-/// `.luarc.json` so editors resolve the types.
 pub fn source(paths: &Paths, dir: &Path) -> Result<usize, String> {
     let mut n = 0;
     for name in runtime::runtime_files()
@@ -46,8 +43,6 @@ pub fn source(paths: &Paths, dir: &Path) -> Result<usize, String> {
     Ok(n)
 }
 
-/// The command to register: a PATH entry for this binary when there is one,
-/// so updates that replace the binary keep working.
 pub fn exe() -> PathBuf {
     let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("zwei"));
     let real = std::fs::canonicalize(&me).unwrap_or_else(|_| me.clone());
@@ -138,8 +133,6 @@ fn indent(s: &str, pad: &str) -> String {
     s.replace('\n', &format!("\n{pad}"))
 }
 
-// Keep source offsets: changing one registration must preserve comments, formatting
-// and unrelated values, including numbers beyond JSON's exact integer range.
 struct Config<'a> {
     text: &'a str,
     tokens: Vec<Token>,
@@ -342,8 +335,6 @@ fn entry(path: &Path, top: &str, val: JV, home: &Path, dry: bool) -> Result<Chan
     }
 }
 
-/// Set `[mcp_servers.zwei]` in Codex's TOML. `Ok(None)` means it is already there.
-/// Leave any customized table untouched.
 fn toml_upsert(text: &str, cmd: &str) -> Result<Option<String>, String> {
     let block = format!(
         "[mcp_servers.zwei]\ncommand = {}\nargs = [\"mcp\"]\n",
@@ -410,7 +401,6 @@ fn toml_upsert(text: &str, cmd: &str) -> Result<Option<String>, String> {
     refuse()
 }
 
-/// Which TOML lines start inside a value from an earlier line: a multi-line string or array.
 fn continued(lines: &[&str]) -> Vec<bool> {
     let (mut depth, mut quote) = (0i32, None::<&[u8]>);
     lines
@@ -465,7 +455,6 @@ fn claude_dir(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".claude"))
 }
 
-/// Where Claude Code keeps MCP servers when its CLI isn't installed.
 fn claude_json(home: &Path) -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(d) => PathBuf::from(d).join(".claude.json"),
@@ -479,7 +468,6 @@ fn codex_dir(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".codex"))
 }
 
-/// The JSON settings file and the key under which `target` lists MCP servers.
 fn mcp_file(target: &str, home: &Path) -> Option<(PathBuf, &'static str)> {
     Some(match target {
         "gemini" => (home.join(".gemini/settings.json"), "mcpServers"),
@@ -494,7 +482,6 @@ fn mcp_file(target: &str, home: &Path) -> Option<(PathBuf, &'static str)> {
     })
 }
 
-/// The files of the Zwei skill, relative to its folder.
 fn skill_files() -> impl Iterator<Item = (&'static str, &'static str)> {
     runtime::EDITORS
         .iter()
@@ -502,7 +489,6 @@ fn skill_files() -> impl Iterator<Item = (&'static str, &'static str)> {
         .chain(std::iter::once(("guide.md", runtime::guide())))
 }
 
-/// The Zwei skill (SKILL.md plus the guide) in a harness's skills folder.
 fn skill(dir: &Path, home: &Path, dry: bool) -> Result<Vec<Change>, String> {
     skill_files()
         .map(|(rel, src)| put(&dir.join(rel), src, home, dry))
@@ -584,7 +570,6 @@ fn our_snippets() -> Map<String, JV> {
         .unwrap_or_default()
 }
 
-/// Add the Zwei snippets missing from a VS Code-format snippet file.
 fn snippets(path: &Path, home: &Path, dry: bool) -> Result<Change, String> {
     let ours = our_snippets();
     let text = match std::fs::read_to_string(path) {
@@ -684,13 +669,11 @@ pub fn install(target: &str, home: &Path, dry: bool) -> Result<Vec<Change>, Stri
     Ok(out)
 }
 
-/// Delete `path` when it still holds exactly `text`; a file the user edited stays.
 pub fn drop_file(path: &Path, text: &str, home: &Path) -> Option<String> {
     let same = !path.is_symlink() && std::fs::read(path).ok()? == text.as_bytes();
     (same && std::fs::remove_file(path).is_ok()).then(|| format!("{}: removed", tilde(path, home)))
 }
 
-/// Remove `dir` and its parents up to (not including) `stop` while they are empty.
 pub fn prune(dir: &Path, stop: &Path) {
     let mut d = Some(dir);
     while let Some(p) = d.filter(|p| p.starts_with(stop) && *p != stop) {
@@ -745,7 +728,6 @@ fn unentry(target: &str, path: &Path, top: &str, home: &Path) -> Option<String> 
     })
 }
 
-/// Remove the snippets Zwei added and the user left unchanged.
 fn unsnippets(path: &Path, home: &Path) -> Option<String> {
     let mut all: Map<String, JV> =
         serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
@@ -771,7 +753,6 @@ fn unsnippets(path: &Path, home: &Path) -> Option<String> {
     })
 }
 
-/// Remove `[mcp_servers.zwei]` from Codex's TOML when it is the two-key table Zwei writes.
 fn untoml(path: &Path, home: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let lines: Vec<&str> = text.lines().collect();
@@ -811,7 +792,6 @@ fn unclaude(home: &Path) -> Vec<String> {
     out
 }
 
-/// Undo `install(target)`: the skill files and MCP entries Zwei wrote, unless the user changed them.
 pub fn uninstall(target: &str, home: &Path) -> Vec<String> {
     let mut out = match target {
         "claude" => unclaude(home),

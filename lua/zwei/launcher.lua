@@ -13,7 +13,6 @@ end)
 
 function zwei.visible() return not zwei.headless and N.host("ui.visible", {}) == true end
 function zwei.show(query) N.host("ui.show", { query = query, keep = N.view_depth() > 0 }) end
----Inside a task, waits (up to 0.3 s) until the previous app is frontmost again.
 function zwei.hide(opts)
   local was = zwei.visible()
   N.host("ui.hide", { instant = type(opts) == "table" and opts.instant == true })
@@ -36,7 +35,6 @@ local function refresh(name)
   end
 end
 
----Reload a source, or everything a package shows: its commands, sources and bar items.
 function zwei.refresh(name)
   local p = name and require("zwei.pkg").get(name)
   if not p or p.name ~= name then return refresh(name) end
@@ -62,7 +60,6 @@ end
 
 function zwei.package(spec) return require("zwei.pkg").add(spec) end
 
--- `empty = { icon, title, subtitle, action = { "Title", run = fn } }` shows when a view has no items.
 local function blank(e)
   if type(e) ~= "table" then return nil end
   local a = type(e.action) == "table" and e.action or nil
@@ -161,8 +158,6 @@ local function sheet(opts, build, result, done)
   end, done)
 end
 
----Ask for several values at once. Each field is a label or `{ "Label", default, type = "text"|"number"|"bool"|"hotkey",
----choices = {…}, key = "name", hint = "placeholder" }`. Returns `{ [key or label] = value }`, nil when cancelled.
 function zwei.form(fields, opts, cb)
   if type(opts) == "function" then cb, opts = opts, nil end
   opts = opts or {}
@@ -303,7 +298,6 @@ function zwei.toast(text, opts)
   N.host("ui.toast", { text = tostring(text), icon = opts.icon, kind = opts.kind, secs = opts.secs })
 end
 
----Stop an action with a message for the user: a toast, no traceback in problems.
 function zwei.fail(msg) error(tostring(msg), 0) end
 
 function task.fail(owner, err, trace)

@@ -1,5 +1,3 @@
-//! Support for coding agents: the plugin guide written into the config dir,
-//! an llms.txt summary of the API, and a search over the LuaLS annotations.
 use crate::paths::Paths;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -25,7 +23,6 @@ fn stamp(body: &str) -> String {
     )
 }
 
-/// Whether `text` is a stamped file nobody has edited since it was written.
 pub fn pristine(text: &str) -> bool {
     let Some(rest) = text.strip_prefix(MARK) else {
         return false;
@@ -36,8 +33,6 @@ pub fn pristine(text: &str) -> bool {
     head.get(..16) == Some(format!("{:016x}", fnv(body)).as_str())
 }
 
-/// Write `body` under a hash header. A missing file is created; a stamped
-/// file is replaced only while it is untouched. Returns whether it wrote.
 pub fn write_owned(path: &Path, body: &str) -> bool {
     write_guide(path, body).unwrap_or(false)
 }
@@ -94,7 +89,6 @@ pub struct Entry {
     pub line: usize,
 }
 
-/// Split a LuaLS type off the front of `s`, keeping unions and `fun(): T`.
 fn split_type(s: &str) -> (String, &str) {
     let s = s.trim_start();
     if let Some(rest) = s.strip_prefix("async ") {
@@ -229,7 +223,6 @@ fn function(
     Some((name, sig))
 }
 
-/// Every documented function, class and alias in the given LuaLS files.
 pub fn entries(files: &[(String, String)]) -> Vec<Entry> {
     parse(files.iter().map(|(n, s)| (n.as_str(), s.as_str())))
 }
@@ -329,12 +322,10 @@ fn parse<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<Entry> {
     out
 }
 
-/// Names of the embedded runtime files, such as `zwei/kit/init.lua`.
 pub fn runtime_files() -> Vec<&'static str> {
     super::embedded::FILES.iter().map(|(n, _)| *n).collect()
 }
 
-/// The embedded type files as (relative path, source).
 pub fn type_files() -> Vec<(String, String)> {
     super::type_sources()
         .map(|(n, s)| (n.to_owned(), s.to_owned()))
@@ -346,7 +337,6 @@ pub fn type_entries() -> &'static [Entry] {
     ENTRIES.get_or_init(|| parse(super::type_sources()))
 }
 
-/// A compact llms.txt-style summary of the Lua API.
 pub fn llms() -> String {
     let mut out = String::from(
         "# Zwei Lua API\n\n\
@@ -364,7 +354,6 @@ pub fn llms() -> String {
     out
 }
 
-/// Rank entries against a query; every word must appear somewhere.
 pub fn search<'a>(entries: &'a [Entry], query: &str, limit: usize) -> Vec<&'a Entry> {
     let words: Vec<String> = query
         .to_lowercase()

@@ -93,7 +93,6 @@ enum Icons {
         ["app:", "file:", "folder:", "bundle:", "type:", "image:", "/", "~/"].contains { spec.hasPrefix($0) }
     }
 
-    /// Like `image`, but loads Workspace icons off the main thread; nil until ready, then `onLoad` fires.
     static func cached(_ spec: String, size: CGFloat) -> NSImage? {
         guard slow(spec) else { return image(spec, size: size) }
         let size = iconSize(size)
@@ -146,7 +145,6 @@ enum Icons {
         lock.unlock()
     }
 
-    /// Wakes IconServices off the main thread so the first real lookup is fast.
     static func warm() {
         let current = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
         backingScale.withLock { $0 = current }
@@ -374,7 +372,6 @@ enum Icons {
         return (String(spec[..<i]), String(spec[spec.index(after: i)...]))
     }
 
-    /// Keeps its source alive, so the source's address in the key cannot be reused while cached.
     private final class Tinted {
         let source: NSImage, image: NSImage
         init(_ source: NSImage, _ image: NSImage) { self.source = source; self.image = image }

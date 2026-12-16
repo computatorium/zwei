@@ -27,6 +27,5 @@ jobs:
             app/.build
           key: build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain*', 'app/Package.swift') }}
           restore-keys: build-${{ runner.os }}-${{ runner.arch }}-
-      # Zwei embeds Lua 5.4; Homebrew's plain lua formula is newer.
       - run: brew install lua@5.4
       - run: scripts/dev check

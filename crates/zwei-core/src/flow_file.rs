@@ -1,4 +1,3 @@
-//! Atomic writes and revision checks for workflow documents.
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
@@ -150,7 +149,6 @@ impl Save {
         if self.expected.is_some() {
             fs::rename(&self.temp, &self.path).map_err(|e| e.to_string())?;
         } else {
-            // Linking publishes a new file without replacing a concurrently created destination.
             fs::hard_link(&self.temp, &self.path).map_err(|e| e.to_string())?;
         }
         let _ = fs::remove_file(&self.temp);

@@ -1,4 +1,3 @@
--- Settings come from this table so the games (and the chess engine) load only when one is played.
 local GAMES <const> = {
   { "tictactoe", "Tic-Tac-Toe", "symbol:number", guide = "Make three in a row. Use **1–9** in reading order to mark a square.",
     looks = { "glass", "candy", "ink" } },

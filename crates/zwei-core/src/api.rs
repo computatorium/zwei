@@ -1,5 +1,3 @@
-//! Natives behind the `zwei` Lua library (`_zwei_native`). The public API is
-//! assembled in Lua on top of these (lua/zwei).
 use crate::conv::{bool_field, from_json, num_field, str_field, to_json};
 use crate::options::{OptionDef, Page};
 use crate::paths::edit;
@@ -964,7 +962,6 @@ fn rank(
     lua.create_sequence_from(scored.into_iter().map(|hit| hit.value))
 }
 
-/// The natives available in both the engine and workers.
 pub fn install_pure(lua: &Lua, n: &Table, st: Option<&Rc<State>>) -> mlua::Result<()> {
     macro_rules! pure {
         ($name:literal, |$l:ident, $args:tt : $ty:ty| $body:expr) => {
@@ -1351,7 +1348,6 @@ mod tests {
         paths.ensure();
         let (tx, _) = std::sync::mpsc::channel();
         let st = State::new(paths, None, crate::state::Spawner { tx, host: None });
-        // SAFETY: the bundled task library needs debug.traceback. No user scripts are loaded.
         let lua = unsafe { Lua::unsafe_new() };
         crate::runtime::install(&lua, &st.paths)?;
         install(&lua, &st)?;

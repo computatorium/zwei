@@ -8,7 +8,6 @@ struct Look {
     let shortcuts: [String: String]
 }
 
-/// Option values a preview should show: the user's own settings, then the theme, then defaults.
 enum Looks {
     private(set) static var presets: [String: [String: Any]] = [:]
 
@@ -315,7 +314,6 @@ final class Wallpaper: ObservableObject {
         return Source(screen: id, url: url)
     }
 
-    /// Folders macOS asks permission for; reading a desktop picture there would raise a prompt.
     private static func guarded(_ url: URL) -> Bool {
         let home = NSHomeDirectory(), p = url.standardizedFileURL.path
         return p.hasPrefix("/Volumes/") || ["Desktop", "Documents", "Downloads", "Library/Mobile Documents"].contains { p.hasPrefix(home + "/" + $0 + "/") }
