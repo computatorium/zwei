@@ -1,5 +1,4 @@
 #!/bin/sh
-# Zwei developer tasks. Run with no arguments for usage.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -14,6 +13,7 @@ Usage: scripts/dev <task>
                              build dist/Zwei.app (and install it)
   release [--public] [--app APP]
                              archive, dmg and checksums in dist/
+  site                       package dist/zwei-site.zip for shared hosting
   dmg create|verify|verify-public APP DMG
   notices                    regenerate packaging/ThirdPartyNotices.txt
 USAGE
@@ -26,7 +26,6 @@ case "$target_dir" in /*) ;; *) target_dir="$root/$target_dir" ;; esac
 ZWEI_LIB_DIR="$target_dir/release"
 export ZWEI_LIB_DIR
 
-# ZWEI_* keys from release.env, unless already set.
 load_env() {
   [ -f "$root/release.env" ] || return 0
   while IFS='=' read -r k v || [ -n "$k" ]; do
@@ -34,7 +33,6 @@ load_env() {
   done < "$root/release.env"
 }
 
-# C builds (mlua-sys) need the macOS SDK; site/install.sh sets the same for older tags.
 load_sdk() {
   [ -d "${SDKROOT:-}" ] || SDKROOT=$(xcrun --sdk macosx --show-sdk-path) || SDKROOT=''
   [ -d "$SDKROOT" ] || fail "Could not find the macOS SDK. Run: xcode-select --install"
@@ -47,7 +45,6 @@ load_sdk() {
   esac
 }
 
-# Maps build paths to neutral ones so binaries carry no home folder or user name.
 load_flags() {
   load_sdk
   sep=$(printf '\037')
@@ -59,7 +56,6 @@ load_flags() {
   fi
   sysroot=$(rustc --print sysroot)
   cargo_home=${CARGO_HOME:-$HOME/.cargo}
-  # The last matching prefix wins, so the most specific comes last.
   for map in "$HOME=/home/build" "$cargo_home=/cargo" "$sysroot=/rust" "$root=/zwei" "$target_dir=/zwei/target"; do
     rustflag "--remap-path-prefix=$map"
   done
@@ -71,10 +67,7 @@ load_flags() {
   esac
 }
 
-# swift build with the same path maps as load_flags. No debug info: bundle strips it anyway,
-# and dsymutil cannot find module cache files under the remapped paths.
 swift_build() {
-  # SwiftPM does not track the Rust static library passed to the linker.
   if [ "$ZWEI_LIB_DIR/libzwei_core.a" -nt "$root/app/.build/release/Zwei" ]; then
     rm -f "$root/app/.build/release/Zwei"
   fi
@@ -96,6 +89,18 @@ build() {
   cargo build --locked --release
   swift_build
 }
+
+site() (
+  cd site
+  php -l index.php
+  sh -n install.sh
+  mkdir -p ../dist
+  out=$(mktemp ../dist/zwei-site.XXXXXXXX)
+  trap 'rm -f "$out"' EXIT
+  zip -qX -MM - .htaccess .user.ini index.php install.sh logo.svg > "$out"
+  mv "$out" ../dist/zwei-site.zip
+  echo dist/zwei-site.zip
+)
 
 smoke() (
   scratch=$(mktemp -d)
@@ -198,7 +203,6 @@ bundle() (
 PLIST
   sign() {
     code=$1; shift
-    # Only --public releases carry a signing identity; every other build is signed ad hoc.
     if [ "${public:-false}" = true ] && [ -n "${ZWEI_SIGN_IDENTITY:-}" ]; then
       codesign --force --sign "$ZWEI_SIGN_IDENTITY" --options runtime --timestamp --identifier "$id" "$@" "$code"
     else
@@ -231,8 +235,6 @@ dmg() (
   }
   trap cleanup EXIT
   trap 'exit 1' HUP INT TERM
-  # Static .DS_Store generated with ds_store 1.3.4. Window 560×280 pt, icons 112 pt.
-  # Zwei.app at (146,126) and Applications at (414,126).
   layout() {
     base64 -D <<'DATA' | gzip -dc
 H4sIAAAAAAAC/+3ZTU8TQRgH8GdLgeVNRgRfbk0ab0iKCcaDh1o5wIkmrVgELLvtUCYuM83u
@@ -342,9 +344,7 @@ release() (
   base="Zwei-$v-macos-$arch"
   name="$base.tar.gz"
   image="$base.dmg"
-  # Zwei.app at the archive root, without AppleDouble files; the stapled ticket lives inside the bundle.
   COPYFILE_DISABLE=1 tar -czf "$work/$name" --uid 0 --gid 0 --uname root --gname wheel -C "$(dirname "$app")" Zwei.app
-  # What `zwei update` (0.1.0 and later) checks after unpacking.
   mkdir "$work/unpacked"
   tar -xzf "$work/$name" -C "$work/unpacked"
   [ "$(ls -A "$work/unpacked")" = Zwei.app ] || fail "The archive must hold only Zwei.app."
@@ -480,6 +480,7 @@ case "$task" in
   lint) lint ;;
   bundle) bundle "$@" ;;
   release) release "$@" ;;
+  site) site ;;
   dmg) dmg "$@" ;;
   notices) notices ;;
   *) usage ;;

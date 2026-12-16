@@ -1,5 +1,4 @@
 #!/bin/sh
-# Installs, updates, repairs or uninstalls Zwei. Safe to stop and rerun at any point.
 set -eu
 
 repo='computatorium/zwei'
@@ -46,7 +45,6 @@ fail() {
     exit 1
 }
 
-# Stops a process and everything it started, so an interrupted build leaves nothing running.
 kill_tree() {
     for kid in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$kid"; done
     kill -TERM "$1" 2>/dev/null || true
@@ -114,7 +112,6 @@ homebrew() {
 
 cask_installed() { [ -d /opt/homebrew/Caskroom/zwei ] || [ -d /usr/local/Caskroom/zwei ]; }
 
-# run <label> command…: logs the output and shows a spinner, or streams it with --verbose.
 run() {
     label=$1
     shift
@@ -158,12 +155,10 @@ lock() {
     [ ! -L "$cache/install.lock" ] || fail "Move the linked installer lock aside."
     exec 9>> "$cache/install.lock"
     /usr/bin/lockf -s -t 0 9 || fail "Another Zwei install is running." "Wait for it to finish."
-    # Keep the PID lock for older installers that share this cache.
     if ! mkdir "$cache.lock" 2>/dev/null; then
         [ ! -L "$cache.lock" ] && [ -d "$cache.lock" ] && [ ! -L "$cache.lock/pid" ] || fail "Check $cache.lock before retrying."
         other=$(cat "$cache.lock/pid" 2>/dev/null || true)
         case "$other" in *[!0-9]*) fail "Invalid installer lock. Check $cache.lock." ;; esac
-        # A live pid counts only while it is still a shell; pids are reused after a crash or restart.
         if [ -n "$other" ] && kill -0 "$other" 2>/dev/null &&
             case "$(ps -o comm= -p "$other" 2>/dev/null)" in *sh) true ;; *) false ;; esac; then
             fail "Another Zwei install is running (process $other)." "Wait for it to finish."
@@ -213,7 +208,6 @@ check_apple_tools() {
     fi
     PATH="$(dirname "$swiftc"):$PATH"
     export PATH
-    # Builds of releases before 0.1.1 rely on these; scripts/dev sets the same.
     [ -d "${SDKROOT:-}" ] || SDKROOT=$(xcrun --sdk macosx --show-sdk-path) || SDKROOT=''
     [ -d "$SDKROOT" ] || fail "Could not find the macOS SDK." "Run: xcode-select --install"
     : "${CC:=/usr/bin/clang}" "${CXX:=/usr/bin/clang++}"
@@ -238,7 +232,6 @@ check_apple_tools() {
     ok "macOS SDK $sdk, Swift $swift_version"
 }
 
-# Rust must build for the same CPU as Swift, or the app fails to link.
 rust_ready() {
     command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1 || return 1
     rust_version=$(rustc --version 2>/dev/null | awk '{print $2}')
@@ -287,7 +280,6 @@ latest_tag() {
     return 1
 }
 
-# Every checkout starts empty. Inherited Git settings must not redirect it into another worktree.
 fetch_source() (
     git_clean() {
         env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" GIT_ALLOW_PROTOCOL=https \
@@ -325,7 +317,6 @@ get_source() {
         show_log_tail
         fail "Could not prepare Zwei $version from GitHub." "Check your connection and release tag."
     fi
-    # Keep compiler path remapping stable between builds.
     [ -d "$src/app" ] && [ ! -L "$src/app" ] && [ ! -e "$src/app/.build" ] && [ ! -L "$src/app/.build" ] ||
         fail "Invalid application source directory."
     (set -C; echo 'Zwei checkout' > "$src/.zwei-source")
@@ -356,7 +347,6 @@ prepare_builds() {
     if [ "$clean" = yes ]; then rm -rf "$builds/target" "$builds/swift"; fi
 }
 
-# Tags before 0.1.1 ship scripts/bundle.sh; later ones scripts/dev.
 bundle() { run "$1" sh -c 'cd "$1" && if [ -f scripts/dev ]; then sh scripts/dev bundle; else ./scripts/bundle.sh; fi' sh "$src"; }
 
 build() {
