@@ -3,6 +3,8 @@ local task <const> = zwei._task
 
 local presentation = 0
 
+zwei._rpc["permissions.changed"] = function() zwei.has.reset("perm") end
+
 zwei.on("zwei.show", function()
   zwei.has.reset("perm")
   zwei.has.reset("cli")

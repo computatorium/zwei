@@ -6,7 +6,7 @@ summary: Check permissions, shortcuts and configuration errors.
 
 ## Grant permissions
 
-Use **Allow Accessibility…** in the Zwei menu bar menu to open the relevant System Settings pane. Enable Zwei under **Privacy & Security › Accessibility** for window controls and the switcher. If window previews are missing, check the screen recording setting as well.
+Open [Permissions](permissions.md) from the Zwei menu bar. Enable Accessibility for window controls and the switcher. If window previews are missing, check Screen Recording as well. Return to Zwei and choose **Check Again**.
 
 ## Check configuration
 

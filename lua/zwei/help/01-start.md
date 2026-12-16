@@ -6,6 +6,12 @@ summary: Open the launcher, search, run actions, and move around with the keyboa
 
 Zwei is a keyboard launcher. Press a hotkey, type a few letters, and press Return to open an app, run a command, find a file or do a calculation. Everything you see in the launcher comes from packages written in Lua, so you can change or add to all of it.
 
+## Choose permissions
+
+On first launch, Zwei shows your shortcut and explains the permissions its features use. Choose **Allow…** beside a feature you want. You can choose **Done** without granting anything and still open apps, search commands and calculate.
+
+Run **Permissions** in the launcher or choose **Permissions…** from the menu bar to change your choices. See [Permissions](permissions.md) for what each setting controls.
+
 ## What can I type?
 
 | Type | You get |

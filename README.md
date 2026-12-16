@@ -12,11 +12,13 @@
 
 ## Usage
 
-Run the install command from [zwei.cesa.casa](https://zwei.cesa.casa) in Terminal. It builds Zwei on your Mac and installs it:
+Run the install command from [zwei.cesa.casa](https://zwei.cesa.casa) in Terminal. It prefers a signed release for your Mac and builds from source when no archive is available.
 
 ```sh
 curl -fsSL https://zwei.cesa.casa | sh
 ```
+
+On first launch, choose which features can access your Mac. You can skip every permission and review them later from the Zwei menu bar icon.
 
 ### From source
 

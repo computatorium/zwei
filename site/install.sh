@@ -9,7 +9,7 @@ cache="$HOME/Library/Caches/Zwei/install"
 builds="$cache/builds"
 work=''
 log="$HOME/Library/Logs/Zwei/install.log"
-total=6
+total=5
 n=0
 child=''
 tailer=''
@@ -179,6 +179,9 @@ check_mac() {
     os=$(sw_vers -productVersion)
     at_least "$os" 26 0 || fail "Zwei needs macOS 26 or later. This Mac has macOS $os." "Update macOS in System Settings → General → Software Update."
     ok "macOS $os on $(uname -m)"
+}
+
+check_space() {
     free=$(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1048576) }')
     if [ "${free:-0}" -lt 4 ]; then
         fail "Only ${free:-0} GB free. The build needs about 4 GB." "Free some space, then run this again."
@@ -271,13 +274,70 @@ check_rust() {
     ok "Rust $rust_version"
 }
 
-latest_tag() {
-    if curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-        --connect-timeout 15 --speed-limit 1024 --speed-time 60 --max-filesize 2097152 -o "$work/release.json" \
-        "https://api.github.com/repos/$repo/releases/latest" 2>> "$log"; then
-        plutil -extract tag_name raw -o - "$work/release.json" 2>/dev/null && return
+download() {
+    /usr/bin/curl -qfsSL --proto '=https' --proto-redir '=https' --globoff \
+        --connect-timeout 15 --speed-limit 1024 --speed-time 60 --max-filesize "$3" -o "$2" "$1" 2>> "$log"
+}
+
+release_info() {
+    tag=$want_tag
+    archive=''
+    manifest="$work/release.json"
+    endpoint=latest
+    [ -z "$tag" ] || endpoint="tags/$tag"
+    if download "https://api.github.com/repos/$repo/releases/$endpoint" "$manifest" 2097152; then
+        published=$(plutil -extract tag_name raw -o - "$manifest") || fail "Invalid release information."
+        [ -z "$tag" ] || [ "$tag" = "$published" ] || fail "The requested release changed."
+        tag=$published
+    elif [ -n "$tag" ]; then
+        manifest=''
     fi
-    return 1
+    valid_tag "$tag" || fail "Could not find a published Zwei release." "Check your connection and https://github.com/$repo/releases or specify --tag vX.Y.Z."
+    version=${tag#v}
+    [ -n "$manifest" ] || return 0
+    name="Zwei-$version-macos-$(uname -m).tar.gz"
+    count=$(plutil -extract assets raw -o - "$manifest") || fail "Invalid release assets."
+    case "$count" in ''|*[!0-9]*) fail "Invalid release asset count." ;; esac
+    sum=''
+    index=0
+    while [ "$index" -lt "$count" ]; do
+        asset=$(plutil -extract "assets.$index.name" raw -o - "$manifest") || fail "Invalid release asset."
+        case "$asset" in
+            "$name") archive=$name ;;
+            "$name.sha256") sum=$asset ;;
+        esac
+        index=$((index + 1))
+    done
+    if [ -n "$archive$sum" ] && { [ -z "$archive" ] || [ -z "$sum" ]; }; then
+        fail "The release is missing its archive or checksum." "Wait for the release to finish uploading."
+    fi
+}
+
+signed_bundle() {
+    base="https://github.com/$repo/releases/download/$tag/$archive"
+    download "$base.sha256" "$work/checksum" 1024 && download "$base" "$work/$archive" 268435456 ||
+        fail "Could not download the signed release."
+    actual=$(cd "$work" && /usr/bin/shasum -a 256 "$archive")
+    [ "$actual" = "$(cat "$work/checksum")" ] || fail "The release checksum did not match."
+    mkdir "$work/unpacked"
+    /usr/bin/tar -xzf "$work/$archive" -C "$work/unpacked" || fail "Could not unpack the release."
+    built="$work/unpacked/Zwei.app"
+    is_zwei "$built" && [ "$(plutil -extract CFBundleShortVersionString raw -o - "$built/Contents/Info.plist")" = "$version" ] ||
+        fail "The downloaded application does not match Zwei $version."
+    team=$(signing_team "$built")
+    [ -n "$team" ] || fail "This archive has no Developer ID signature."
+    [ -z "$installed_team" ] || [ "$team" = "$installed_team" ] || fail "The release was signed by a different Apple developer team."
+    requirement="=anchor apple generic and identifier \"$bundle_id\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\""
+    for code in "$built" "$built/Contents/Helpers/zwei"; do
+        [ ! -L "$code" ] && /usr/bin/codesign --verify --deep --strict -R "$requirement" "$code" 2>> "$log" ||
+            fail "Could not verify the Developer ID signature of $code."
+    done
+    /usr/bin/syspolicy_check distribution "$built" >> "$log" 2>&1 || fail "macOS could not verify this release."
+    ok "Verified Zwei $version"
+}
+
+signing_team() {
+    /usr/bin/codesign -d --verbose=4 "$1" 2>&1 | sed -nE 's/^TeamIdentifier=([A-Z0-9]{10})$/\1/p'
 }
 
 fetch_source() (
@@ -304,10 +364,6 @@ fetch_source() (
 )
 
 get_source() {
-    tag=$want_tag
-    [ -n "$tag" ] || tag=$(latest_tag) || tag=''
-    valid_tag "$tag" || fail "Could not find a published Zwei release." "Check your connection and https://github.com/$repo/releases or specify --tag vX.Y.Z."
-    version=${tag#v}
     if [ "$version" = 0.3.0 ]; then
         note "On upgrade, 0.3.0 resets init.lua and init.lua.bak once. Recover the old files from Trash or your config folder. Packages, workflows and data stay in place."
     fi
@@ -389,14 +445,11 @@ select_destination() {
         fail "$target_dir/Zwei.app exists but isn't Zwei." "Move it away, then run this again."
     fi
     app="$target_dir/Zwei.app"
-    if is_zwei "$app" && /usr/bin/codesign --verify --deep --strict -R "=identifier \"$bundle_id\"" "$app" 2>/dev/null &&
-        /usr/bin/codesign -d --verbose=4 "$app" 2>&1 | grep -q '^TeamIdentifier=[A-Z0-9]'; then
-        fail "This installation is signed." "Update it with a signed release for this Mac."
-    fi
+    installed_team=''
+    if is_zwei "$app"; then installed_team=$(signing_team "$app"); fi
 }
 
 install_app() {
-    built="$src/dist/Zwei.app"
     is_zwei "$built" || fail "The build did not produce Zwei.app."
     if cask_installed; then
         fail "Homebrew manages a Zwei installation." "Update it with brew upgrade --cask zwei."
@@ -421,7 +474,12 @@ install_app() {
 finish() {
     printf '\n  %s%s✨ Zwei %s is installed.%s\n\n' "$B" "$GRN" "$version" "$R"
     if [ "$launch" = no ]; then note "Open $app in Finder to start Zwei."; fi
-    note "Use the Zwei menu bar icon to open Settings and check your launcher shortcut."
+    case "$version" in
+        0.[012].*|0.3.0|0.3.1) note "Use the Zwei menu bar icon to open Settings and check your launcher shortcut." ;;
+        *) note "Open Permissions from the Zwei menu bar icon to choose access. Everything is optional." ;;
+    esac
+    note "Accessibility enables window controls. Screen Recording enables previews and screenshots."
+    if [ -z "$(signing_team "$app")" ]; then note "macOS may ask again when a locally built copy changes."; fi
     note "Press ⌘, in the launcher to change the hotkey, theme and more."
     link="$HOME/.local/bin/zwei"
     if [ -L "$link" ] && [ "$(readlink "$link")" = "$app/Contents/Helpers/zwei" ]; then
@@ -517,23 +575,36 @@ main() {
     printf '\n  %s%sZwei%s %s%ser%s\n' "$B" "$MAG" "$R" "$D" "$mode" "$R"
     lock
     if [ "$mode" = uninstall ]; then say ""; uninstall_zwei; return; fi
-    printf '  %sThis builds Zwei from source on your Mac. It is safe to stop and rerun.%s\n' "$D" "$R"
     if cask_installed; then
         fail "Homebrew manages a Zwei installation." "Update it with brew upgrade --cask zwei."
     fi
     work=$(mktemp -d "$cache/work.XXXXXXXX")
 
-    step "Checking your Mac"
+    note "Checking your Mac and the latest release"
     check_mac
     select_destination
+    release_info
+    if [ -n "$archive" ]; then
+        total=2
+        step "Downloading the signed app"
+        signed_bundle
+        step "Installing"
+        install_app
+        finish
+        return
+    fi
+    [ -z "$installed_team" ] || fail "This installation is signed." "Wait for a signed release for this Mac."
+    note "No signed archive for this Mac. Building Zwei $version from source."
+    check_space
     step "Checking Apple's developer tools"
     check_apple_tools
     step "Checking Rust"
     check_rust
-    step "Getting the latest release"
+    step "Getting the source"
     get_source
     step "Building"
     build
+    built="$src/dist/Zwei.app"
     step "Installing"
     install_app
     if [ "$(du -sk "$builds/target" "$src/app/.build" 2>/dev/null | awk '{ size += $1 } END { print size + 0 }')" -gt 8388608 ]; then

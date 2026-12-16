@@ -13,6 +13,7 @@ Click the Zwei icon for:
 - **Open Zwei**
 - **Workflows**, which opens the workflow editor
 - **Settings…**
+- **Permissions…** to review access and find the running copy of Zwei
 - **Edit init.lua**
 - **Reload**
 - **Zwei Help**

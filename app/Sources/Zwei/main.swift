@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         DispatchQueue.main.async { Trace.span("prewarm") { Launcher.shared.prewarm() } }
         Trace.log("didFinishLaunching end")
         if ProcessInfo.processInfo.environment["ZWEI_SHOW"] != nil { Launcher.shared.show() }
+        else { AppPermissions.welcome() }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -202,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         m.addItem(.separator())
         item("Workflows", "point.3.connected.trianglepath.dotted", "", #selector(openFlows))
         item("Settings…", "gearshape", ",", #selector(openSettings))
+        item("Permissions…", "hand.raised", "", #selector(openPermissions))
         item("Launcher Shortcut…", "keyboard", "", #selector(openLauncherShortcut))
         item("Edit init.lua", "curlybraces", "", #selector(editConfig))
         item("Reload", "arrow.clockwise", "r", #selector(reload))
@@ -227,6 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc private func openFlows() { FlowEditor.open(nil) }
     @objc private func openHelp() { Help.open() }
     @objc private func openSettings() { Settings.shared.show(page: nil) }
+    @objc private func openPermissions() { AppPermissions.show() }
     @objc private func openLauncherShortcut() { Settings.shared.show(page: "launcher", focus: "launcher.hotkey") }
     @objc private func editConfig() { Settings.openConfig() }
     @objc private func saveSource() {

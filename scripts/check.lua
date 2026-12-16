@@ -30,6 +30,28 @@ for _, name in ipairs { "zwei", "gfx", "bar", "zwei/designer" } do reference(nam
 assert(zwei.kit.types() == reference("kit"), "Regenerate kit.luadoc")
 assert(zwei.flow.types() == reference("zwei/flow"), "Regenerate zwei/flow.luadoc")
 
+do
+  local N, opened, state = _zwei_native, 0, "denied"
+  local host = N.host
+  zwei.headless = false
+  N.host = function(op)
+    if op == "permissions.open" then opened = opened + 1
+    elseif op == "perm" then return state
+    else error(op) end
+  end
+  for _, cmd in ipairs(zwei.pkg.get("zwei").spec.commands) do
+    if cmd[1] == "Permissions" then cmd.run() end
+  end
+  assert(opened == 1)
+  for _, value in ipairs { "denied", "granted", "denied" } do
+    state = value
+    zwei._rpc["permissions.changed"]()
+    assert(zwei.has("perm:accessibility") == (state == "granted"))
+  end
+  zwei.headless, N.host = true, host
+  zwei.has.reset("perm")
+end
+
 local function intent(text, id)
   local m = assert(zwei.nl.intent(text), text)
   assert(m.id == "nl." .. id, text .. " matched " .. m.id)

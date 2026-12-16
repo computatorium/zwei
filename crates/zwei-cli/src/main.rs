@@ -1536,6 +1536,7 @@ fn run(ctx: &mut Ctx, cmd: Cmd) -> Result<(), String> {
                     show(&out["version"]),
                     show(&out["app"])
                 );
+                println!("Choose optional access in Zwei’s Permissions window. Reopen it from the menu bar at any time.");
                 if from_app.is_some() {
                     if let Some(cli) = out["cli"].as_str() {
                         println!(

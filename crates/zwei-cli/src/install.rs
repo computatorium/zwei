@@ -989,10 +989,21 @@ fn developer_id_requirement(team: &str) -> String {
     format!("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team}\"")
 }
 
+fn designation(path: &Path) -> Result<String, String> {
+    let requirements = sh("/usr/bin/codesign", &["-d", "-r-", &path.to_string_lossy()])?;
+    requirements
+        .lines()
+        .find_map(|line| line.trim_start_matches("# ").strip_prefix("designated => "))
+        .filter(|r| !r.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Could not read the signing identity of {}", path.display()))
+}
+
 fn match_signer(
     previous: &Path,
     candidate: &Path,
     details: impl Fn(&Path) -> Result<String, String>,
+    designation: impl Fn(&Path) -> Result<String, String>,
     verify: impl Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     let prior_details = details(previous)?;
@@ -1017,6 +1028,12 @@ fn match_signer(
                 "{} must be signed with Developer ID Application Team ID {team}: {e}",
                 path.display()
             )
+        })?;
+    }
+    for (old, new) in [(previous, candidate), (candidate, previous)] {
+        let identity = designation(old)?;
+        verify(new, &identity).map_err(|e| {
+            format!("This update would change Zwei’s macOS permission identity. The installed copy was kept. {e}")
         })?;
     }
     Ok(())
@@ -1426,7 +1443,7 @@ fn install_bundle(
             if !damaged
                 || code_details(&target).is_ok_and(|d| signing_team(&d).is_ok_and(|t| t.is_some()))
             {
-                match_signer(&target, new_app, code_details, |p, req| {
+                match_signer(&target, new_app, code_details, designation, |p, req| {
                     verify_code(p, req, false)
                 })?;
             }
@@ -1763,7 +1780,8 @@ mod tests {
         let new = Path::new("update.app");
         let signed = |_: &Path| Ok(SIGNED.to_owned());
         let valid = |_: &Path, _: &str| Ok(());
-        match_signer(old, new, signed, valid).unwrap();
+        let identity = |_: &Path| Ok("designated identity".into());
+        match_signer(old, new, signed, identity, valid).unwrap();
 
         for required in [
             old.to_owned(),
@@ -1781,7 +1799,7 @@ mod tests {
                     Ok(())
                 }
             };
-            assert!(match_signer(old, new, signed, verify)
+            assert!(match_signer(old, new, signed, identity, verify)
                 .unwrap_err()
                 .contains("invalid certificate"));
             for details in ["", "TeamIdentifier=XY987ZY654", LOCAL] {
@@ -1789,8 +1807,28 @@ mod tests {
                     continue;
                 }
                 let changed = |p: &Path| Ok(if p == required { details } else { SIGNED }.into());
-                assert!(match_signer(old, new, changed, valid).is_err());
+                assert!(match_signer(old, new, changed, identity, valid).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn signed_updates_must_keep_the_apps_designated_requirement_in_both_directions() {
+        let old = Path::new("installed.app");
+        let new = Path::new("update.app");
+        let signed = |_: &Path| Ok(SIGNED.to_owned());
+        let identity = |p: &Path| Ok(p.display().to_string());
+        for (app, required) in [(old, new), (new, old)] {
+            let verify = |path: &Path, req: &str| {
+                if path == app && req == required.to_string_lossy() {
+                    Err("different identity".into())
+                } else {
+                    Ok(())
+                }
+            };
+            assert!(match_signer(old, new, signed, identity, verify)
+                .unwrap_err()
+                .contains("different identity"));
         }
     }
 
@@ -1801,6 +1839,7 @@ mod tests {
             old,
             Path::new("new.app"),
             |_| Ok(LOCAL.into()),
+            |_| unreachable!(),
             |_, _| unreachable!(),
         )
         .unwrap();
@@ -1816,6 +1855,7 @@ mod tests {
             old,
             Path::new("new.app"),
             |_| Err("cannot inspect signature".into()),
+            |_| unreachable!(),
             |_, _| unreachable!(),
         )
         .is_err());

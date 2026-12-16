@@ -266,6 +266,8 @@ return {
       end },
     { "Settings", icon = "symbol:gearshape", keywords = { "preferences", "config" },
       keep_open = true, run = function() zwei.settings.open() end },
+    { "Permissions", icon = "symbol:hand.raised", keywords = { "privacy", "accessibility", "screen recording", "onboarding" },
+      needs = "host", keep_open = true, run = function() N.host("permissions.open", {}) end },
     { "Hotkeys", icon = "symbol:keyboard", keywords = { "show hotkeys", "keyboard shortcuts", "bindings" },
       keep_open = true, run = function() zwei.settings.open("search", "launcher.shortcuts") end },
     { "Aliases", icon = "symbol:tag", keywords = { "abbreviations", "keywords" },

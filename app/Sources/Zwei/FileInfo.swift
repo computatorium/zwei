@@ -679,17 +679,16 @@ enum FileInfo {
         s.body = .prose(out)
     }
 
-    private static func codesign(_ url: URL) -> (String?, String?) {
+    static func codesign(_ url: URL) -> (signer: String?, team: String?, hash: Data?) {
         var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return (nil, nil) }
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return (nil, nil, nil) }
         var info: CFDictionary?
         guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let d = info as? [String: Any] else { return ("Not signed", nil) }
+              let d = info as? [String: Any] else { return ("Not signed", nil, nil) }
         let team = d[kSecCodeInfoTeamIdentifier as String] as? String
         let certs = d[kSecCodeInfoCertificates as String] as? [SecCertificate]
         let who = certs?.first.flatMap { SecCertificateCopySubjectSummary($0) as String? }
-        if who == nil { return ("Ad-hoc signed", team) }
-        return (who, team)
+        return (who ?? "Ad-hoc signed", team, d[kSecCodeInfoUnique as String] as? Data)
     }
 
     private static func dirSize(_ url: URL, limit: Double, live: @escaping () -> Bool) -> String {
@@ -720,7 +719,7 @@ enum FileInfo {
         let arch = (b?.executableArchitectures ?? []).map(\.intValue)
         let names = arch.compactMap { $0 == NSBundleExecutableArchitectureARM64 ? "Apple silicon" : $0 == NSBundleExecutableArchitectureX86_64 ? "Intel" : nil }
         s.add("Architecture", names.count == 2 ? "Universal" : names.first)
-        let (signer, team) = codesign(url)
+        let (signer, team, _) = codesign(url)
         let store = FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/_MASReceipt/receipt").path)
         s.add("Signature", signer?.replacingOccurrences(of: "Developer ID Application: ", with: ""))
         if store { s.add("Store receipt", "Present") }

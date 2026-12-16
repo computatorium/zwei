@@ -7,3 +7,11 @@ dist/
 /.claude/
 /CLAUDE.md
 /.zwei-site-*/
+/release.env
+*.certSigningRequest
+*.cer
+*.p12
+*.p8
+*.pfx
+*.keychain-db
+*.provisionprofile

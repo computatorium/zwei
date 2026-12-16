@@ -1,6 +1,24 @@
 import CoreGraphics
 import Foundation
 
+let permissionDefaults = UserDefaults(suiteName: "net.computatorium.zwei.tests.\(UUID().uuidString)")!
+precondition(Permission.shouldWelcome(permissionDefaults))
+permissionDefaults.setVolatileDomain([Permission.welcomeKey: true, Permission.screen.promptKey: "first"],
+                                     forName: UserDefaults.argumentDomain)
+precondition(!Permission.shouldWelcome(permissionDefaults))
+precondition(Permission.screen.wasAsked("first", in: permissionDefaults))
+precondition(!Permission.screen.wasAsked("new", in: permissionDefaults))
+precondition(!Permission.accessibility.wasAsked("first", in: permissionDefaults))
+precondition(Permission.allCases.map(\.rawValue) == [
+    "accessibility", "screen", "clipboard", "notifications", "calendar",
+    "reminders", "contacts", "automation", "folders", "disk"
+])
+for permission in Permission.allCases {
+    let info = permission.info
+    precondition(!info.title.isEmpty && !info.icon.isEmpty && !info.detail.isEmpty)
+    precondition(permission == .notifications || info.pane.hasPrefix("Privacy_"))
+}
+
 func window(_ pid: Int, _ id: Int, x: CGFloat = 0, layer: Int = 0, alpha: Double = 1) -> [String: Any] {
     [kCGWindowOwnerPID as String: pid, kCGWindowNumber as String: id,
      kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,

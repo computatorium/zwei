@@ -228,7 +228,7 @@ enum PIM {
             .lazy.compactMap { webURL($0.url) }.first(where: isMeeting)
     }
 
-    static func status(_ name: String) -> String {
+    static func status(_ name: String, distinguishLimited: Bool = false) -> String {
         switch name {
         case "calendar", "reminders":
             switch EKEventStore.authorizationStatus(for: name == "calendar" ? .event : .reminder) {
@@ -239,7 +239,8 @@ enum PIM {
             }
         case "contacts":
             switch CNContactStore.authorizationStatus(for: .contacts) {
-            case .authorized, .limited: return "granted"
+            case .authorized: return "granted"
+            case .limited: return distinguishLimited ? "limited" : "granted"
             case .notDetermined: return "unknown"
             default: return "denied"
             }

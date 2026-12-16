@@ -367,7 +367,7 @@ final class SettingsModel: ObservableObject {
                 if option.key == "launcher.favorites" { words.append("favourites pins pin starred") }
                 if option.key == "appearance.motion_style" { words.append("reduce movement transitions fade only") }
                 if option.key == "appearance.shortcut_style" { words.append("keyboard keycaps symbols") }
-                if option.key == "launcher.login" { words.append("start launch automatically startup") }
+                if option.key == "launcher.login" { words.append("start launch automatically startup permissions privacy access onboarding") }
                 if option.key == "launcher.editor" { words.append("backup config folder init.lua") }
                 if option.key == "appearance.theme" { words += option.choices.map(Looks.title) }
                 searchIndex[option.key] = words.joined(separator: " ").lowercased()
@@ -1315,6 +1315,9 @@ struct OptionRow: View {
                         .help("Show the copy made before the first edit of this session.")
                 }
                 .controlSize(.small)
+            }
+            if opt.key == "launcher.login" {
+                Button("Review Permissions…", action: AppPermissions.show).controlSize(.small)
             }
             if opt.key == "windows.switcher.enabled" { SwitcherSetup() }
             if opt.key == "windows.switcher.layout", opt.value as? String == "previews", previewNeedsScreenRecording {

@@ -110,7 +110,7 @@ smoke() (
   cli="$ZWEI_LIB_DIR/zwei"
   "$cli" reload
   ZWEI_CHECK_ROOT="$scratch" "$cli" eval 'dofile("scripts/check.lua")'
-  swiftc -swift-version 5 app/Sources/Zwei/Values.swift app/Sources/Zwei/ActionNavigation.swift \
+  swiftc -swift-version 5 app/Sources/Zwei/Values.swift app/Sources/Zwei/Permission.swift app/Sources/Zwei/ActionNavigation.swift \
     app/Sources/Zwei/WindowOrder.swift app/Sources/Zwei/ResultStyles.swift app/Sources/Zwei/MarkdownBlocks.swift \
     app/Sources/Zwei/LuaSemantic.swift app/Sources/Zwei/LuaSemanticLexer.swift \
     app/Sources/Zwei/LuaSemanticLibrary.swift app/Tests/main.swift -o "$scratch/ui-tests"
@@ -196,6 +196,11 @@ bundle() (
   <key>NSCalendarsFullAccessUsageDescription</key><string>Zwei shows and adds events when you run calendar commands.</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>Zwei shows and adds reminders when you run reminder commands.</string>
   <key>NSContactsUsageDescription</key><string>Zwei searches your contacts when you run contact commands.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Zwei finds files and saves screenshots on your Desktop.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Zwei searches Documents and opens files you select.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Zwei finds downloads and opens files you select.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>Zwei searches folders you choose on network drives.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Zwei searches folders you choose on external drives.</string>
   <key>CFBundleURLTypes</key>
   <array><dict><key>CFBundleURLName</key><string>Zwei</string><key>CFBundleURLSchemes</key><array><string>zwei</string></array></dict></array>
 </dict>
@@ -203,8 +208,10 @@ bundle() (
 PLIST
   sign() {
     code=$1; shift
-    if [ "${public:-false}" = true ] && [ -n "${ZWEI_SIGN_IDENTITY:-}" ]; then
+    if [ -n "${ZWEI_SIGN_IDENTITY:-}" ]; then
       codesign --force --sign "$ZWEI_SIGN_IDENTITY" --options runtime --timestamp --identifier "$id" "$@" "$code"
+      codesign --verify --strict -R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$code" ||
+        fail "Use a Developer ID Application identity for ZWEI_SIGN_IDENTITY."
     else
       codesign --force --sign - --identifier "$id" "$code"
     fi

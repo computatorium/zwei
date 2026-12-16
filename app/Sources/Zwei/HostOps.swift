@@ -559,6 +559,7 @@ extension Host {
     }
 
     private static func installSystem() {
+        later("permissions.open") { _ in AppPermissions.show() }
         on("os.version") { _ in
             let v = ProcessInfo.processInfo.operatingSystemVersion
             return "\(v.majorVersion).\(v.minorVersion)"
@@ -583,7 +584,8 @@ extension Host {
                 AppPermissions.requestScreenRecording()
                 return nil
             } else if name == "notifications" {
-                Notifier.request()
+                AppPermissions.request(.notifications)
+                return nil
             } else if libAsk(name) {
                 return nil
             }
@@ -1028,7 +1030,15 @@ enum Notifier {
     static func start() {
         guard let c = center else { return }
         c.delegate = delegate
-        Task { @MainActor in _ = await allowed(c, ask: false) }
+        refresh()
+    }
+
+    static func refresh(_ done: @escaping () -> Void = {}) {
+        guard let c = center else { return }
+        Task { @MainActor in
+            _ = await allowed(c, ask: false)
+            done()
+        }
     }
 
     private static var center: UNUserNotificationCenter? { Bundle.main.bundleIdentifier == nil ? nil : .current() }

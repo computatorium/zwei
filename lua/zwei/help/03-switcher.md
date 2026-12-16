@@ -8,7 +8,7 @@ The switcher replaces ⌘Tab. It shows your apps or windows, lets you search the
 
 The switcher needs **Accessibility** access. If Zwei doesn't have it, choose **Allow Accessibility…** from the Zwei menu bar icon. See [Troubleshooting](troubleshooting.md#grant-permissions).
 
-Choose **Review Window Access…** in Settings › Switcher to check permissions and locate the running copy of Zwei. Clear and blurred previews also need Screen Recording. Glass previews work without it.
+Choose **Review Permissions…** in Settings › Switcher to check permissions and locate the running copy of Zwei. Clear and blurred previews also need Screen Recording. Glass previews work without it.
 
 ## Switch apps
 
